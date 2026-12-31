@@ -8,7 +8,7 @@ external linker, and with the system's Clang or GCC everywhere else.
 ./build_odin.sh release                                    # host compiler, once
 tools/bootstrap.sh                                         # Safe Odin, into safe_odin/build/odin
 safe_odin/build/odin new hello && safe_odin/build/odin run hello
-tools/check.sh                                             # all eight gates
+tools/check.sh                                             # all nine gates
 ```
 
 `ftlc` must be on `PATH` or named by `$FTLC`; `--backend=cc|clang|gcc` does without it, also as an argument of `tools/bootstrap.sh`. `odin --help` lists the commands.
@@ -64,6 +64,20 @@ Calls, raw pointers (`^T`, `[^]T`, `rawptr`, `cstring`) and `raw_data` need `uns
 - **Isolation.** What a package's C files define for one another is renamed, so two packages can vendor different versions of one library.
 - C sources may only include files of their own package and system headers (E0101). The scan for this ignores all conditionals except `#if 0`,
   so an `#include` for another platform has to be valid too.
+
+## Formatting
+
+`odin fmt [--check] [path...]` writes files, and every `.odin` file in a directory (by default this one), the one canonical way; there is nothing to configure.
+With `--check` it changes nothing, lists the files that are not formatted, and exits with 1 if there are any.
+
+- Yours: which tokens share a line, comments, and single blank lines between things. Everything else follows from the tokens and the tree,
+  so how a file was spaced before has no influence, and formatting twice is formatting once.
+- Its: tabs, one per open bracket or continued statement; spaces, which operators lose where they bind tighter than their surroundings (`a*b + c`, `f(x, i+1)`);
+  columns for types of fields, `name = value` lines, one-line `case` bodies, constants, and comments at the end of neighbouring lines, unless their widths differ by more than 12;
+  no `;` where a line break does.
+- Before anything is written, the result is read again: if one token or comment is not what it was, the file stays as it is. Files are replaced in one step and keep
+  their permissions. A file with a syntax error, or with `matrix`, `bit_field` or `asm` in it, is reported and left alone.
+- Links are not followed out of the project, the outermost directory with an `odin.toml`: that is an error. Hidden directories and a package's `build/` are skipped.
 
 ## Standard library
 
@@ -139,8 +153,9 @@ src/                    commands; wires the three subtrees below
 | 6 | The cache, the packages of `std:`, and self-hosting: no error in the compiler's source, the same C23 from every stage |
 | 7 | The programs of 5 with Clang and GCC under ASan and UBSan, compared with FTLC; the compiler built by both, checking itself |
 | 8 | 500 seeded mutants of all fixtures: no compiler crash, and every accepted mutant runs clean under ASan and UBSan. `--extended-fuzz` makes it 15,000 |
+| 9 | `odin fmt`: idempotent on every fixture, same MIR and C23 afterwards, links, and the compiler's own source is formatted |
 
-966 checks in all. `tools/check_native.sh` is for machines without FTLC: it bootstraps with `--backend=cc` and runs the fixtures of 3 and 4 and the programs of 5.
+981 checks in all. `tools/check_native.sh` is for machines without FTLC: it bootstraps with `--backend=cc` and runs the fixtures of 3 and 4, the programs of 5, and 9.
 `tools/check_windows.sh` cross-compiles for Windows with MinGW and runs the results under Wine, the compiler included. `.github/workflows/safe-odin.yml` runs the first
 on x86-64 Linux, and the second on arm64 Linux, macOS and Windows.
 

@@ -9,7 +9,7 @@ import "tree"
 Slot :: struct {
 	node:    Node_Id, // the name
 	name:    string,
-	binds:   string, // the `$T` this slot binds, or ""
+	binds:   string,  // the `$T` this slot binds, or ""
 	type:    Node_Id, // its mode aside
 	default: Node_Id,
 }
@@ -19,7 +19,7 @@ Call_Arg :: struct {
 	node:   Node_Id, // without the mode
 	mode:   Mode,
 	span:   Span,
-	is_ref: bool,      // spelled `&x`
+	is_ref: bool, // spelled `&x`
 }
 
 // An argument's mode belongs to the whole argument, whose leftmost part shares its offset; noting
@@ -314,7 +314,7 @@ slots_of :: proc(c: Checker, t: tree.Proc_Type) -> [dynamic]Slot {
 			name := node(c, f.names, j)
 			s := Slot{node = name, type = f.type, default = f.default_value}
 			#partial switch x in data(c, name) {
-			case tree.Ident: s.name = x.name
+			case tree.Ident:     s.name = x.name
 			case tree.Poly_Type: s.name, s.binds = x.name, x.name
 			}
 			append(inout out, s)
@@ -464,14 +464,14 @@ slot_mode :: proc(c: Checker, s: Slot) -> Mode {
 @(private)
 is_generic_type :: proc(c: Checker, n: Node_Id) -> bool {
 	#partial switch x in data(c, n) {
-	case tree.Poly_Type: return true
-	case tree.Array_Type: return is_generic_type(c, x.elem)
+	case tree.Poly_Type:          return true
+	case tree.Array_Type:         return is_generic_type(c, x.elem)
 	case tree.Dynamic_Array_Type: return is_generic_type(c, x.elem)
-	case tree.Map_Type: return is_generic_type(c, x.key) || is_generic_type(c, x.value)
-	case tree.Pointer_Type: return is_generic_type(c, x.elem)
+	case tree.Map_Type:           return is_generic_type(c, x.key) || is_generic_type(c, x.value)
+	case tree.Pointer_Type:       return is_generic_type(c, x.elem)
 	case tree.Multi_Pointer_Type: return is_generic_type(c, x.elem)
-	case tree.Call_Expr: for i in 0..<int(x.args.count) { if is_generic_type(c, node(c, x.args, i)) { return true } }
-	case tree.Proc_Type: return is_generic(c, x)
+	case tree.Call_Expr:          for i in 0..<int(x.args.count) { if is_generic_type(c, node(c, x.args, i)) { return true } }
+	case tree.Proc_Type:          return is_generic(c, x)
 	}
 	return false
 }
@@ -496,7 +496,7 @@ infer :: proc(inout c: Checker, inout env: [dynamic]Binding, inout order: [dynam
 		if !exact { return true }
 		n := check_expr(inout c, p.len, T_INT)
 		return n.kind == .Const_Int && w_cmp(n.int_val, wide(t.count)) == 0
-	case tree.Map_Type: return t.kind == .Map && infer(inout c, inout env, inout order, p.key, t.key, exact) && infer(inout c, inout env, inout order, p.value, t.elem, exact)
+	case tree.Map_Type:           return t.kind == .Map && infer(inout c, inout env, inout order, p.key, t.key, exact) && infer(inout c, inout env, inout order, p.value, t.elem, exact)
 	case tree.Dynamic_Array_Type: return t.kind == .Dynamic && !t.text && infer(inout c, inout env, inout order, p.elem, t.elem, exact)
 	case tree.Pointer_Type:       return t.kind == .Pointer && infer(inout c, inout env, inout order, p.elem, t.elem, exact)
 	case tree.Multi_Pointer_Type: return t.kind == .Multi_Pointer && infer(inout c, inout env, inout order, p.elem, t.elem, exact)
@@ -593,7 +593,7 @@ struct_parameters :: proc(c: Checker, n: Node_Id, inout names: [dynamic]string) 
 // Builtins.
 
 @(private="file")
-MANY :: 1<<20
+MANY :: 1 << 20
 
 @(private="file")
 check_builtin :: proc(inout c: Checker, n: Node_Id, given: List, e: Entity_Id, hint: Type_Id) -> Expr {
@@ -653,7 +653,7 @@ check_builtin :: proc(inout c: Checker, n: Node_Id, given: List, e: Entity_Id, h
 		if kind_of(c, x.type) == .Array { return Expr{kind = .Const_Int, type = T_INT, span = span, int_val = wide(c.types.all[x.type].count)} }
 		if x.kind == .Const_String && b == .Len { return Expr{kind = .Const_Int, type = T_INT, span = span, int_val = wide(len(x.str_val))} }
 		#partial switch kind_of(c, x.type) {
-		case .Dynamic, .Map: return make_expr(inout c, b, T_INT, span, {a}) // of a map, the entries it has room for
+		case .Dynamic, .Map:  return make_expr(inout c, b, T_INT, span, {a}) // of a map, the entries it has room for
 		case .Slice, .String: if b == .Len { return make_expr(inout c, b, T_INT, span, {a}) }
 		}
 		found := type_name(c, x.type)
@@ -765,7 +765,7 @@ check_builtin :: proc(inout c: Checker, n: Node_Id, given: List, e: Entity_Id, h
 		if x.kind == .Invalid { return x }
 		#partial switch kind_of(c, x.type) {
 		case .Slice, .Dynamic: return make_expr(inout c, b, multi_pointer_to(inout c, c.types.all[x.type].elem), span, {a})
-		case .String: return make_expr(inout c, b, multi_pointer_to(inout c, T_U8), span, {a})
+		case .String:          return make_expr(inout c, b, multi_pointer_to(inout c, T_U8), span, {a})
 		}
 		found := type_name(c, x.type)
 		err(inout c, n, "E0308", fmt.aprintf("`raw_data` does not apply to `%s`", found))
@@ -891,7 +891,7 @@ is_wide_rune :: proc(inout c: Checker, n: Node_Id) -> bool {
 }
 
 // What the runtime's buffers have room for.
-@(private) MAX_WIDTH :: 1024
+@(private) MAX_WIDTH     :: 1024
 @(private) MAX_PRECISION :: 100
 
 // Where `sbprint` writes: a `[dynamic]u8`, or a builder, which is a struct with nothing but `buf: [dynamic]u8`.
@@ -951,12 +951,12 @@ check_print :: proc(inout c: Checker, n: Node_Id, all: List, name: string, b: Bu
 		t, found := kind_of(c, x.type), type_name(c, x.type)
 		ok := true
 		switch verb {
-		case 'd': ok = t == .Int || t == .Rune || t == .Enum
+		case 'd':           ok = t == .Int || t == .Rune || t == .Enum
 		case 'x', 'X', 'o': ok = t == .Int || t == .Rune
-		case 'c': ok = t == .Int || t == .Rune
-		case 's': ok = t == .String || t == .Cstring || x.type == T_OWNED
-		case 'f': ok = t == .Float
-		case 't': ok = t == .Bool
+		case 'c':           ok = t == .Int || t == .Rune
+		case 's':           ok = t == .String || t == .Cstring || x.type == T_OWNED
+		case 'f':           ok = t == .Float
+		case 't':           ok = t == .Bool
 		}
 		if !ok {
 			help(err(inout c, n, "E0658", fmt.aprintf("printing `%s` with `%%%c`: not supported by Safe Odin yet", found, rune(verb)), "unsupported"), inout c.sink, "use `%v`")
@@ -987,7 +987,7 @@ check_print :: proc(inout c: Checker, n: Node_Id, all: List, name: string, b: Bu
 				if i+1 == len(s) || s[i+1] != s[i] { unsupported(inout c, at, "a single brace in a format (`{{` and `}}` print one)"); return bad(c, n) }
 				piece(inout c, inout args, s[start:i+1], format.span)
 				i += 1
-				start = i+1
+				start = i + 1
 				continue
 			}
 			if s[i] != '%' { continue }
@@ -997,13 +997,13 @@ check_print :: proc(inout c: Checker, n: Node_Id, all: List, name: string, b: Bu
 			for ; i < len(s) && (s[i] == '-' || s[i] == '0'); i += 1 { if s[i] == '-' { f.left = true } else { f.zero = true } }
 			number :: proc(s: string, inout i: int) -> int {
 				n := 0
-				for ; i < len(s) && s[i] >= '0' && s[i] <= '9'; i += 1 { n = min(n*10 + int(s[i]-'0'), 1<<20) }
+				for ; i < len(s) && s[i] >= '0' && s[i] <= '9'; i += 1 { n = min(n*10+int(s[i]-'0'), 1<<20) }
 				return n
 			}
 			f.width = number(s, inout i)
 			if i < len(s) && s[i] == '.' { i += 1; f.precision = number(s, inout i) }
 			if f.left { f.zero = false }
-			start = i+1
+			start = i + 1
 			verb := s[i] if i < len(s) else 0
 			if f.width > MAX_WIDTH || f.precision > MAX_PRECISION {
 				err(inout c, at, "E0308", fmt.aprintf("a width is at most %d and a precision at most %d", MAX_WIDTH, MAX_PRECISION))

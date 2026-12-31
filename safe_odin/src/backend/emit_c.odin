@@ -9,9 +9,9 @@ import "std:strings"
 Emitter :: struct {
 	pkg:     Package_Id,
 	out:     Fragment,
-	seen:    map[String]bool,   // "<what> <cname>"
-	pending: [dynamic]Type_Id,  // mentioned types whose definitions are still to be emitted
-	maps:    [dynamic]Type_Id,  // the same for the entries of maps
+	seen:    map[String]bool,  // "<what> <cname>"
+	pending: [dynamic]Type_Id, // mentioned types whose definitions are still to be emitted
+	maps:    [dynamic]Type_Id, // the same for the entries of maps
 }
 
 @(private)
@@ -86,15 +86,15 @@ is_added :: proc(e: Emitter, s: Section, name: string) -> bool { return fmt.apri
 ctype :: proc(c: Checker, id: Type_Id) -> String {
 	t := c.types.all[id]
 	#partial switch t.kind {
-	case .Void:    return "void"
-	case .Bool:    return "bool"
+	case .Void:       return "void"
+	case .Bool:       return "bool"
 	case .Int, .Enum: return fmt.aprintf("%sint%d_t", "" if t.signed else "u", t.bits)
-	case .Rune:    return "int32_t"
-	case .Float:   return String("float" if t.bits == 32 else "double")
-	case .String:  return "odin_string"
-	case .Cstring: return "const char *"
-	case .Rawptr:  return "void *"
-	case .Thread:  return "odin_thread"
+	case .Rune:       return "int32_t"
+	case .Float:      return String("float" if t.bits == 32 else "double")
+	case .String:     return "odin_string"
+	case .Cstring:    return "const char *"
+	case .Rawptr:     return "void *"
+	case .Thread:     return "odin_thread"
 	case .Pointer, .Multi_Pointer, .Ref: return fmt.aprintf("%s *", ctype(c, t.elem))
 	}
 	return String(t.cname)
@@ -249,7 +249,7 @@ emit_foreign :: proc(c: Checker, inout e: Emitter, id: Inst_Id) {
 		name := c_name(c, e.pkg, r)
 		same_layout(c, inout b, r, name)
 		fmt.sbprintf(inout b, "\t%s odin_c = %s;\n\t%s odin_r; memcpy(&odin_r, &odin_c, sizeof odin_r);\n\treturn odin_r;\n", name, call, ctype(c, r))
-	case kind_of(c, r) == .Proc: fmt.sbprintf(inout b, "\treturn (odin_fn)%s;\n", call)
+	case kind_of(c, r) == .Proc:     fmt.sbprintf(inout b, "\treturn (odin_fn)%s;\n", call)
 	case is_raw(c, r) && origin > 0: fmt.sbprintf(inout b, "\treturn (void *)%s;\n", call)
 	case: fmt.sbprintf(inout b, "\treturn %s;\n", call)
 	}
@@ -355,7 +355,7 @@ place :: proc(c: Checker, body: Body, p: Place) -> String {
 			#partial switch kind_of(c, t) {
 			case .Array:         s = fmt.aprintf("%s.v[_%d]", s, int(proj.local))
 			case .Multi_Pointer: s = fmt.aprintf("%s[_%d]", s, int(proj.local))
-			case:                s = fmt.aprintf("%s.data[_%d]", s, int(proj.local))
+			case: s = fmt.aprintf("%s.data[_%d]", s, int(proj.local))
 			}
 		}
 		t = project_type(c, t, proj)
@@ -379,8 +379,8 @@ operand :: proc(c: Checker, body: Body, inout e: Emitter, o: Operand) -> String 
 	case .Const:
 		v := c.exprs[o.value]
 		#partial switch v.kind {
-		case .Const_Int:   return fmt.aprintf("(%s)%s", ctype(c, o.type), integer(v.int_val))
-		case .Const_Bool:  return String("true" if v.flag else "false")
+		case .Const_Int:  return fmt.aprintf("(%s)%s", ctype(c, o.type), integer(v.int_val))
+		case .Const_Bool: return String("true" if v.flag else "false")
 		case .Const_Float:
 			if v.flt_val-v.flt_val != 0 { return fmt.aprintf("(%s)(%s1e999)", ctype(c, o.type), "-" if v.flt_val < 0 else "") } // infinite, or NaN
 			return fmt.aprintf("(%s)%s", ctype(c, o.type), scientific(v.flt_val))
@@ -404,7 +404,7 @@ operand :: proc(c: Checker, body: Body, inout e: Emitter, o: Operand) -> String 
 // all of its digits are worked out, and then rounded once: half of the last place goes to the even digit.
 @(private)
 scientific :: proc(v: f64) -> String {
-	LIMB :: 1_000_000_000
+	LIMB   :: 1_000_000_000
 	DIGITS :: 18
 	m, two, ten := abs(v), 0, 0
 	n := u64(0)
@@ -412,7 +412,7 @@ scientific :: proc(v: f64) -> String {
 		for m < 4503599627370496 { m *= 2; two -= 1 }
 		for m >= 9007199254740992 { m /= 2; two += 1 }
 		limbs: [dynamic]u64 // the lowest first
-		for rest := u64(m); rest > 0; rest /= LIMB { append(inout limbs, rest % LIMB) }
+		for rest := u64(m); rest > 0; rest /= LIMB { append(inout limbs, rest%LIMB) }
 		for two != 0 {
 			// A half is five tenths.
 			by := u64(2)
@@ -427,9 +427,9 @@ scientific :: proc(v: f64) -> String {
 		}
 		digits: strings.Builder
 		fmt.sbprintf(inout digits, "%d", limbs[len(limbs)-1])
-		for i := len(limbs)-2; i >= 0; i -= 1 { fmt.sbprintf(inout digits, "%09d", limbs[i]) }
+		for i := len(limbs) - 2; i >= 0; i -= 1 { fmt.sbprintf(inout digits, "%09d", limbs[i]) }
 		text := strings.finish(sink digits)
-		ten += len(text)-1
+		ten += len(text) - 1
 		for i in 0..<DIGITS { n = n*10 + (u64(text[i]-'0') if i < len(text) else 0) }
 		if len(text) > DIGITS {
 			more := text[DIGITS] > '5' || text[DIGITS] == '5' && n%2 == 1
@@ -440,7 +440,7 @@ scientific :: proc(v: f64) -> String {
 	}
 	// Only its text tells -0.0 from 0.0.
 	negative := strings.has_prefix(fmt.aprintf("%.1f", v), "-")
-	return fmt.aprintf("%s%d.%017de%s%02d", "-" if negative else "", n / 100_000_000_000_000_000, n % 100_000_000_000_000_000, "-" if ten < 0 else "+", abs(ten))
+	return fmt.aprintf("%s%d.%017de%s%02d", "-" if negative else "", n/100_000_000_000_000_000, n%100_000_000_000_000_000, "-" if ten < 0 else "+", abs(ten))
 }
 
 // Raw pointers may be nil; everything else that is dereferenced is a live borrow.
@@ -501,10 +501,10 @@ emit_assign :: proc(c: Checker, body: Body, inout e: Emitter, inout b: strings.B
 	if kind_of(c, v.type) == .Void { return }
 	d := place(c, body, s.place)
 	switch v.kind {
-	case .Use:     fmt.sbprintf(inout b, "\t%s = %s;\n", d, operand(c, body, inout e, v.a))
-	case .Unary:   fmt.sbprintf(inout b, "\t%s = %s;\n", d, unary(c, body, inout e, v))
-	case .Binary:  fmt.sbprintf(inout b, "\t%s = %s;\n", d, binary(c, body, inout e, v, s.span))
-	case .Cast:    fmt.sbprintf(inout b, "\t%s = %s;\n", d, cast_text(c, body, inout e, v))
+	case .Use:           fmt.sbprintf(inout b, "\t%s = %s;\n", d, operand(c, body, inout e, v.a))
+	case .Unary:         fmt.sbprintf(inout b, "\t%s = %s;\n", d, unary(c, body, inout e, v))
+	case .Binary:        fmt.sbprintf(inout b, "\t%s = %s;\n", d, binary(c, body, inout e, v, s.span))
+	case .Cast:          fmt.sbprintf(inout b, "\t%s = %s;\n", d, cast_text(c, body, inout e, v))
 	case .Ref, .Address: fmt.sbprintf(inout b, "\t%s = &%s;\n", d, place(c, body, v.place))
 	case .Len, .Cap:
 		is_map := kind_of(c, place_type(c, body, v.place)) == .Map
@@ -528,7 +528,7 @@ emit_assign :: proc(c: Checker, body: Body, inout e: Emitter, inout b: strings.B
 			add(inout e, .Proto, missing, fmt.aprintf("static %s %s;\n", ctype(c, elem), missing))
 			fmt.sbprintf(inout b, " %s = at >= 0 ? &((%s *)%s.m.data)[at].value : (%s *)&%s; }}\n", d, entry_name(c, t), m, ctype(c, elem), missing)
 		}
-	case .Tag:     fmt.sbprintf(inout b, "\t%s = %s.tag;\n", d, place(c, body, v.place))
+	case .Tag: fmt.sbprintf(inout b, "\t%s = %s.tag;\n", d, place(c, body, v.place))
 	case .Transmute:
 		fmt.sbprintf(inout b, "\t{{ %s from = %s; static_assert(sizeof from == sizeof %s); memcpy(&%s, &from, sizeof from); }}\n", ctype(c, v.a.type), operand(c, body, inout e, v.a), d, d)
 	case .Wrap:
@@ -547,7 +547,7 @@ emit_assign :: proc(c: Checker, body: Body, inout e: Emitter, inout b: strings.B
 		base := place(c, body, v.place)
 		data, n := fmt.aprintf("%s.data", base), fmt.aprintf("%s.len", base)
 		#partial switch t.kind {
-		case .Array: data, n = fmt.aprintf("%s.v", base), fmt.aprintf("%d", t.count)
+		case .Array:         data, n = fmt.aprintf("%s.v", base), fmt.aprintf("%d", t.count)
 		case .Multi_Pointer: data, n = clone(base), String("INT64_MAX")
 		}
 		bound :: proc(c: Checker, body: Body, inout e: Emitter, o: Operand, span: Span) -> String {
@@ -827,7 +827,7 @@ drop_proc :: proc(c: Checker, inout e: Emitter, id: Type_Id) -> String {
 		fmt.sbprintf(inout b, "\todin_map_free(&p->m);\n\t*p = (%s){{}};\n", ctype(c, id))
 	case .Array: fmt.sbprintf(inout b, "\tfor (int64_t i = 0; i < %d; i++) %s(&p->v[i]);\n", t.count, drop_proc(c, inout e, t.elem))
 	case .Struct, .Tuple:
-		for i := int(t.fields.count)-1; i >= 0; i -= 1 {
+		for i := int(t.fields.count) - 1; i >= 0; i -= 1 {
 			f := field_of(c.types, id, i)
 			if needs_drop(c, f.type) { fmt.sbprintf(inout b, "\t%s(&p->%s);\n", drop_proc(c, inout e, f.type), field_name(c, id, i)) }
 		}
@@ -1020,8 +1020,8 @@ show :: proc(c: Checker, inout e: Emitter, id: Type_Id, x: string, nested: bool)
 	case .String:  return fmt.aprintf("odin_put_%s(&t, %s);", "quoted" if nested else "string", x)
 	case .Cstring: return fmt.aprintf("odin_put_cstring(&t, %s);", x)
 	case .Pointer, .Multi_Pointer, .Rawptr: return fmt.aprintf("odin_put_pointer(&t, (uint64_t)(uintptr_t)%s);", x)
-	case .Proc:    return fmt.aprintf("odin_puts(&t, %s != nullptr ? \"proc\" : \"nil\");", x)
-	case .Thread:  return "odin_puts(&t, \"Thread\");"
+	case .Proc:   return fmt.aprintf("odin_puts(&t, %s != nullptr ? \"proc\" : \"nil\");", x)
+	case .Thread: return "odin_puts(&t, \"Thread\");"
 	}
 	// Only unions and maps pass on whether they are part of something larger.
 	if t.text { return fmt.aprintf("odin_put_%s(&t, (odin_string){{%s.data, %s.len}});", "quoted" if nested else "string", x, x) }

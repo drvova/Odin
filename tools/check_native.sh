@@ -39,6 +39,15 @@ for d in tests/phase3_types/pass/*/ tests/phase4_safety/pass/*/; do
 	"$ODIN" check --no-cache "$d" >"$WORK/log" 2>&1; report $? "$(basename "$d") passes" "$WORK/log"
 done
 
+# The gates that need nothing more than a compiler, in the words of tools/check.sh.
+want() { d=$1 log=$2; shift 2; "$@"; report $? "$d" "$log"; }
+run() { n=$1; shift; "$ODIN" "$@" >"$WORK/$n.out" 2>"$WORK/$n.err" </dev/null; echo $? >"$WORK/$n.rc"; }
+rc() { cat "$WORK/$1.rc"; }
+BACKEND=cc
+. tools/check_shared.sh
+echo "odin fmt"
+phase9
+
 echo "Programs"
 cp -R tests/phase5_codegen "$WORK/programs"
 program() { # program <directory> <mode>: leaves $1.$2/{out,log,rc}

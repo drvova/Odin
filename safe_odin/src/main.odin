@@ -22,12 +22,14 @@ Commands:
   build [dir]           compile to a native executable                     [-o <file>]
   run [dir] [-- args]   build and run
   test [dir]            build and run every @(test) procedure in the tree
+  fmt [path...]         write files the canonical way, in place             [--check]
   cache clean           delete compiler outputs from the cache
 
 Options:
   --release             optimized build without debug instrumentation
   --backend=<name>      compile the generated C23 with ftlc (the default on x86-64 Linux), or
                         with cc ($CC or the system's), clang or gcc (elsewhere)
+  --check               fmt: only list the files that are not formatted, and fail if there are any
   --dump-mir            check: print the verified, drop-elaborated MIR
   --dump-symbols        check: print the mangled name of every procedure
   --tree-only           check: stop after the strict package tree is verified
@@ -37,7 +39,7 @@ Options:
 `
 
 Options :: struct {
-	release, dump_mir, dump_symbols, tree_only, no_cache, verbose, test: bool,
+	release, dump_mir, dump_symbols, tree_only, no_cache, verbose, test, check: bool,
 	out:         string,
 	backend:     string,
 	name:        string,
@@ -77,13 +79,14 @@ run :: proc(argv: []string) -> int {
 		case a == "--":
 			opt.program = argv[i+1:]
 			i = len(argv)
-		case a == "--release":   opt.release = true
-		case a == "--dump-mir":  opt.dump_mir = true
-		case a == "--dump-symbols": opt.dump_symbols = true
-		case a == "--tree-only": opt.tree_only = true
-		case a == "--no-cache":  opt.no_cache = true
+		case a == "--release":            opt.release = true
+		case a == "--dump-mir":           opt.dump_mir = true
+		case a == "--dump-symbols":       opt.dump_symbols = true
+		case a == "--tree-only":          opt.tree_only = true
+		case a == "--check":              opt.check = true
+		case a == "--no-cache":           opt.no_cache = true
 		case a == "-v", a == "--verbose": opt.verbose = true
-		case a == "-o":     if opt.out  = value(argv, inout i); opt.out  == "" { return fail("`-o` needs a file name") }
+		case a == "-o":     if opt.out = value(argv, inout i); opt.out == "" { return fail("`-o` needs a file name") }
 		case a == "--name": if opt.name = value(argv, inout i); opt.name == "" { return fail("`--name` needs a name") }
 		case strings.has_prefix(a, "--backend="):
 			opt.backend = a[len("--backend="):]
@@ -132,6 +135,9 @@ run :: proc(argv: []string) -> int {
 		if !want(opt, 0, 1) { return fail(fmt.aprintf("usage: odin %s [dir]", command)) }
 		opt.test = command == "test"
 		return compile(command, dir, opt)
+	case "fmt":
+		if len(opt.args) == 0 { append(inout opt.args, ".") }
+		return format(opt.args[:], opt.check)
 	case "cache":
 		if !want(opt, 1, 1) || opt.args[0] != "clean" { return fail("usage: odin cache clean") }
 		if fs.remove_all(fmt.aprintf("%s/build", pkgman.cache_root())) != .None { return fail("cannot clean the cache") }
@@ -145,4 +151,3 @@ scaffold :: proc(dir, name: string) -> int {
 	status("Created", fmt.aprintf("package `%s`", name))
 	return 0
 }
-

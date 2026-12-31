@@ -5,7 +5,7 @@ import "std:strings"
 import "tree"
 
 Entity_Kind :: enum { None, Import, Bottom, Const, Type, Proc, Global, Builtin, Local }
-State :: enum { Unresolved, Resolving, Resolved }
+State       :: enum { Unresolved, Resolving, Resolved }
 
 Entity_Id :: distinct u32 // of `Checker.entities`; zero is none
 
@@ -25,7 +25,7 @@ Entity :: struct {
 	bottom:     string,     // Bottom: "std:fmt"
 	local:      Local_Id,
 	builtin:    Builtin,
-	real:       string, // Builtin under another name: its own
+	real:       string,        // Builtin under another name: its own
 	lit:        tree.Proc_Lit, // of a Proc
 	generic:    bool,
 	alias_of:   Entity_Id, // a generic alias shares the instances of the declaration it names
@@ -71,7 +71,7 @@ Ctx :: struct {
 	all_private: bool,   // likewise
 	loops:       int,    // the loops of this body start here in `Checker.loops`
 	in_defer:    bool,
-	binding:     bool, // in a parameter's type, where `$T` may stand
+	binding:     bool,   // in a parameter's type, where `$T` may stand
 	owner:       string, // cname that literals inside a default argument are named after
 	defaulting:  int,    // the innermost default argument being filled in, of `Checker.defaulting`; 0 is none
 }
@@ -83,11 +83,11 @@ Defaulting :: struct {
 }
 
 // Limits on what one program may ask of the compiler's own stack and memory.
-MAX_DEPTH  :: 400 // nested expressions, types and blocks
-MAX_GENERIC :: 100 // generic instantiations leading to one another
-MAX_DEFAULTS :: 4096 // default arguments that one call leads to
-MAX_MAP_VALUE :: 1<<24 // the program holds one zero value for lookups that find nothing
-MAX_SIZE   :: 1<<32 - 1 // of one value, the C backend's limit
+MAX_DEPTH     :: 400       // nested expressions, types and blocks
+MAX_GENERIC   :: 100       // generic instantiations leading to one another
+MAX_DEFAULTS  :: 4096      // default arguments that one call leads to
+MAX_MAP_VALUE :: 1 << 24   // the program holds one zero value for lookups that find nothing
+MAX_SIZE      :: 1<<32 - 1 // of one value, the C backend's limit
 
 Package_Info :: struct {
 	cname:    string,
@@ -101,11 +101,11 @@ Package_Info :: struct {
 // Everything the checker knows. Entry 0 of each table stands for "none". No table owns text: names
 // and messages live until the program ends, so holding one does not borrow from here.
 Checker :: struct {
-	sink:      Sink,
-	debug:     bool,
-	tree:      Tree,
-	ctx:       Ctx,
-	types:     Types,
+	sink:  Sink,
+	debug: bool,
+	tree:  Tree,
+	ctx:   Ctx,
+	types: Types,
 
 	exprs:       [dynamic]Expr,
 	links:       [dynamic]Expr_Id,
@@ -121,16 +121,16 @@ Checker :: struct {
 	scopes:      [dynamic]Scope,
 	bindings:    [dynamic]Binding,
 
-	infos:     [dynamic]Package_Info,          // by Package_Id
-	imports:   [dynamic]map[string]Entity_Id,  // by File_Id
-	builtins:  map[string]Entity_Id,
-	instances: map[string]Inst_Id,
-	loops:     [dynamic]Loop,
+	infos:      [dynamic]Package_Info,         // by Package_Id
+	imports:    [dynamic]map[string]Entity_Id, // by File_Id
+	builtins:   map[string]Entity_Id,
+	instances:  map[string]Inst_Id,
+	loops:      [dynamic]Loop,
 	defaulting: [dynamic]Defaulting,
-	defaults:  int, // default arguments filled in so far, for the outermost call
-	depth:     int, // of nested expressions, types and blocks being checked
-	structs:   int, // of nested parametric types being resolved
-	unsized:   [dynamic]Unsized,
+	defaults:   int, // default arguments filled in so far, for the outermost call
+	depth:      int, // of nested expressions, types and blocks being checked
+	structs:    int, // of nested parametric types being resolved
+	unsized:    [dynamic]Unsized,
 }
 
 // A type that was used before all of its parts were known.
@@ -142,13 +142,13 @@ Unsized :: struct {
 
 // The tables.
 
-@(private) add_entity :: proc(inout c: Checker, e: Entity) -> Entity_Id { append(inout c.entities, e); return Entity_Id(len(c.entities)-1) }
-@(private) add_scope  :: proc(inout c: Checker, sink s: Scope) -> Scope_Id { append(inout c.scopes, sink s); return Scope_Id(len(c.scopes)-1) }
-@(private) add_local  :: proc(inout c: Checker, l: Local) -> Local_Id { append(inout c.locals, l); return Local_Id(len(c.locals)-1) }
-@(private) add_inst   :: proc(inout c: Checker, sink i: Proc_Inst) -> Inst_Id { append(inout c.insts, sink i); return Inst_Id(len(c.insts)-1) }
+@(private) add_entity :: proc(inout c: Checker, e: Entity) -> Entity_Id { append(inout c.entities, e); return Entity_Id(len(c.entities) - 1) }
+@(private) add_scope  :: proc(inout c: Checker, sink s: Scope) -> Scope_Id { append(inout c.scopes, sink s); return Scope_Id(len(c.scopes) - 1) }
+@(private) add_local  :: proc(inout c: Checker, l: Local) -> Local_Id { append(inout c.locals, l); return Local_Id(len(c.locals) - 1) }
+@(private) add_inst   :: proc(inout c: Checker, sink i: Proc_Inst) -> Inst_Id { append(inout c.insts, sink i); return Inst_Id(len(c.insts) - 1) }
 
 // Gives an expression a place in the table.
-keep :: proc(inout c: Checker, e: Expr) -> Expr_Id { append(inout c.exprs, e); return Expr_Id(len(c.exprs)-1) }
+keep :: proc(inout c: Checker, e: Expr) -> Expr_Id { append(inout c.exprs, e); return Expr_Id(len(c.exprs) - 1) }
 
 keep_links :: proc(inout c: Checker, list: []Expr_Id) -> List {
 	first := u32(len(c.links))
@@ -178,8 +178,8 @@ link_at :: proc(c: Checker, l: List, i: int) -> Expr_Id { return c.links[int(l.f
 arg_at  :: proc(c: Checker, l: List, i: int) -> Arg { return c.args[int(l.first)+i] }
 stmt_at :: proc(c: Checker, l: List, i: int) -> Stmt { return c.stmts[int(l.first)+i] }
 
-kind_of      :: proc(c: Checker, t: Type_Id) -> Type_Kind { return c.types.all[t].kind }
-type_name    :: proc(c: Checker, t: Type_Id) -> string { return c.types.all[t].name }
+kind_of   :: proc(c: Checker, t: Type_Id) -> Type_Kind { return c.types.all[t].kind }
+type_name :: proc(c: Checker, t: Type_Id) -> string { return c.types.all[t].name }
 
 // What the type parameter `name` stands for here, or zero.
 @(private)
@@ -223,17 +223,17 @@ make_checker :: proc(sink reports: Sink, sink packages: Tree, debug: bool) -> Ch
 	for _ in 0..<len(packages.files) { append(inout c.imports, map[string]Entity_Id{}) }
 	c.sink, c.tree, c.debug = reports, packages, debug
 
-	builtin(inout c, "len", .Len);     builtin(inout c, "cap", .Cap);     builtin(inout c, "append", .Append); builtin(inout c, "pop", .Pop)
-	builtin(inout c, "clear", .Clear); builtin(inout c, "clone", .Clone); builtin(inout c, "make", .Make);     builtin(inout c, "new", .New)
+	builtin(inout c, "len", .Len); builtin(inout c, "cap", .Cap); builtin(inout c, "append", .Append); builtin(inout c, "pop", .Pop)
+	builtin(inout c, "clear", .Clear); builtin(inout c, "clone", .Clone); builtin(inout c, "make", .Make); builtin(inout c, "new", .New)
 	builtin(inout c, "new_clone", .New); builtin(inout c, "clamp", .Clamp)
 	builtin(inout c, "delete_key", .Delete_Key); builtin(inout c, "delete", .Delete); builtin(inout c, "free", .Free); builtin(inout c, "raw_data", .Raw_Data)
 	builtin(inout c, "assert", .Assert); builtin(inout c, "panic", .Panic); builtin(inout c, "min", .Min); builtin(inout c, "max", .Max); builtin(inout c, "abs", .Abs)
 	types := make_types()
 	for name, t in types.universe { c.builtins[name] = add_entity(inout c, Entity{kind = .Type, name = name, type = t, state = .Resolved}) }
 	c.types = types
-	constant(inout c, "true",  Expr{kind = .Const_Bool, type = T_BOOL, flag = true})
+	constant(inout c, "true", Expr{kind = .Const_Bool, type = T_BOOL, flag = true})
 	constant(inout c, "false", Expr{kind = .Const_Bool, type = T_BOOL})
-	constant(inout c, "nil",   Expr{kind = .Zero, type = T_UNTYPED_NIL})
+	constant(inout c, "nil", Expr{kind = .Zero, type = T_UNTYPED_NIL})
 	constant(inout c, "ODIN_DEBUG", Expr{kind = .Const_Bool, type = T_BOOL, flag = debug})
 	os_index: int = 1 if ODIN_OS == .Windows else 2 if ODIN_OS == .Darwin else 3 if ODIN_OS == .Linux else 0
 	constant(inout c, "ODIN_OS", Expr{kind = .Const_Int, type = T_OS, int_val = wide(os_index)})
@@ -411,7 +411,7 @@ declare_values :: proc(inout c: Checker, n: Node_Id, d: tree.Value_Decl) {
 		}
 		scope, is_private := has_attribute(c, d.attributes, "private")
 		_, read_only := has_attribute(c, d.attributes, "rodata")
-		_, is_test   := has_attribute(c, d.attributes, "test")
+		_, is_test := has_attribute(c, d.attributes, "test")
 		link_name, _ := has_attribute(c, d.attributes, "link_name")
 		e := add_entity(inout c, Entity{
 			kind = .Global, name = name, span = span_of(c, at), pkg = pkg, ctx = c.ctx, type_expr = d.type,
@@ -466,7 +466,7 @@ classify :: proc(inout c: Checker, e: Entity_Id) {
 	case tree.Struct_Type:
 		c.entities[e].kind, c.entities[e].generic = .Type, v.generic
 	case tree.Union_Type, tree.Enum_Type, tree.Distinct_Type, tree.Array_Type, tree.Dynamic_Array_Type, tree.Map_Type, tree.Pointer_Type, tree.Multi_Pointer_Type,
-	     tree.Proc_Type, tree.Helper_Type: c.entities[e].kind = .Type
+		tree.Proc_Type, tree.Helper_Type: c.entities[e].kind = .Type
 	}
 }
 
@@ -584,7 +584,7 @@ entity_of :: proc(inout c: Checker, n: Node_Id, quiet := false) -> Entity_Id {
 		#partial switch c.entities[base].kind {
 		case .Import: e = package_member(inout c, c.entities[base].target, x.field, quiet)
 		case .Bottom: e = std_member(inout c, base, x, quiet)
-		case: return 0
+		case:         return 0
 		}
 	case: return 0
 	}
@@ -619,13 +619,13 @@ package_member :: proc(inout c: Checker, p: Package_Id, field: Node_Id, quiet: b
 @(private)
 std_member :: proc(inout c: Checker, base: Entity_Id, x: tree.Selector_Expr, quiet: bool) -> Entity_Id {
 	builtin :: proc(inout c: Checker, name: string, b: Builtin) -> Entity_Id { return add_entity(inout c, Entity{kind = .Builtin, name = name, builtin = b, state = .Resolved}) }
-	type :: proc(inout c: Checker, name: string, t: Type_Id) -> Entity_Id { return add_entity(inout c, Entity{kind = .Type, name = name, type = t, state = .Resolved}) }
+	type    :: proc(inout c: Checker, name: string, t: Type_Id) -> Entity_Id { return add_entity(inout c, Entity{kind = .Type, name = name, type = t, state = .Resolved}) }
 	name := name_of(c, x.field)
 	bottom, target := c.entities[base].bottom, c.entities[base].target
 	switch std_package(bottom) {
 	case "fmt":
 		switch name {
-		case "print", "println", "printf", "printfln", "eprint", "eprintln", "eprintf", "eprintfln": return builtin(inout c, name, .Print)
+		case "print", "println", "printf", "printfln", "eprint", "eprintln", "eprintf", "eprintfln":     return builtin(inout c, name, .Print)
 		case "aprint", "aprintln", "aprintf", "aprintfln", "tprint", "tprintln", "tprintf", "tprintfln": return builtin(inout c, name, .Text)
 		case "sbprint", "sbprintln", "sbprintf", "sbprintfln": return builtin(inout c, name, .Print_To)
 		}
@@ -637,7 +637,7 @@ std_member :: proc(inout c: Checker, base: Entity_Id, x: tree.Selector_Expr, qui
 		}
 	case "os": if name == "exit" { return builtin(inout c, name, .Exit) }
 	case "c":  if t, ok := c.types.c_types[name]; ok { return type(inout c, name, t) }
-	case: return 0 // the import itself was reported
+	case:      return 0 // the import itself was reported
 	}
 	if target != 0 { return package_member(inout c, target, x.field, quiet) }
 	if !quiet { err(inout c, x.field, "E0425", fmt.aprintf("`%s` is not declared in package `%s`", name, bottom), "not found in this package") }
@@ -839,8 +839,8 @@ find_main :: proc(c: Checker, p: Package_Id) -> Entity_Id {
 is_type :: proc(inout c: Checker, n: Node_Id) -> bool {
 	#partial switch x in data(c, n) {
 	case tree.Array_Type, tree.Dynamic_Array_Type, tree.Map_Type, tree.Pointer_Type, tree.Multi_Pointer_Type, tree.Struct_Type, tree.Union_Type,
-	     tree.Enum_Type, tree.Proc_Type, tree.Distinct_Type, tree.Typeid_Type,
-	     tree.Helper_Type, tree.Poly_Type, tree.Unsupported_Type: return true
+		tree.Enum_Type, tree.Proc_Type, tree.Distinct_Type, tree.Typeid_Type,
+		tree.Helper_Type, tree.Poly_Type, tree.Unsupported_Type: return true
 	case tree.Paren_Expr: return is_type(inout c, x.expr)
 	case tree.Ident:
 		if bound(c, x.name) != 0 { return true }

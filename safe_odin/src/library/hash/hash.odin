@@ -22,12 +22,12 @@ sha256_hex :: proc(h: Sha256) -> String {
 	last := h
 	bits := h.length * 8
 	feed(inout last, 0x80)
-	for last.length % 64 != 56 { feed(inout last, 0) }
-	for i in 0..<8 { feed(inout last, u8(bits >> uint(56 - 8*i) & 0xff)) }
+	for last.length%64 != 56 { feed(inout last, 0) }
+	for i in 0..<8 { feed(inout last, u8(bits>>uint(56-8*i)&0xff)) }
 	digits := "0123456789abcdef"
 	out := make([dynamic]u8, 0, 64)
 	for word in last.state {
-		for i in 0..<8 { append(inout out, digits[int(word >> uint(28 - 4*i) & 15)]) }
+		for i in 0..<8 { append(inout out, digits[int(word>>uint(28-4*i)&15)]) }
 	}
 	return String(sink out)
 }
@@ -40,13 +40,13 @@ sha256 :: proc(s: string) -> String {
 
 @(private)
 feed :: proc(inout h: Sha256, x: u8) {
-	h.block[int(h.length % 64)] = x
+	h.block[int(h.length%64)] = x
 	h.length += 1
-	if h.length % 64 == 0 { compress(inout h) }
+	if h.length%64 == 0 { compress(inout h) }
 }
 
 @(private)
-rotate :: proc(x: u32, n: uint) -> u32 { return x >> n | x << (32 - n) }
+rotate :: proc(x: u32, n: uint) -> u32 { return x>>n | x<<(32-n) }
 
 @(private)
 compress :: proc(inout h: Sha256) {
@@ -69,10 +69,10 @@ compress :: proc(inout h: Sha256) {
 	s := h.state
 	for i in 0..<64 {
 		a, e := s[0], s[4]
-		t := s[7] + (rotate(e, 6) ~ rotate(e, 11) ~ rotate(e, 25)) + (e & s[5] ~ (e ~ 0xffffffff) & s[6]) + k[i] + w[i]
-		u := (rotate(a, 2) ~ rotate(a, 13) ~ rotate(a, 22)) + (a & s[1] ~ a & s[2] ~ s[1] & s[2])
-		s[7], s[6], s[5], s[4] = s[6], s[5], e, s[3] + t
-		s[3], s[2], s[1], s[0] = s[2], s[1], a, t + u
+		t := s[7] + (rotate(e, 6) ~ rotate(e, 11) ~ rotate(e, 25)) + (e&s[5] ~ (e~0xffffffff)&s[6]) + k[i] + w[i]
+		u := (rotate(a, 2) ~ rotate(a, 13) ~ rotate(a, 22)) + (a&s[1] ~ a&s[2] ~ s[1]&s[2])
+		s[7], s[6], s[5], s[4] = s[6], s[5], e, s[3]+t
+		s[3], s[2], s[1], s[0] = s[2], s[1], a, t+u
 	}
 	for i in 0..<8 { h.state[i] += s[i] }
 }

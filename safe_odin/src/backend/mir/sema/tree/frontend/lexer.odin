@@ -80,8 +80,8 @@ lex :: proc(src: string) -> Lexer {
 		append(inout l.tokens, Token{kind, false, start, l.at, line, column})
 		#partial switch kind {
 		case .Ident, .Context, .Typeid, .Break, .Continue, .Fallthrough, .Return, .Integer, .Float, .Imag, .Rune, .String, .Undef,
-		     .Question, .Pointer, .Close_Paren, .Close_Bracket, .Close_Brace, .Increment, .Decrement, .Not, .Or_Return, .Or_Break,
-		     .Or_Continue:
+			.Question, .Pointer, .Close_Paren, .Close_Bracket, .Close_Brace, .Increment, .Decrement, .Not, .Or_Return, .Or_Break,
+			.Or_Continue:
 			l.ends = true
 		case: l.ends = false
 		}
@@ -100,9 +100,9 @@ check_encoding :: proc(inout l: Lexer) {
 		if len(l.problems) >= MAX_ILLEGAL { return } // no text at all
 		r, size := strings.decode_rune(l.src[at:])
 		switch {
-		case r == 0:                   lex_error(inout l, at, "illegal character NUL")
-		case r >= 0x80 && size == 1:   lex_error(inout l, at, "illegal UTF-8 encoding")
-		case r == 0xfeff && at > 0:    lex_error(inout l, at, "illegal byte order mark")
+		case r == 0: lex_error(inout l, at, "illegal character NUL")
+		case r >= 0x80 && size == 1: lex_error(inout l, at, "illegal UTF-8 encoding")
+		case r == 0xfeff && at > 0:  lex_error(inout l, at, "illegal byte order mark")
 		}
 		at += size
 	}
@@ -201,25 +201,25 @@ scan :: proc(inout l: Lexer) -> (kind: Token_Kind, ok: bool) {
 	switch c {
 	case '"', '`': return scan_string(inout l, c), true
 	case '\'':     return scan_rune(inout l), true
-	case '@': return .At, true
-	case '$': return .Dollar, true
-	case '?': return .Question, true
-	case '^': return .Pointer, true
-	case ';': return .Semicolon, true
-	case ',': return .Comma, true
-	case ':': return .Colon, true
-	case '(': return .Open_Paren, true
-	case ')': return .Close_Paren, true
-	case '[': return .Open_Bracket, true
-	case ']': return .Close_Bracket, true
-	case '{': return .Open_Brace, true
-	case '}': return .Close_Brace, true
-	case '#': return .Hash, true
-	case '=': return or_assign(inout l, .Eq, .Cmp_Eq), true
-	case '!': return or_assign(inout l, .Not, .Not_Eq), true
-	case '*': return or_assign(inout l, .Mul, .Mul_Eq), true
-	case '/': return or_assign(inout l, .Quo, .Quo_Eq), true
-	case '~': return or_assign(inout l, .Xor, .Xor_Eq), true
+	case '@':      return .At, true
+	case '$':      return .Dollar, true
+	case '?':      return .Question, true
+	case '^':      return .Pointer, true
+	case ';':      return .Semicolon, true
+	case ',':      return .Comma, true
+	case ':':      return .Colon, true
+	case '(':      return .Open_Paren, true
+	case ')':      return .Close_Paren, true
+	case '[':      return .Open_Bracket, true
+	case ']':      return .Close_Bracket, true
+	case '{':      return .Open_Brace, true
+	case '}':      return .Close_Brace, true
+	case '#':      return .Hash, true
+	case '=':      return or_assign(inout l, .Eq, .Cmp_Eq), true
+	case '!':      return or_assign(inout l, .Not, .Not_Eq), true
+	case '*':      return or_assign(inout l, .Mul, .Mul_Eq), true
+	case '/':      return or_assign(inout l, .Quo, .Quo_Eq), true
+	case '~':      return or_assign(inout l, .Xor, .Xor_Eq), true
 	case '.':
 		if !eat(inout l, '.') { return .Period, true }
 		if eat(inout l, '<') { return .Range_Half, true }
@@ -249,14 +249,14 @@ scan :: proc(inout l: Lexer) -> (kind: Token_Kind, ok: bool) {
 		return or_assign(inout l, .Or, .Or_Eq), true
 	}
 	r, size := strings.decode_rune(l.src[start:])
-	l.at = start+size
+	l.at = start + size
 	if len(l.problems) == 0 { lex_error(inout l, start, fmt.aprintf("illegal character '%c'", r)) }
 	return .EOF, false
 }
 
 @(private="file")
 scan_string :: proc(inout l: Lexer, quote: u8) -> Token_Kind {
-	start := l.at-1
+	start := l.at - 1
 	triple := look(l) == quote && look(l, 1) == quote
 	if triple { l.at += 2 }
 	for l.at < len(l.src) {
@@ -281,7 +281,7 @@ scan_string :: proc(inout l: Lexer, quote: u8) -> Token_Kind {
 
 @(private="file")
 scan_rune :: proc(inout l: Lexer) -> Token_Kind {
-	start := l.at-1
+	start := l.at - 1
 	before := len(l.problems)
 	count := 0
 	for {
@@ -339,9 +339,9 @@ scan_escape :: proc(inout l: Lexer) {
 @(private="file")
 digit_value :: proc(c: u8) -> int {
 	switch {
-	case is_digit(c):          return int(c-'0')
-	case c >= 'a' && c <= 'f': return int(c-'a')+10
-	case c >= 'A' && c <= 'F': return int(c-'A')+10
+	case is_digit(c):          return int(c - '0')
+	case c >= 'a' && c <= 'f': return int(c-'a') + 10
+	case c >= 'A' && c <= 'F': return int(c-'A') + 10
 	}
 	return 16
 }

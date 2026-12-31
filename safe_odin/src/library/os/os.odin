@@ -167,7 +167,7 @@ run_captured :: proc(command: []string) -> (output: [dynamic]u8, code: int, err:
 
 Output :: struct {
 	out, errors: String,
-	code: int,
+	code:        int,
 }
 
 // The same, with standard output and standard error apart.

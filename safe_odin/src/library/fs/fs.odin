@@ -15,6 +15,7 @@ foreign impl {
 	fs_remove         :: proc(path: cstring) -> c.int ---
 	fs_remove_all     :: proc(path: cstring) -> c.int ---
 	fs_rename         :: proc(from, to: cstring) -> c.int ---
+	fs_copy_mode      :: proc(from, to: cstring) ---
 	fs_list           :: proc(path: cstring, error: ^c.int) -> rawptr ---
 	fs_list_next      :: proc(listing: rawptr, error: ^c.int) -> cstring ---
 	fs_list_end       :: proc(listing: rawptr) ---
@@ -124,15 +125,24 @@ write_text :: proc(path, text: string) -> Error {
 }
 
 // Puts a new file in the place of whatever has that name, be it a link. Nobody else ever sees half of it.
-// `staged` is what the file is called until it is complete, in the same directory and unique to the caller.
+// It may be read, written and run by the same people as the file before it. `staged` is what the file is called until it is complete, in the same directory and unique to the caller.
 replace_text :: proc(path, staged, text: string) -> Error {
 	if has_text(path, text) { return .None }
 	remove(staged)
 	err := write_text(staged, text)
+	copy_mode(path, staged)
 	if err == .None { err = rename(staged, path) }
 	if err == .None { return .None }
 	remove(staged)
 	return .None if has_text(path, text) else err // somebody else did the same
+}
+
+@(private)
+copy_mode :: proc(from, to: string) {
+	a, a_ok := c_path(from)
+	b, b_ok := c_path(to)
+	if !a_ok || !b_ok { return }
+	unsafe { fs_copy_mode(cstring(raw_data(a)), cstring(raw_data(b))) }
 }
 
 @(private)
@@ -235,7 +245,7 @@ sort :: proc(inout list: []Entry) {
 	sink_down :: proc(inout list: []Entry, from, end: int) {
 		at := from
 		for 2*at+1 < end {
-			child := 2*at+1
+			child := 2*at + 1
 			if child+1 < end && list[child].name < list[child+1].name { child += 1 }
 			if list[at].name >= list[child].name { return }
 			swap(inout list, at, child)
@@ -243,7 +253,7 @@ sort :: proc(inout list: []Entry) {
 		}
 	}
 	for i := len(list)/2 - 1; i >= 0; i -= 1 { sink_down(inout list, i, len(list)) }
-	for end := len(list)-1; end > 0; end -= 1 {
+	for end := len(list) - 1; end > 0; end -= 1 {
 		swap(inout list, 0, end)
 		sink_down(inout list, 0, end)
 	}
@@ -301,6 +311,6 @@ dir :: proc(path: string) -> string {
 
 @(private)
 last_slash :: proc(path: string) -> int {
-	for i := len(path)-1; i >= 0; i -= 1 { if path[i] == '/' { return i } }
+	for i := len(path) - 1; i >= 0; i -= 1 { if path[i] == '/' { return i } }
 	return -1
 }

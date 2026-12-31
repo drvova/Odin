@@ -14,7 +14,7 @@ Item :: struct {
 	name:    String,
 	note:    String, // Test: name shown to the user; Foreign: symbol to link against
 	text:    String,
-	origin:  int,    // Foreign: 0 for a library, 1+i for C source i of the package, -1 for one of them
+	origin:  int, // Foreign: 0 for a library, 1+i for C source i of the package, -1 for one of them
 }
 
 // The generated code of one package. It refers to its own place in the tree only through two
@@ -32,13 +32,13 @@ Unit :: struct {
 }
 
 Program :: struct {
-	units:   [dynamic]Unit, // bottom-up; the root package is last
-	test:    bool,
-	release: bool,
-	dir:     string, // where intermediate files go
-	output:  string,
-	name:    string,
-	verbose: bool,
+	units:    [dynamic]Unit, // bottom-up; the root package is last
+	test:     bool,
+	release:  bool,
+	dir:      string, // where intermediate files go
+	output:   string,
+	name:     string,
+	verbose:  bool,
 	compiler: string, // of the backend
 }
 
@@ -59,7 +59,7 @@ find_backend :: proc(name: string) -> (b: Codegen_Backend, ok: bool) {
 	wanted := name
 	if wanted == "" { wanted = "ftlc" if ODIN_OS == .Linux && ODIN_ARCH == .amd64 else "cc" }
 	switch wanted {
-	case "ftlc": return Codegen_Backend{name = "ftlc", language = "c23", lower = lower_to_c, build = build_with_ftlc}, true
+	case "ftlc":  return Codegen_Backend{name = "ftlc", language = "c23", lower = lower_to_c, build = build_with_ftlc}, true
 	case "cc":    return with_cc("cc"), true
 	case "clang": return with_cc("clang"), true
 	case "gcc":   return with_cc("gcc"), true

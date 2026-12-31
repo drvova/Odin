@@ -13,7 +13,7 @@ Packages :: struct {
 	manifests: [dynamic]pkgman.Manifest, // by `backend.Manifest.index`
 	lock:      [dynamic]pkgman.Locked,
 	used:      [dynamic]pkgman.Locked,
-	refresh:   bool, // `odin update`: ignore existing pins
+	refresh:   bool,   // `odin update`: ignore existing pins
 	only:      string, // `odin update <pkg>`: refresh just this dependency
 }
 

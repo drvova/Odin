@@ -68,7 +68,7 @@ is_valid_name :: proc(s: string) -> bool {
 		switch s[i] {
 		case 'a'..='z', 'A'..='Z', '_':
 		case '0'..='9': if i == 0 { return false }
-		case: return false
+		case:           return false
 		}
 	}
 	return true
@@ -155,7 +155,7 @@ at_line_end :: proc(inout r: Reader) -> bool {
 
 @(private)
 next_line :: proc(inout r: Reader) -> (line: Range, ok: bool) {
-	start := r.end+1 // `end` starts out as -1
+	start := r.end + 1 // `end` starts out as -1
 	if start >= len(r.text) { return {}, false }
 	r.pos = start
 	i := strings.index_byte(r.text[start:], '\n')
@@ -268,9 +268,9 @@ quote :: proc(s: string) -> String {
 	for i in 0..<len(s) {
 		switch s[i] {
 		case '"', '\\': strings.write_byte(inout b, '\\'); strings.write_byte(inout b, s[i])
-		case '\n': strings.write_string(inout b, "\\n")
-		case '\t': strings.write_string(inout b, "\\t")
-		case: strings.write_byte(inout b, s[i])
+		case '\n':      strings.write_string(inout b, "\\n")
+		case '\t':      strings.write_string(inout b, "\\t")
+		case:           strings.write_byte(inout b, s[i])
 		}
 	}
 	strings.write_byte(inout b, '"')
@@ -283,7 +283,7 @@ with_dependency :: proc(m: Manifest, dep: Dependency) -> String {
 	switch {
 	case dep.path != "": line = strings.concatenate({dep.name, " = { path = ", quote(dep.path), " }\n"})
 	case dep.rev != "":  line = strings.concatenate({dep.name, " = { git = ", quote(dep.git), ", rev = ", quote(dep.rev), " }\n"})
-	case:                line = strings.concatenate({dep.name, " = { git = ", quote(dep.git), " }\n"})
+	case: line = strings.concatenate({dep.name, " = { git = ", quote(dep.git), " }\n"})
 	}
 	for old in m.dependencies {
 		if old.name == dep.name {

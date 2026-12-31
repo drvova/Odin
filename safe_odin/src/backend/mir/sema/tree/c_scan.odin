@@ -6,10 +6,10 @@ package tree
 import "std:strings"
 
 C_Scan :: struct {
-	procs:   map[string]int,    // functions with a body, and the C source they are in or first included from
-	shared:  map[string]bool,   // functions and variables with external linkage, unless they are macros too
-	types:   map[string]string, // struct tags and typedef names, and how C code writes them
-	macros:  map[string]bool,
+	procs:  map[string]int,    // functions with a body, and the C source they are in or first included from
+	shared: map[string]bool,   // functions and variables with external linkage, unless they are macros too
+	types:  map[string]string, // struct tags and typedef names, and how C code writes them
+	macros: map[string]bool,
 }
 
 // A preprocessing token: a name or number, a string (without its quotes), or one other character.
@@ -17,7 +17,7 @@ C_Scan :: struct {
 C_Token :: struct {
 	kind:       C_Kind,
 	text:       string, // lasts until the program ends
-	start, end: int, // in the source text
+	start, end: int,    // in the source text
 }
 
 @(private)
@@ -37,8 +37,8 @@ is_blank :: proc(c: u8) -> bool { return c == ' ' || c == '\t' || c == '\r' || c
 
 @(private="file")
 Lexer :: struct {
-	text: string,         // the source without spliced line ends
-	from: [dynamic]int,   // where each byte of it came from
+	text: string,       // the source without spliced line ends
+	from: [dynamic]int, // where each byte of it came from
 	i:    int,
 	out:  [dynamic]C_Token,
 }
@@ -65,7 +65,7 @@ splice :: proc(source: string) -> Lexer {
 	for i := 3 if strings.has_prefix(source, "\uFEFF") else 0; i < len(source); i += 1 {
 		if source[i] == '\\' {
 			// Compilers let blanks stand between the backslash and the end of the line.
-			end := i+1
+			end := i + 1
 			for end < len(source) && is_blank(source[end]) { end += 1 }
 			if end < len(source) && source[end] == '\n' { i = end; continue }
 		}
@@ -82,7 +82,7 @@ splice :: proc(source: string) -> Lexer {
 c_tokens :: proc(source: string) -> [dynamic]C_Token {
 	l := splice(source)
 	line_start, in_directive := true, false
-	hidden := 0 // depth of conditionals below an `#if 0`, itself included
+	hidden := 0    // depth of conditionals below an `#if 0`, itself included
 	directive := 0 // index of the directive being read
 	for {
 		c := l.text[l.i] if l.i < len(l.text) else u8('\n')
@@ -92,7 +92,7 @@ c_tokens :: proc(source: string) -> [dynamic]C_Token {
 		case c == '\n':
 			if in_directive {
 				in_directive = false
-				count := len(l.out)-directive-1
+				count := len(l.out) - directive - 1
 				word := l.out[directive+1].text if count > 0 else ""
 				if hidden > 0 {
 					switch word {
@@ -228,7 +228,7 @@ scan_c :: proc(inout s: C_Scan, all: []C_Token, source: int) {
 			switch all[i+1].text {
 			case "if", "ifdef", "ifndef": append(inout branches, depth)
 			case "else", "elif", "elifdef", "elifndef": if len(branches) > 0 { depth = branches[len(branches)-1] }
-			case "endif": if len(branches) > 0 { pop(inout branches) }
+			case "endif":  if len(branches) > 0 { pop(inout branches) }
 			case "define": s.macros[all[i+2].text if i+2 < len(all) else ""] = true
 			}
 			for all[i].kind != .Directive_End { i += 1 }
@@ -319,7 +319,7 @@ declared :: proc(inout s: C_Scan, head: []string) {
 		switch t {
 		case "(", "[": parens += 1; continue
 		case ")", "]": parens -= 1; continue
-		case "=": value ||= parens == 0; continue
+		case "=":      value ||= parens == 0; continue
 		case ",":
 			if parens == 0 { value = false }
 			continue
@@ -348,7 +348,7 @@ c_shared :: proc(t: Tree, p: Package_Id) -> [dynamic]string {
 	out: [dynamic]string
 	for name in t.packages[p].c_scan.shared { if name not_in t.packages[p].c_scan.macros { append(inout out, name) } }
 	for i := len(out)/2 - 1; i >= 0; i -= 1 { sift(inout out, i, len(out)) }
-	for end := len(out)-1; end > 0; end -= 1 {
+	for end := len(out) - 1; end > 0; end -= 1 {
 		out[0], out[end] = out[end], out[0]
 		sift(inout out, 0, end)
 	}
@@ -359,7 +359,7 @@ c_shared :: proc(t: Tree, p: Package_Id) -> [dynamic]string {
 @(private="file")
 sift :: proc(inout list: [dynamic]string, from, end: int) {
 	for at := from; 2*at+1 < end; {
-		child := 2*at+1
+		child := 2*at + 1
 		if child+1 < end && list[child] < list[child+1] { child += 1 }
 		if list[at] >= list[child] { return }
 		list[at], list[child] = list[child], list[at]

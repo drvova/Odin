@@ -65,10 +65,10 @@ write_rune :: proc(inout b: Builder, r: rune) {
 	x := u32(r)
 	if x > 0x10ffff || x >= 0xd800 && x < 0xe000 { x = 0xfffd }
 	switch {
-	case x < 0x80: append(inout b.buf, u8(x))
-	case x < 0x800: append(inout b.buf, u8(0xc0 | x>>6), u8(0x80 | x&0x3f))
-	case x < 0x10000: append(inout b.buf, u8(0xe0 | x>>12), u8(0x80 | x>>6&0x3f), u8(0x80 | x&0x3f))
-	case: append(inout b.buf, u8(0xf0 | x>>18), u8(0x80 | x>>12&0x3f), u8(0x80 | x>>6&0x3f), u8(0x80 | x&0x3f))
+	case x < 0x80:    append(inout b.buf, u8(x))
+	case x < 0x800:   append(inout b.buf, u8(0xc0|x>>6), u8(0x80|x&0x3f))
+	case x < 0x10000: append(inout b.buf, u8(0xe0|x>>12), u8(0x80|x>>6&0x3f), u8(0x80|x&0x3f))
+	case:             append(inout b.buf, u8(0xf0|x>>18), u8(0x80|x>>12&0x3f), u8(0x80|x>>6&0x3f), u8(0x80|x&0x3f))
 	}
 }
 
@@ -116,7 +116,7 @@ index_byte :: proc(s: string, x: u8) -> int {
 }
 
 last_index_byte :: proc(s: string, x: u8) -> int {
-	for i := len(s)-1; i >= 0; i -= 1 { if s[i] == x { return i } }
+	for i := len(s) - 1; i >= 0; i -= 1 { if s[i] == x { return i } }
 	return -1
 }
 
@@ -126,7 +126,7 @@ index :: proc(s, what: string) -> int {
 }
 
 last_index :: proc(s, what: string) -> int {
-	for i := len(s)-len(what); i >= 0; i -= 1 { if s[i:i+len(what)] == what { return i } }
+	for i := len(s) - len(what); i >= 0; i -= 1 { if s[i:i+len(what)] == what { return i } }
 	return -1
 }
 
@@ -137,7 +137,7 @@ index_any :: proc(s, set: string) -> int {
 }
 
 last_index_any :: proc(s, set: string) -> int {
-	for i := len(s)-1; i >= 0; i -= 1 { if index_byte(set, s[i]) >= 0 { return i } }
+	for i := len(s) - 1; i >= 0; i -= 1 { if index_byte(set, s[i]) >= 0 { return i } }
 	return -1
 }
 
@@ -248,7 +248,7 @@ parse_int :: proc(s: string) -> (value: int, ok: bool) {
 		d := digits[i]
 		if d < '0' || d > '9' { return 0, false }
 		x := int(d - '0')
-		if n < (min(int) + x) / 10 { return 0, false }
+		if n < (min(int)+x)/10 { return 0, false }
 		n = n*10 - x
 	}
 	if negative { return n, true }
@@ -273,8 +273,8 @@ decode_rune :: proc(s: string) -> (r: rune, size: int) {
 	if len(s) < n { return BAD, 1 }
 	x := first & (0x7f >> uint(n))
 	for i in 1..<n {
-		if s[i] & 0xc0 != 0x80 { return BAD, 1 }
-		x = x<<6 | u32(s[i] & 0x3f)
+		if s[i]&0xc0 != 0x80 { return BAD, 1 }
+		x = x<<6 | u32(s[i]&0x3f)
 	}
 	if x < least || x > 0x10ffff || x >= 0xd800 && x < 0xe000 { return BAD, 1 }
 	return rune(x), n

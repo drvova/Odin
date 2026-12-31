@@ -8,7 +8,7 @@ op_text :: tree.op_text
 Expr_Kind :: enum {
 	Invalid,
 	Const_Int, Const_Float, Const_Bool, Const_String,
-	Zero,          // the zero value of `type`
+	Zero, // the zero value of `type`
 	Local, Global, Proc,
 	Field,         // a.fields[index]
 	Index,         // a[b]
@@ -17,15 +17,15 @@ Expr_Kind :: enum {
 	Address,       // &a, unsafe only
 	Unary, Binary, // op, a, b; `&&` and `||` short-circuit
 	Cast, Transmute,
-	Call,          // direct when a.kind == .Proc
+	Call, // direct when a.kind == .Proc
 	Builtin,
-	Aggregate,     // struct, tuple, array, slice and dynamic array literals; nil list entries are zero
-	Wrap,          // value a as variant `index` of a union
-	Assert,        // a.(variants[index]) as (T, bool)
-	Unwrap,        // a.?, panics on nil
-	Ternary,       // b if a else c
-	Or_Else,       // a yields (T, bool)
-	Lookup,        // a[b] of a map as (V, bool)
+	Aggregate, // struct, tuple, array, slice and dynamic array literals; nil list entries are zero
+	Wrap,      // value a as variant `index` of a union
+	Assert,    // a.(variants[index]) as (T, bool)
+	Unwrap,    // a.?, panics on nil
+	Ternary,   // b if a else c
+	Or_Else,   // a yields (T, bool)
+	Lookup,    // a[b] of a map as (V, bool)
 }
 
 Builtin :: enum {
@@ -37,7 +37,7 @@ Builtin :: enum {
 // The part of a format verb between `%` and its letter.
 Format :: struct {
 	width:     int,
-	precision: int, // -1 if not given
+	precision: int,  // -1 if not given
 	zero:      bool, // pad with zeros
 	left:      bool, // pad on the right
 }
@@ -86,8 +86,8 @@ Local :: struct {
 	span:    Span,
 	ref:     Ref_Kind, // the local is a borrow of a place of this type
 	mutable: bool,
-	why_not: string,   // why it is immutable
-	mode:    Mode,     // of a parameter
+	why_not: string, // why it is immutable
+	mode:    Mode,   // of a parameter
 }
 
 Stmt_Kind :: enum {
@@ -110,23 +110,23 @@ Case_Value :: struct {
 
 // Lists of statements are of `Checker.stmts`, lists of expressions of `Checker.links`.
 Stmt :: struct {
-	kind:     Stmt_Kind,
-	node:     Node_Id, // of a statement that can be left
-	span:     Span,
-	end:      Span,     // closing brace, where the scope's owners are dropped
-	local:    Local_Id, // Let, loop element
-	index:    Local_Id, // loop index, or the value of a map's entry
-	x, y:     Expr_Id,
-	lhs, rhs: List,
-	op:       Op,
-	init:     List, // Assign: takes the values from a call that returns several, once the targets are known
-	post:     List,
-	body:     List,
-	els:      List,
-	cases:    List, // of `Checker.cases`
-	target:   Node_Id,  // Break, Continue: the `node` they leave or go on with
+	kind:       Stmt_Kind,
+	node:       Node_Id, // of a statement that can be left
+	span:       Span,
+	end:        Span,     // closing brace, where the scope's owners are dropped
+	local:      Local_Id, // Let, loop element
+	index:      Local_Id, // loop index, or the value of a map's entry
+	x, y:       Expr_Id,
+	lhs, rhs:   List,
+	op:         Op,
+	init:       List, // Assign: takes the values from a call that returns several, once the targets are known
+	post:       List,
+	body:       List,
+	els:        List,
+	cases:      List,    // of `Checker.cases`
+	target:     Node_Id, // Break, Continue: the `node` they leave or go on with
 	exhaustive: bool,
-	inclusive:  bool,   // For_Range
+	inclusive:  bool, // For_Range
 }
 
 Defaults :: enum { Unchecked, Checked, Bad }
@@ -154,6 +154,6 @@ Proc_Inst :: struct {
 	generic:    bool,
 	depth:      int, // of nested generic instantiations that led here
 	checked:    bool,
-	defaults:   Defaults, // the parameters' default values
+	defaults:   Defaults,         // the parameters' default values
 	deps:       [dynamic]Inst_Id, // generic instances the body uses
 }

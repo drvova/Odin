@@ -45,14 +45,14 @@ Operand :: struct {
 }
 
 Rvalue_Kind :: enum {
-	Use,       // a
-	Unary,     // op a
-	Binary,    // a op b
+	Use,    // a
+	Unary,  // op a
+	Binary, // a op b
 	Cast,
 	Transmute,
-	Ref,       // borrow of `place`
-	Address,   // raw pointer to `place`
-	Slice,     // place[a:b]; either bound may be missing
+	Ref,     // borrow of `place`
+	Address, // raw pointer to `place`
+	Slice,   // place[a:b]; either bound may be missing
 	Len, Cap,
 	Tag,       // of a union
 	Aggregate, // of `ops`
@@ -63,7 +63,7 @@ Rvalue_Kind :: enum {
 
 // What a lookup of a missing key gives.
 Missing :: enum {
-	Zero,   // a zero value, only to be read
+	Zero, // a zero value, only to be read
 	Panic,
 	Insert, // a new entry holding a zero value; the map takes the key
 }
@@ -101,10 +101,10 @@ Stmt :: struct {
 	keep:       List, // of `Body.kept`: borrows that must stay alive up to this statement
 	builtin:    Builtin,
 	expr:       Expr_Id, // Builtin: flags of the source expression
-	lending:    bool,  // Bounds_Check: guards a place that is about to be lent as `inout`
-	fixed:      bool,  // Bounds_Check: of an array, whose length is part of its type
-	overwrites: bool,  // Drop: of the old value in an assignment
-	edge:       bool,  // Drop: inserted because another path moved the value
+	lending:    bool,    // Bounds_Check: guards a place that is about to be lent as `inout`
+	fixed:      bool,    // Bounds_Check: of an array, whose length is part of its type
+	overwrites: bool,    // Drop: of the old value in an assignment
+	edge:       bool,    // Drop: inserted because another path moved the value
 }
 
 Term_Kind :: enum { None, Goto, Branch, Switch, Return, Unreachable, Missing_Return }
@@ -112,9 +112,9 @@ Term_Kind :: enum { None, Goto, Branch, Switch, Return, Unreachable, Missing_Ret
 Terminator :: struct {
 	kind:    Term_Kind,
 	span:    Span,
-	cond:    Operand,    // Branch, Switch
-	values:  List,       // Switch; of `Body.values`
-	targets: List,       // of `Body.targets`. Goto: 1; Branch: true, false; Switch: one per value, then the default
+	cond:    Operand, // Branch, Switch
+	values:  List,    // Switch; of `Body.values`
+	targets: List,    // of `Body.targets`. Goto: 1; Branch: true, false; Switch: one per value, then the default
 }
 
 Basic_Block :: struct {

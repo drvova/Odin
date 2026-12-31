@@ -23,7 +23,7 @@ Dependency :: struct {
 	name_span: Span,
 	path_span: Span,
 	is_git:    bool,
-	index:     int,    // position in the package manager's list
+	index:     int, // position in the package manager's list
 }
 
 Manifest :: struct {
@@ -45,8 +45,8 @@ Library_Source :: struct {
 Hooks :: struct($Host: typeid) {
 	load_manifest: proc(inout host: Host, inout sink: Sink, dir, display: string) -> (Manifest, bool),
 	// The immutable cache directory of a git dependency mounted at `mount`.
-	fetch:         proc(inout host: Host, inout sink: Sink, manifest: int, dep: Dependency, mount: string) -> (dir: string, ok: bool),
-	library:       proc(inout host: Host, name: string) -> Library_Source,
+	fetch:   proc(inout host: Host, inout sink: Sink, manifest: int, dep: Dependency, mount: string) -> (dir: string, ok: bool),
+	library: proc(inout host: Host, name: string) -> Library_Source,
 }
 
 Package_Id :: distinct u32 // of `Tree.packages`; zero is none
@@ -70,7 +70,7 @@ Package :: struct {
 	dir:         string, // canonical directory holding the .odin files
 	home:        string, // canonical directory holding odin.toml; differs from `dir` with a src/ layout
 	display:     string,
-	rel:         string, // path relative to the root package, used in panic locations
+	rel:         string,          // path relative to the root package, used in panic locations
 	path:        [dynamic]string, // canonical tree path, e.g. {"app", "a", "json"}
 	parent:      Package_Id,
 	children:    [dynamic]Child,
@@ -90,7 +90,7 @@ Tree :: struct {
 	files:    [dynamic]File,
 	imports:  [dynamic][dynamic]Import, // by File_Id
 	root:     Package_Id,
-	order:    [dynamic]Package_Id, // bottom-up
+	order:    [dynamic]Package_Id,   // bottom-up
 	library:  map[string]Package_Id, // the `std:` packages in use, by name; zero if one failed to load
 }
 
@@ -161,7 +161,7 @@ host_suffix_matches :: proc(name: string) -> bool {
 	os, arch := "", ""
 	when ODIN_OS == .Windows { os = "windows" } else when ODIN_OS == .Darwin { os = "darwin" } else when ODIN_OS == .Linux { os = "linux" }
 	when ODIN_ARCH == .amd64 { arch = "amd64" } else when ODIN_ARCH == .arm64 { arch = "arm64" }
-	oses   := [?]string{"windows", "darwin", "linux", "essence", "freebsd", "openbsd", "netbsd", "haiku", "wasi", "js", "orca", "freestanding"}
+	oses := [?]string{"windows", "darwin", "linux", "essence", "freebsd", "openbsd", "netbsd", "haiku", "wasi", "js", "orca", "freestanding"}
 	arches := [?]string{"amd64", "i386", "arm32", "arm64", "wasm32", "wasm64p32", "riscv64"}
 	parts := strings.split(strings.trim_suffix(name, ".odin"), "_")
 	if len(parts) < 2 { return true }

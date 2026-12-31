@@ -72,7 +72,7 @@ mode_applies :: proc(prev, next: Token_Kind, apart: bool) -> bool {
 	case: return false
 	}
 	#partial switch next {
-	case .Ident: return true
+	case .Ident:      return true
 	case .Open_Paren: return apart // `sink(x)` calls something of that name
 	case .Open_Bracket, .Pointer, .Dollar, .Map, .Proc, .Struct, .Union, .Enum, .Distinct:
 		return prev == .Colon || prev == .Open_Paren || prev == .Comma

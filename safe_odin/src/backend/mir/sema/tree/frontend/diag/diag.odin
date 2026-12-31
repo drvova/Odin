@@ -129,7 +129,7 @@ display_path :: proc(s: Sink, file: string) -> string {
 line_of :: proc(src: Source, offset: int) -> int {
 	lo, hi := 0, len(src.lines)
 	for lo+1 < hi {
-		mid := (lo+hi)/2
+		mid := (lo + hi) / 2
 		if src.lines[mid] <= offset { lo = mid } else { hi = mid }
 	}
 	return lo
@@ -251,7 +251,7 @@ render_lines :: proc(inout b: strings.Builder, src: Source, labels: []Label, ord
 		text := whole[cut:rest]
 		if line != prev {
 			if prev >= 0 && line > prev+1 { strings.write_string(inout b, "...\n") }
-			num := fmt.aprint(line+1)
+			num := fmt.aprint(line + 1)
 			paint(inout b, color, .Blue)
 			fill(inout b, gutter-len(num), ' ')
 			fmt.sbprintf(inout b, "%s | ", num)
@@ -264,11 +264,11 @@ render_lines :: proc(inout b: strings.Builder, src: Source, labels: []Label, ord
 			strings.write_byte(inout b, '\n')
 			prev = line
 		}
-		base := src.lines[line]+cut
+		base := src.lines[line] + cut
 		from := clamp(span.start-base, 0, len(text))
-		to   := clamp(span.end-base, from, len(text))
+		to := clamp(span.end-base, from, len(text))
 		bar(inout b, color, gutter, "| ")
-		fill(inout b, visual_width(text[:from]) + (3 if cut > 0 else 0), ' ')
+		fill(inout b, visual_width(text[:from])+(3 if cut > 0 else 0), ' ')
 		paint(inout b, color, .Error if primary else .Blue)
 		fill(inout b, max(1, visual_width(text[from:to])), '^' if primary else '-')
 		if len(labels[i].text) > 0 { fmt.sbprintf(inout b, " %s", labels[i].text) }

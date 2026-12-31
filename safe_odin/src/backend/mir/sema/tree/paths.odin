@@ -32,7 +32,7 @@ clean :: proc(path: string) -> String {
 @(private)
 is_absolute :: proc(path: string) -> bool {
 	if strings.has_prefix(path, "/") || strings.has_prefix(path, "\\") { return true }
-	return len(path) >= 2 && path[1] == ':' && ((path[0] | 0x20) >= 'a' && (path[0] | 0x20) <= 'z')
+	return len(path) >= 2 && path[1] == ':' && ((path[0]|0x20) >= 'a' && (path[0]|0x20) <= 'z')
 }
 
 // Where `path` really leads, with every symlink resolved, so that containment checks are about the

@@ -45,17 +45,17 @@ Type :: struct {
 	key:      Type_Id, // Map
 	text:     bool,    // Dynamic: `String`, the owned text
 	count:    int,
-	fields:   List,    // Struct, Tuple: of `Types.fields`
-	variants: List,    // Union: of `Types.lists`
+	fields:   List, // Struct, Tuple: of `Types.fields`
+	variants: List, // Union: of `Types.lists`
 	no_nil:   bool,
-	members:  List,    // Enum: of `Types.members`
-	params:   List,    // Proc: of `Types.params`
-	result:   Type_Id, // Proc; Void, a type or a Tuple
+	members:  List,      // Enum: of `Types.members`
+	params:   List,      // Proc: of `Types.params`
+	result:   Type_Id,   // Proc; Void, a type or a Tuple
 	entity:   Entity_Id, // the declaration of a named type
-	args:     List,    // of a parametric struct; of `Types.lists`
-	mut:      bool,    // Ref
+	args:     List,      // of a parametric struct; of `Types.lists`
+	mut:      bool,      // Ref
 
-	pending:  bool,    // its fields or variants are still being resolved
+	pending: bool, // its fields or variants are still being resolved
 
 	drop_known, drop_result:     bool,
 	borrow_known, borrow_result: bool,
@@ -101,30 +101,30 @@ make_types :: proc() -> Types {
 	}
 	append(inout t.all, Type{})
 	basic(inout t, T_INVALID, .Invalid, "<invalid>")
-	basic(inout t, T_VOID,    .Void, "void")
-	basic(inout t, T_BOOL,    .Bool, "bool")
-	basic(inout t, T_INT,     .Int, "int", 64, true)
-	basic(inout t, T_UINT,    .Int, "uint", 64, false)
-	basic(inout t, T_U8,      .Int, "u8", 8, false)
-	basic(inout t, T_I32,     .Int, "i32", 32, true)
-	basic(inout t, T_I64,     .Int, "i64", 64, true)
-	basic(inout t, T_F32,     .Float, "f32", 32)
-	basic(inout t, T_F64,     .Float, "f64", 64)
-	basic(inout t, T_RUNE,    .Rune, "rune", 32, true)
-	basic(inout t, T_STRING,  .String, "string")
+	basic(inout t, T_VOID, .Void, "void")
+	basic(inout t, T_BOOL, .Bool, "bool")
+	basic(inout t, T_INT, .Int, "int", 64, true)
+	basic(inout t, T_UINT, .Int, "uint", 64, false)
+	basic(inout t, T_U8, .Int, "u8", 8, false)
+	basic(inout t, T_I32, .Int, "i32", 32, true)
+	basic(inout t, T_I64, .Int, "i64", 64, true)
+	basic(inout t, T_F32, .Float, "f32", 32)
+	basic(inout t, T_F64, .Float, "f64", 64)
+	basic(inout t, T_RUNE, .Rune, "rune", 32, true)
+	basic(inout t, T_STRING, .String, "string")
 	basic(inout t, T_CSTRING, .Cstring, "cstring")
-	basic(inout t, T_RAWPTR,  .Rawptr, "rawptr")
-	basic(inout t, T_UNTYPED_INT,   .Untyped_Int, "untyped integer")
+	basic(inout t, T_RAWPTR, .Rawptr, "rawptr")
+	basic(inout t, T_UNTYPED_INT, .Untyped_Int, "untyped integer")
 	basic(inout t, T_UNTYPED_FLOAT, .Untyped_Float, "untyped float")
-	basic(inout t, T_UNTYPED_RUNE,  .Untyped_Rune, "untyped rune")
-	basic(inout t, T_UNTYPED_NIL,   .Untyped_Nil, "untyped nil")
-	basic(inout t, T_UNTYPED_ZERO,  .Untyped_Zero, "untyped {}")
+	basic(inout t, T_UNTYPED_RUNE, .Untyped_Rune, "untyped rune")
+	basic(inout t, T_UNTYPED_NIL, .Untyped_Nil, "untyped nil")
+	basic(inout t, T_UNTYPED_ZERO, .Untyped_Zero, "untyped {}")
 	basic(inout t, T_THREAD, .Thread, "Thread")
-	basic(inout t, T_OWNED,  .Dynamic, "String")
+	basic(inout t, T_OWNED, .Dynamic, "String")
 	t.all[T_OWNED].elem = T_U8
 	t.all[T_OWNED].text = true
 	t.all[T_OWNED].cname = "odin_owned_string"
-	basic(inout t, T_OS,   .Enum, "Odin_OS_Type", 64, true)
+	basic(inout t, T_OS, .Enum, "Odin_OS_Type", 64, true)
 	basic(inout t, T_ARCH, .Enum, "Odin_Arch_Type", 64, true)
 	oses := []string{"Unknown", "Windows", "Darwin", "Linux", "Essence", "FreeBSD", "OpenBSD", "NetBSD", "Haiku", "WASI", "JS", "Orca", "Freestanding"}
 	arches := []string{"Unknown", "amd64", "arm64", "i386", "arm32", "wasm32", "wasm64p32", "riscv64"}
@@ -146,7 +146,7 @@ make_types :: proc() -> Types {
 	t.c_types["short"], t.c_types["ushort"] = i16, u16
 	t.c_types["longlong"], t.c_types["ulonglong"] = T_I64, u64_type
 	t.c_types["size_t"], t.c_types["ssize_t"] = T_UINT, T_INT
-	t.c_types["long"]  = T_I32 if ODIN_OS == .Windows else T_I64
+	t.c_types["long"] = T_I32 if ODIN_OS == .Windows else T_I64
 	t.c_types["ulong"] = u32_type if ODIN_OS == .Windows else u64_type
 	t.c_types["schar"], t.c_types["uchar"] = i8, T_U8
 	t.c_types["float"], t.c_types["double"], t.c_types["bool"] = T_F32, T_F64, T_BOOL
@@ -224,7 +224,7 @@ proc_type :: proc(inout c: Checker, params: []Param, result: Type_Id) -> Type_Id
 		switch p.mode {
 		case .None, .In: fmt.sbprintf(inout cname, "__%s__and", type.cname)
 		case .Inout:     strings.write_string(inout b, "inout "); fmt.sbprintf(inout cname, "__inout__%s__and", type.cname)
-		case .Sink:      strings.write_string(inout b, "sink ");  fmt.sbprintf(inout cname, "__sink__%s__and", type.cname)
+		case .Sink:      strings.write_string(inout b, "sink "); fmt.sbprintf(inout cname, "__sink__%s__and", type.cname)
 		}
 		strings.write_string(inout b, type.name)
 	}
@@ -269,12 +269,12 @@ mismatch_with_c :: proc(c: Checker, id: Type_Id, inout visited: [dynamic]Type_Id
 	append(inout visited, id)
 	t := c.types.all[id]
 	#partial switch t.kind {
-	case .String:  return "use a `cstring`, or a pointer and a length"
-	case .Map: return "the table is laid out by this compiler only"
+	case .String:          return "use a `cstring`, or a pointer and a length"
+	case .Map:             return "the table is laid out by this compiler only"
 	case .Slice, .Dynamic: return "pass `raw_data(x)` and `len(x)`"
-	case .Union:   return "a tagged union is laid out by this compiler only"
-	case .Thread:  return "a thread belongs to this program's runtime"
-	case .Tuple:   return "C returns a single value"
+	case .Union:           return "a tagged union is laid out by this compiler only"
+	case .Thread:          return "a thread belongs to this program's runtime"
+	case .Tuple:           return "C returns a single value"
 	case .Array:
 		if t.count == 0 { return "C has no empty arrays" }
 		return mismatch_with_c(c, t.elem, inout visited)
@@ -316,13 +316,13 @@ Trait :: enum { Raw, Cstring, Pending, Owned, Borrow, Slice_Or_Ref, Thread }
 @(private="file")
 has_trait :: proc(t: Type, trait: Trait) -> bool {
 	switch trait {
-	case .Raw:     return is_raw_kind(t.kind)
-	case .Cstring: return t.kind == .Cstring
-	case .Pending: return t.pending
-	case .Owned:   return t.kind == .Dynamic || t.kind == .Map || t.kind == .Thread
-	case .Borrow:  return t.kind == .Slice || t.kind == .String || t.kind == .Ref
+	case .Raw:          return is_raw_kind(t.kind)
+	case .Cstring:      return t.kind == .Cstring
+	case .Pending:      return t.pending
+	case .Owned:        return t.kind == .Dynamic || t.kind == .Map || t.kind == .Thread
+	case .Borrow:       return t.kind == .Slice || t.kind == .String || t.kind == .Ref
 	case .Slice_Or_Ref: return t.kind == .Slice || t.kind == .Ref
-	case .Thread:  return t.kind == .Thread
+	case .Thread:       return t.kind == .Thread
 	}
 	return false
 }
@@ -343,7 +343,7 @@ any_component :: proc(types: Types, id: Type_Id, trait: Trait, inout visited: [d
 	append(inout visited, id)
 	#partial switch t.kind {
 	case .Array, .Dynamic: return any_component(types, t.elem, trait, inout visited)
-	case .Map: return any_component(types, t.key, trait, inout visited) || any_component(types, t.elem, trait, inout visited)
+	case .Map:             return any_component(types, t.key, trait, inout visited) || any_component(types, t.elem, trait, inout visited)
 	case .Struct, .Tuple:
 		for i in 0..<int(t.fields.count) { if any_component(types, field_of(types, id, i).type, trait, inout visited) { return true } }
 	case .Union:
@@ -390,7 +390,7 @@ elements :: proc(types: Types, id: Type_Id, slices: bool, inout out: [dynamic]Ty
 	case .Slice:
 		if slices { append(inout out, t.elem); elements(types, t.elem, slices, inout out, inout visited) }
 	case .Struct, .Tuple: for i in 0..<int(t.fields.count) { elements(types, field_of(types, id, i).type, slices, inout out, inout visited) }
-	case .Union: for i in 0..<int(t.variants.count) { elements(types, variant_of(types, id, i), slices, inout out, inout visited) }
+	case .Union:          for i in 0..<int(t.variants.count) { elements(types, variant_of(types, id, i), slices, inout out, inout visited) }
 	}
 }
 
@@ -416,7 +416,7 @@ is_key :: proc(c: Checker, id: Type_Id) -> bool {
 	#partial switch t.kind {
 	case .Bool, .Int, .Rune, .Enum, .String, .Pointer, .Multi_Pointer, .Rawptr: return true
 	case .Dynamic: return t.text
-	case .Array: return is_key(c, t.elem)
+	case .Array:   return is_key(c, t.elem)
 	case .Struct:
 		for i in 0..<int(t.fields.count) { if !is_key(c, field_of(c.types, id, i).type) { return false } }
 		return true
@@ -460,14 +460,14 @@ layout_in :: proc(c: Checker, inout known: map[Type_Id]Layout, id: Type_Id) -> L
 
 @(private="file")
 compute_layout :: proc(c: Checker, inout known: map[Type_Id]Layout, id: Type_Id) -> Layout {
-	round :: proc(n, to: int) -> int { return (n+to-1)/to*to }
+	round :: proc(n, to: int) -> int { return (n + to - 1) / to * to }
 	t := c.types.all[id]
 	#partial switch t.kind {
 	case .Bool: return Layout{1, 1}
 	case .Int, .Enum, .Float, .Rune: return Layout{t.bits/8, t.bits/8}
-	case .String, .Slice: return Layout{16, 8}
-	case .Dynamic: return Layout{24, 8}
-	case .Map: return Layout{48, 8}
+	case .String, .Slice:            return Layout{16, 8}
+	case .Dynamic:                   return Layout{24, 8}
+	case .Map:                       return Layout{48, 8}
 	case .Array:
 		l := layout_in(c, inout known, t.elem)
 		return Layout{MAX_SIZE+1 if l.size > MAX_SIZE/max(t.count, 1) else l.size*max(t.count, 1), l.align}

@@ -60,9 +60,9 @@ git :: proc(args: []string) -> (out: String, err: String) {
 	// Run from a git hook, the compiler inherits variables that point git at the user's repository.
 	// Programs are run with the environment of this process, so they have to go from there.
 	for name in ([]string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_OBJECT_DIRECTORY",
-	                      "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE", "GIT_IMPLICIT_WORK_TREE"}) {
-		os.unset_env(name)
-	}
+		"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE", "GIT_IMPLICIT_WORK_TREE"}) {
+			os.unset_env(name)
+		}
 	command: [dynamic]string
 	append(inout command, "git", "-c", "core.autocrlf=false", "-c", "advice.detachedHead=false")
 	for a in args { append(inout command, a) }

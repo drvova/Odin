@@ -32,7 +32,7 @@ compare :: proc(a, b: []u8) -> int {
 	n := min(len(a), len(b))
 	order: c.int
 	if n > 0 { unsafe { order = memcmp(raw_data(a), raw_data(b), uint(n)) } }
-	return int(order) if order != 0 else len(a) - len(b)
+	return int(order) if order != 0 else len(a)-len(b)
 }
 
 equal :: proc(a, b: []u8) -> bool { return len(a) == len(b) && compare(a, b) == 0 }

@@ -56,7 +56,7 @@ unpack :: proc(name: string, files: []Library_File) -> (dir: String, err: String
 		if shared != .None && shared != .Exists { return String{}, fmt.aprintf("cannot create `%s`", std) }
 		// Processes in different containers can have one number, so a name is taken only by making it.
 		staged: String
-		for i := 0; ; i += 1 {
+		for i := 0;; i += 1 {
 			staged = fmt.aprintf("%s.tmp%d.%d", home, os.get_pid(), i)
 			made := fs.make_directory(staged)
 			if made == .None { break }

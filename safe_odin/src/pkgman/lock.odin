@@ -53,11 +53,11 @@ load_lock :: proc(dir, display: string) -> (entries: [dynamic]Locked, problems: 
 			continue
 		}
 		value, value_at, value_ok := read_string(inout r)
-		last := len(list)-1
+		last := len(list) - 1
 		switch key {
-		case "mount":  list[last].mount = value[strings.index_byte(value, '.')+1:] if with_root else value
-		case "git":    list[last].git = value
-		case "rev":    list[last].rev = value
+		case "mount": list[last].mount = value[strings.index_byte(value, '.')+1:] if with_root else value
+		case "git":   list[last].git = value
+		case "rev":   list[last].rev = value
 		case "commit":
 			list[last].commit = value
 			value_ok &&= is_hex(value) && (len(value) == 40 || len(value) == 64)
@@ -98,7 +98,7 @@ save_lock :: proc(dir: string, entries: []Locked) -> bool {
 	sorted: [dynamic]Locked
 	for e in entries {
 		append(inout sorted, e)
-		for i := len(sorted)-1; i > 0 && sorted[i].mount < sorted[i-1].mount; i -= 1 {
+		for i := len(sorted) - 1; i > 0 && sorted[i].mount < sorted[i-1].mount; i -= 1 {
 			held := sorted[i]
 			sorted[i] = sorted[i-1]
 			sorted[i-1] = held

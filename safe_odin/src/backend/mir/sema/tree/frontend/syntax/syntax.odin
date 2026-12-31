@@ -92,7 +92,7 @@ Ident                  :: struct { name: string }
 Undef                  :: struct {}
 Basic_Lit              :: struct { kind: Literal_Kind, text: string }
 Load_Expr              :: struct { path: Node_Id, text: string } // `#load(path, string)`; whoever knows the package reads the text
-Proc_Lit               :: struct { type, body: Node_Id } // no body: a foreign procedure
+Proc_Lit               :: struct { type, body: Node_Id }         // no body: a foreign procedure
 Comp_Lit               :: struct { type: Node_Id, elems: List }
 Unary_Expr             :: struct { op: Op, expr: Node_Id } // no operand: the `?` of `[?]T` and `x.?`
 Binary_Expr            :: struct { op: Op, left, right: Node_Id }
@@ -111,42 +111,42 @@ Type_Assertion         :: struct { expr, type: Node_Id }
 Type_Cast              :: struct { type, expr: Node_Id, is_transmute: bool }
 
 // Types.
-Typeid_Type            :: struct {}
-Distinct_Type          :: struct { type: Node_Id }
-Helper_Type            :: struct { type: Node_Id }
-Poly_Type              :: struct { name: string, specialization: Node_Id }
-Proc_Type              :: struct { convention: string, params, results: List, generic: bool } // lists of Field
-Pointer_Type           :: struct { elem: Node_Id }
-Multi_Pointer_Type     :: struct { elem: Node_Id }
-Array_Type             :: struct { len, elem: Node_Id } // no length: a slice
-Dynamic_Array_Type     :: struct { elem: Node_Id }
-Map_Type               :: struct { key, value: Node_Id }
-Struct_Type            :: struct { poly_params, fields: List, generic: bool } // lists of Field
-Union_Type             :: struct { variants: List, no_nil: bool }
-Enum_Type              :: struct { base_type: Node_Id, fields: List }
-Field                  :: struct { names: List, type, default_value: Node_Id }
+Typeid_Type        :: struct {}
+Distinct_Type      :: struct { type: Node_Id }
+Helper_Type        :: struct { type: Node_Id }
+Poly_Type          :: struct { name: string, specialization: Node_Id }
+Proc_Type          :: struct { convention: string, params, results: List, generic: bool } // lists of Field
+Pointer_Type       :: struct { elem: Node_Id }
+Multi_Pointer_Type :: struct { elem: Node_Id }
+Array_Type         :: struct { len, elem: Node_Id } // no length: a slice
+Dynamic_Array_Type :: struct { elem: Node_Id }
+Map_Type           :: struct { key, value: Node_Id }
+Struct_Type        :: struct { poly_params, fields: List, generic: bool } // lists of Field
+Union_Type         :: struct { variants: List, no_nil: bool }
+Enum_Type          :: struct { base_type: Node_Id, fields: List }
+Field              :: struct { names: List, type, default_value: Node_Id }
 
 // Statements.
-Empty_Stmt             :: struct {}
-Expr_Stmt              :: struct { expr: Node_Id }
-Assign_Stmt            :: struct { op: Op, lhs, rhs: List }
-Block_Stmt             :: struct { label: Node_Id, open, close: int, stmts: List, uses_do: bool }
-If_Stmt                :: struct { label, init, cond, body, else_stmt: Node_Id }
-When_Stmt              :: struct { cond, body, else_stmt: Node_Id }
-Return_Stmt            :: struct { results: List }
-Defer_Stmt             :: struct { stmt: Node_Id }
-For_Stmt               :: struct { label, init, cond, post, body: Node_Id }
-Range_Stmt             :: struct { label, init: Node_Id, vals: List, expr, body: Node_Id }
-Case_Clause            :: struct { list, body: List }
-Switch_Stmt            :: struct { label, init, cond, body: Node_Id, partial: bool }
-Type_Switch_Stmt       :: struct { label, tag, body: Node_Id, partial: bool }
-Branch_Stmt            :: struct { label: Node_Id, is_break: bool }
+Empty_Stmt       :: struct {}
+Expr_Stmt        :: struct { expr: Node_Id }
+Assign_Stmt      :: struct { op: Op, lhs, rhs: List }
+Block_Stmt       :: struct { label: Node_Id, open, close: int, stmts: List, uses_do: bool }
+If_Stmt          :: struct { label, init, cond, body, else_stmt: Node_Id }
+When_Stmt        :: struct { cond, body, else_stmt: Node_Id }
+Return_Stmt      :: struct { results: List }
+Defer_Stmt       :: struct { stmt: Node_Id }
+For_Stmt         :: struct { label, init, cond, post, body: Node_Id }
+Range_Stmt       :: struct { label, init: Node_Id, vals: List, expr, body: Node_Id }
+Case_Clause      :: struct { list, body: List }
+Switch_Stmt      :: struct { label, init, cond, body: Node_Id, partial: bool }
+Type_Switch_Stmt :: struct { label, tag, body: Node_Id, partial: bool }
+Branch_Stmt      :: struct { label: Node_Id, is_break: bool }
 
 // Declarations. The elements of all of a declaration's attributes stand in one list.
-Value_Decl             :: struct { attributes, names: List, type: Node_Id, values: List, is_mutable: bool }
-Import_Decl            :: struct { name, path: string, path_start: int } // the path with its quotes
-Foreign_Block_Decl     :: struct { attributes: List, library, body: Node_Id }
-Foreign_Import_Decl    :: struct { name: Node_Id, paths: List }
+Value_Decl          :: struct { attributes, names: List, type: Node_Id, values: List, is_mutable: bool }
+Import_Decl         :: struct { name, path: string, path_start: int } // the path with its quotes
+Foreign_Block_Decl  :: struct { attributes: List, library, body: Node_Id }
+Foreign_Import_Decl :: struct { name: Node_Id, paths: List }
 
 // A tree with nothing in it but the node that stands for "not there".
 make_tree :: proc() -> Tree {

@@ -23,7 +23,7 @@ EXTENDED_FUZZ="" ARGS=""
 for arg in "$@"; do case $arg in
 	--extended-fuzz)   EXTENDED_FUZZ=15000;;
 	--extended-fuzz=*) EXTENDED_FUZZ=${arg#*=};;
-	[1-8])             ARGS="$ARGS $arg";;
+	[1-9])             ARGS="$ARGS $arg";;
 	*) echo "check.sh: unknown argument \`$arg\`"; exit 2;;
 esac; done
 
@@ -51,6 +51,7 @@ passes()  { [ "$(rc "$1")" = 0 ] && ! grep -q '^error' "$WORK/$1.err"; }
 build_compiler() { HOST_ODIN="$HOST_ODIN" OUT="$WORK" tools/bootstrap.sh --backend=ftlc || { echo "check.sh: the compiler does not build itself"; exit 1; }; }
 
 source "$ROOT/tools/check_phases.sh"
+source "$ROOT/tools/check_shared.sh"
 
 # Phases share nothing but the compiler, so they run side by side, each in a directory of its own.
 run_phase() {
@@ -64,7 +65,7 @@ run_phase() {
 [ -n "$HOST_ODIN" ] || { echo "check.sh: no host odin; run ./build_odin.sh release first"; exit 2; }
 [ -n "$FTLC" ] || { echo "check.sh: no ftlc; tools/check_native.sh does without"; exit 2; }
 build_compiler
-PHASES=${ARGS:-1 2 3 4 5 6 7 8}
+PHASES=${ARGS:-1 2 3 4 5 6 7 9 8}
 for phase in $PHASES; do
 	[ "$phase" != 8 ] || wait # the fuzzer keeps all processors busy, and to a time limit
 	( trap - EXIT; SECONDS=0; run_phase "$phase" ) >"$WORK/p$phase.log" 2>&1 &

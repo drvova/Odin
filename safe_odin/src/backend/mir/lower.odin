@@ -102,7 +102,7 @@ variable_at :: proc(c: Checker, l: List, i: int) -> sema.Local_Id { return c.var
 @(private)
 new_block :: proc(inout b: Builder) -> Block_Id {
 	append(inout b.body.blocks, Basic_Block{})
-	return Block_Id(len(b.body.blocks)-1)
+	return Block_Id(len(b.body.blocks) - 1)
 }
 
 @(private)
@@ -126,7 +126,7 @@ branch :: proc(inout b: Builder, cond: Operand, yes, no: Block_Id) {
 @(private)
 new_local :: proc(inout b: Builder, l: Local) -> Local_Id {
 	append(inout b.body.locals, l)
-	return Local_Id(len(b.body.locals)-1)
+	return Local_Id(len(b.body.locals) - 1)
 }
 
 // Its type here: what is a borrow of a place there has a type of its own.
@@ -171,9 +171,9 @@ pop_scope :: proc(inout c: Checker, inout b: Builder) {
 // Emits the cleanup of every scope from the innermost down to `depth`, without closing them.
 @(private)
 leave :: proc(inout c: Checker, inout b: Builder, depth: int, from := max(int)) {
-	for i := min(len(b.scopes), from)-1; i >= depth; i -= 1 {
+	for i := min(len(b.scopes), from) - 1; i >= depth; i -= 1 {
 		end := b.scopes[i].end
-		for j := len(b.scopes[i].items)-1; j >= 0; j -= 1 {
+		for j := len(b.scopes[i].items) - 1; j >= 0; j -= 1 {
 			item := b.scopes[i].items[j]
 			if item.is_defer {
 				lower_block(inout c, inout b, item.deferred, item.end)
@@ -316,7 +316,7 @@ place :: proc(inout c: Checker, inout b: Builder, e: Expr_Id, missing := Missing
 			emit(inout b, Stmt{kind = .Bounds_Check, place = base, args = keep_operands(inout b.body, {index}), span = b.lending if lending else x.span, lending = lending, fixed = of == .Array})
 		}
 		number := 0
-		if n := c.exprs[x.b]; n.kind == .Const_Int && is_index(n.int_val) { number = int(n.int_val.lo)+1 }
+		if n := c.exprs[x.b]; n.kind == .Const_Int && is_index(n.int_val) { number = int(n.int_val.lo) + 1 }
 		return extend(inout b.body, base, Proj{kind = .Index, local = i, index = number})
 	}
 	return place_of(held(b, e))
@@ -394,7 +394,7 @@ lower_into :: proc(inout c: Checker, inout b: Builder, dest: Place, id: Expr_Id)
 		v := prepare_slice(inout c, inout b, e)
 		cut(inout c, inout b, dest, e, v)
 	case .Address: assign_value(inout b, dest, Rvalue{kind = .Address, type = e.type, place = lower_place(inout c, inout b, e.a, .Panic)}, span)
-	case .Unary: assign_value(inout b, dest, Rvalue{kind = .Unary, type = e.type, op = e.op, a = lower_operand(inout c, inout b, e.a)}, span)
+	case .Unary:   assign_value(inout b, dest, Rvalue{kind = .Unary, type = e.type, op = e.op, a = lower_operand(inout c, inout b, e.a)}, span)
 	case .Binary:
 		if e.op == .Cmp_And || e.op == .Cmp_Or {
 			t := temp(inout b, e.type, span)
@@ -578,7 +578,7 @@ lower_aggregate :: proc(inout c: Checker, inout b: Builder, dest: Place, e: Expr
 		elem := c.types.all[e.type].elem
 		array_type := sema.array_of(inout c, elem, count)
 		array := new_local(inout b, Local{type = array_type, span = e.span})
-		outer := len(b.scopes)-1
+		outer := len(b.scopes) - 1
 		for outer > 0 && b.scopes[outer].brief {
 			if b.scopes[outer].fork { start_empty(inout c, inout b, array, b.scopes[outer].entry) }
 			outer -= 1
@@ -802,7 +802,7 @@ lower_stmt :: proc(inout c: Checker, inout b: Builder, s: sema.Stmt) {
 		pop_scope(inout c, inout b)
 		b.locals[s.local] = id
 		own(inout b, len(b.scopes)-1, id)
-	case .Assign: lower_assign(inout c, inout b, s)
+	case .Assign:    lower_assign(inout c, inout b, s)
 	case .Op_Assign: lower_op_assign(inout c, inout b, s)
 	case .Block:
 		done := new_block(inout b)

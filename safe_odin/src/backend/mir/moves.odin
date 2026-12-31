@@ -16,7 +16,7 @@ Leaf :: struct {
 @(private)
 Moves :: struct {
 	leaves:    [dynamic]Leaf,
-	paths:     [dynamic]int, // field numbers
+	paths:     [dynamic]int,          // field numbers
 	of:        [dynamic][dynamic]int, // leaves of each local
 	reachable: [dynamic]bool,
 	preds:     [dynamic][dynamic]Block_Id,
@@ -86,7 +86,7 @@ apply_access :: proc(m: Moves, body: Body, a: Access, inout state: Bits) {
 	if a.place.local == GLOBAL { return }
 	#partial switch a.kind {
 	case .Move, .Drop, .Dead: for i in m.of[a.place.local] { if relate(m, body, m.leaves[i], a.place) == .Covers { unset(inout state, i) } }
-	case .Write:              for i in m.of[a.place.local] { if relate(m, body, m.leaves[i], a.place) == .Covers { set(inout state, i) } }
+	case .Write: for i in m.of[a.place.local] { if relate(m, body, m.leaves[i], a.place) == .Covers { set(inout state, i) } }
 	}
 }
 
@@ -221,7 +221,7 @@ check_access :: proc(c: Checker, inout found: Sink, inout m: Moves, body: Body, 
 	for i in m.of[a.place.local] {
 		if has(state, i) { continue }
 		switch relate(m, body, m.leaves[i], a.place) {
-		case .None: continue
+		case .None:   continue
 		case .Covers: if a.kind == .Write || a.kind == .Drop { continue }
 		case .Inside:
 		}
@@ -265,10 +265,10 @@ find_move :: proc(m: Moves, body: Body, leaf: int, block: Block_Id, index: int) 
 	for q := 0; q < len(queue); q += 1 {
 		it := queue[q]
 		stopped := false
-		scan: for j := it.index-1; j >= 0; j -= 1 {
+		scan: for j := it.index - 1; j >= 0; j -= 1 {
 			if j >= len(body.blocks[it.block].stmts) { continue }
 			accesses_of(body, body.blocks[it.block].stmts[j], inout acc)
-			for k := len(acc)-1; k >= 0; k -= 1 {
+			for k := len(acc) - 1; k >= 0; k -= 1 {
 				a := acc[k]
 				if a.place.local != m.leaves[leaf].local || relate(m, body, m.leaves[leaf], a.place) != .Covers { continue }
 				#partial switch a.kind {

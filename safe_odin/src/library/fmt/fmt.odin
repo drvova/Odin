@@ -17,11 +17,11 @@ append_uint :: proc(inout to: [dynamic]u8, value: u64, base := 10, width := 0) {
 	names := DIGITS
 	n := 0
 	for rest := value; rest > 0 || n == 0; rest /= u64(base) {
-		digits[n] = names[rest % u64(base)]
+		digits[n] = names[rest%u64(base)]
 		n += 1
 	}
 	for _ in n..<width { append(inout to, '0') }
-	for i := n-1; i >= 0; i -= 1 { append(inout to, digits[i]) }
+	for i := n - 1; i >= 0; i -= 1 { append(inout to, digits[i]) }
 }
 
 append_int :: proc(inout to: [dynamic]u8, value: int, base := 10) {
@@ -53,7 +53,7 @@ parse_float :: proc(s: string) -> (value: f64, ok: bool) {
 	unsafe {
 		start, end := raw_data(text), uintptr(0)
 		value = strtod(cstring(start), &end)
-		ok = end - uintptr(start) == uintptr(len(s))
+		ok = end-uintptr(start) == uintptr(len(s))
 	}
 	return value, ok
 }

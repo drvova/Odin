@@ -239,7 +239,7 @@ check_stmt :: proc(inout c: Checker, n: Node_Id, inout out: [dynamic]Stmt) {
 			return
 		}
 		want := name_of(c, x.label)
-		for i := len(c.loops)-1; i >= c.ctx.loops; i -= 1 {
+		for i := len(c.loops) - 1; i >= c.ctx.loops; i -= 1 {
 			l := c.loops[i]
 			if l.stmt == 0 || want != "" && l.label != want { continue }
 			if s.kind == .Continue && !l.is_loop || want == "" && (l.kind == .Block || l.kind == .If) { continue }
@@ -755,7 +755,7 @@ check_type_switch :: proc(inout c: Checker, n: Node_Id, x: tree.Type_Switch_Stmt
 		}
 		report_missing(inout c, value, "tagged union", t, strings.finish(sink missing))
 	}
-	s.exhaustive = !has_default && len(covered) == count + (0 if no_nil else 1)
+	s.exhaustive = !has_default && len(covered) == count+(0 if no_nil else 1)
 	append(inout out, s)
 	pop(inout c.loops)
 }

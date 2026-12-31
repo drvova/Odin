@@ -48,12 +48,12 @@ check_operand_value :: proc(inout c: Checker, n: Node_Id, hint: Type_Id) -> Expr
 			return bad(c, n)
 		}
 		return enum_member(inout c, hint, x.field)
-	case tree.Unary_Expr:    return check_unary(inout c, n, x, hint)
-	case tree.Binary_Expr:   return check_binary(inout c, n, x, hint)
-	case tree.Call_Expr:     return check_call(inout c, n, x, hint)
-	case tree.Comp_Lit:      return check_literal_value(inout c, n, x, hint)
-	case tree.Index_Expr:    return check_index(inout c, n, x)
-	case tree.Slice_Expr:    return check_slice(inout c, n, x)
+	case tree.Unary_Expr:  return check_unary(inout c, n, x, hint)
+	case tree.Binary_Expr: return check_binary(inout c, n, x, hint)
+	case tree.Call_Expr:   return check_call(inout c, n, x, hint)
+	case tree.Comp_Lit:    return check_literal_value(inout c, n, x, hint)
+	case tree.Index_Expr:  return check_index(inout c, n, x)
+	case tree.Slice_Expr:  return check_slice(inout c, n, x)
 	case tree.Deref_Expr:
 		a := check_expr(inout c, x.expr)
 		if a.kind == .Invalid { return a }
@@ -130,9 +130,9 @@ check_operand_value :: proc(inout c: Checker, n: Node_Id, hint: Type_Id) -> Expr
 	case tree.Undef:
 		err(inout c, n, "E0381", "uninitialized values are not allowed", "`---` leaves memory uninitialized")
 		return bad(c, n)
-	case tree.Load_Expr: return Expr{kind = .Const_String, type = T_STRING, span = span, str_val = x.text}
+	case tree.Load_Expr:   return Expr{kind = .Const_String, type = T_STRING, span = span, str_val = x.text}
 	case tree.Unsupported: unsupported(inout c, n, String(x.what))
-	case tree.Bad_Expr: err(inout c, n, "E0001", "expected an expression", "incomplete") // the parser let it through
+	case tree.Bad_Expr:    err(inout c, n, "E0001", "expected an expression", "incomplete") // the parser let it through
 	case:
 		if is_type(inout c, n) { err(inout c, n, "E0423", "expected a value, found a type", "a type cannot be used as a value") } else { unsupported(inout c, n, "this expression") }
 	}
@@ -196,8 +196,8 @@ entity_value :: proc(inout c: Checker, n: Node_Id, id: Entity_Id) -> Expr {
 		// Once it is a value, nothing tells it from a safe procedure any more.
 		if e.is_foreign && !need_unsafe(inout c, n, fmt.aprintf("taking foreign procedure `%s` as a value", e.name), "C code is outside the compiler's guarantees") { return bad(c, n) }
 		return Expr{kind = .Proc, type = e.type, span = span, inst = e.inst}
-	case .Type:    err(inout c, n, "E0423", fmt.aprintf("expected a value, found type `%s`", e.name), "a type cannot be used as a value")
-	case .Builtin: err(inout c, n, "E0423", fmt.aprintf("`%s` can only be called", e.name), "built into the compiler")
+	case .Type:            err(inout c, n, "E0423", fmt.aprintf("expected a value, found type `%s`", e.name), "a type cannot be used as a value")
+	case .Builtin:         err(inout c, n, "E0423", fmt.aprintf("`%s` can only be called", e.name), "built into the compiler")
 	case .Import, .Bottom: err(inout c, n, "E0423", fmt.aprintf("package `%s` cannot be used as a value", e.name), "expected a value")
 	case .None:
 	}
@@ -244,7 +244,7 @@ check_selector :: proc(inout c: Checker, n: Node_Id, x: tree.Selector_Expr) -> E
 			if f.name != field { continue }
 			// Safe code may hold and pass on what C filled in, but not look at the pointers inside.
 			if c.entities[t.entity].ctx.foreign_sig && has_raw(c, f.type) &&
-			   !need_unsafe(inout c, n, fmt.aprintf("access to raw pointer field `%s`", f.name), "raw pointers are not tracked by the borrow checker") { return bad(c, n) }
+				!need_unsafe(inout c, n, fmt.aprintf("access to raw pointer field `%s`", f.name), "raw pointers are not tracked by the borrow checker") { return bad(c, n) }
 			return Expr{kind = .Field, type = f.type, span = span_of(c, n), a = keep(inout c, base), index = i}
 		}
 	}
@@ -277,19 +277,19 @@ place_mutable :: proc(c: Checker, e: Expr) -> (ok: bool, why: string) {
 	case .Local:
 		l := c.locals[e.local]
 		switch l.ref {
-		case .Mut: return true, ""
+		case .Mut:    return true, ""
 		case .Shared: return false, l.why_not
-		case .None: return l.mutable, l.why_not
+		case .None:   return l.mutable, l.why_not
 		}
 	case .Global: return !c.entities[e.global].read_only, "it is `@(rodata)`"
-	case .Deref: return true, ""
-	case .Field: return place_mutable(c, c.exprs[e.a])
+	case .Deref:  return true, ""
+	case .Field:  return place_mutable(c, c.exprs[e.a])
 	case .Index:
 		holder := c.exprs[e.a]
 		#partial switch kind_of(c, holder.type) {
 		case .Multi_Pointer: return true, ""
-		case .String: return false, "strings are immutable"
-		case .Dynamic: if c.types.all[holder.type].text { return false, "the bytes of a `String` are immutable" }
+		case .String:        return false, "strings are immutable"
+		case .Dynamic:       if c.types.all[holder.type].text { return false, "the bytes of a `String` are immutable" }
 		case .Slice:
 			if is_exclusive_slice(c, holder) { return true, "" }
 			return false, "a slice is a shared borrow of its elements"
@@ -613,8 +613,8 @@ check_unary :: proc(inout c: Checker, n: Node_Id, x: tree.Unary_Expr, hint: Type
 	ok := false
 	#partial switch x.op {
 	case .Add, .Sub: ok = is_numeric(c, a.type) && kind_of(c, a.type) != .Rune
-	case .Xor: ok = is_integer(c, a.type)
-	case .Not: ok = kind_of(c, a.type) == .Bool
+	case .Xor:       ok = is_integer(c, a.type)
+	case .Not:       ok = kind_of(c, a.type) == .Bool
 	}
 	if !ok {
 		err(inout c, n, "E0600", fmt.aprintf("operator `%s` cannot be applied to `%s`", tree.op_text(x.op), type_name(c, a.type)), "invalid operand")
@@ -830,7 +830,7 @@ fold_int :: proc(inout c: Checker, n: Node_Id, op: Op, x, y: Wide, t: Type_Id) -
 	case .Add: v = w_add(x, y)
 	case .Sub: v = w_sub(x, y)
 	case .Mul:
-		limit := wide_u64(1<<63)
+		limit := wide_u64(1 << 63)
 		if w_exceeds(x, limit) || w_exceeds(y, limit) { return Expr{}, false }
 		v = w_mul(x, y)
 	case .Quo, .Mod, .Mod_Mod:
@@ -843,9 +843,9 @@ fold_int :: proc(inout c: Checker, n: Node_Id, op: Op, x, y: Wide, t: Type_Id) -
 		quotient, remainder := w_div(x, y)
 		v = quotient if op == .Quo else remainder
 		if op == .Mod_Mod && !w_is_zero(v) && w_negative(v) != w_negative(y) { v = w_add(v, y) }
-	case .And: v = w_and(x, y)
-	case .Or:  v = w_or(x, y)
-	case .Xor: v = w_xor(x, y)
+	case .And:     v = w_and(x, y)
+	case .Or:      v = w_or(x, y)
+	case .Xor:     v = w_xor(x, y)
 	case .And_Not: v = w_and(x, w_not(y))
 	}
 	if !is_untyped(t) && !fits(c, v, t) { return Expr{}, false }

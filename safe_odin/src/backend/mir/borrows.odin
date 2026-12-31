@@ -51,7 +51,7 @@ Borrows :: struct {
 	of:        [dynamic]Slots, // of each local
 	slots:     int,
 	types:     [dynamic]Type_Id, // of what each slot stands for
-	fixed:     [dynamic]Bound, // for each local: what it always holds, once it holds anything
+	fixed:     [dynamic]Bound,   // for each local: what it always holds, once it holds anything
 	live_in:   [dynamic]Bits,
 	reachable: [dynamic]bool,
 	reported:  [dynamic]bool,
@@ -61,7 +61,7 @@ Borrows :: struct {
 holds :: proc(b: Borrows, held: Bits, loan: int) -> bool { return has(held, loan) || has(held, len(b.loans)+loan) }
 
 @(private)
-make_loans :: proc(b: Borrows) -> Bits { return make_bits(2*len(b.loans)) }
+make_loans :: proc(b: Borrows) -> Bits { return make_bits(2 * len(b.loans)) }
 
 // Adds the loans of either half of `from` to either half of `to`.
 @(private)
@@ -99,7 +99,7 @@ parts :: proc(c: Checker, t: Type_Id) -> int {
 	total := 0
 	for i in 0..<int(fields.count) {
 		total += parts(c, c.types.fields[int(fields.first)+i].type)
-		if total > MAX_PARTS { return MAX_PARTS+1 }
+		if total > MAX_PARTS { return MAX_PARTS + 1 }
 	}
 	return total
 }
@@ -271,7 +271,7 @@ check_borrows :: proc(c: Checker, inout found: Sink, body: Body) {
 		n := len(block.stmts)
 		live := make([dynamic]Bits, n+1)
 		live[n] = live_at_end(b, body, Block_Id(i))
-		for j := n-1; j >= 0; j -= 1 {
+		for j := n - 1; j >= 0; j -= 1 {
 			before := clone(live[j+1])
 			step_liveness(c, b, body, block.stmts[j], inout acc, inout before)
 			live[j] = before
@@ -329,7 +329,7 @@ is_lent_slice :: proc(c: Checker, body: Body, p: Place) -> bool {
 @(private)
 step_liveness :: proc(c: Checker, b: Borrows, body: Body, s: Stmt, inout acc: [dynamic]Access, inout live: Bits) {
 	accesses_of(body, s, inout acc)
-	for i := len(acc)-1; i >= 0; i -= 1 {
+	for i := len(acc) - 1; i >= 0; i -= 1 {
 		a := acc[i]
 		slots := slots_of(c, b, body, a.place)
 		if slots.count == 0 { continue }
@@ -367,10 +367,10 @@ compute_liveness :: proc(c: Checker, inout b: Borrows, body: Body, inout acc: [d
 	for _ in 0..<n { append(inout b.live_in, make_bits(b.slots)) }
 	for changed := true; changed; {
 		changed = false
-		for i := n-1; i >= 0; i -= 1 {
+		for i := n - 1; i >= 0; i -= 1 {
 			if !b.reachable[i] { continue }
 			live := live_at_end(b, body, Block_Id(i))
-			for j := len(body.blocks[i].stmts)-1; j >= 0; j -= 1 { step_liveness(c, b, body, body.blocks[i].stmts[j], inout acc, inout live) }
+			for j := len(body.blocks[i].stmts) - 1; j >= 0; j -= 1 { step_liveness(c, b, body, body.blocks[i].stmts[j], inout acc, inout live) }
 			if unite(inout b.live_in[i], live) { changed = true }
 		}
 	}

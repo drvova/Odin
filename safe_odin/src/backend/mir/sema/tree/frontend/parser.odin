@@ -18,7 +18,7 @@ Parser :: struct {
 	at, prev:    int, // tokens
 	failed_at:   int, // the token at which a syntax error was found, or -1
 	depth:       int,
-	expr_level:  int,  // below 0 in the head of a statement, where `{` opens its body; above 0, line breaks mean nothing
+	expr_level:  int, // below 0 in the head of a statement, where `{` opens its body; above 0, line breaks mean nothing
 	allow_range: bool,
 	allow_in:    bool, // in a head, where `in` else belongs to the statement
 	allow_type:  bool,
@@ -34,7 +34,7 @@ Parser :: struct {
 @(private="file") kind  :: proc(p: Parser) -> Token_Kind { return p.tokens[p.at].kind }
 @(private="file") start :: proc(p: Parser) -> int { return p.tokens[p.at].start }
 @(private="file") end   :: proc(p: Parser) -> int { return p.tokens[p.prev].end } // of what was read so far
-@(private)        text_of :: proc(src: string, t: Token) -> string { return src[t.start:t.end] }
+@(private) text_of      :: proc(src: string, t: Token) -> string { return src[t.start:t.end] }
 
 @(private="file")
 advance :: proc(inout p: Parser) {
@@ -80,7 +80,7 @@ fail_at :: proc(inout p: Parser, at: int, sink message: String, k := Problem_Kin
 	if p.failed_at >= 0 { return }
 	append(inout p.problems, Problem{k, at, at+1, message})
 	p.failed_at = p.at
-	p.at = len(p.tokens)-1
+	p.at = len(p.tokens) - 1
 }
 
 @(private="file")
@@ -116,7 +116,7 @@ resume :: proc(inout p: Parser, from: int) -> bool {
 			p.prev = max(i-1, 0)
 			if t.kind != .EOF && t.column < column && t.kind != .Close_Brace {
 				p.failed_at = i
-				p.at = len(p.tokens)-1
+				p.at = len(p.tokens) - 1
 				return false
 			}
 			p.failed_at = -1
@@ -147,7 +147,7 @@ add :: proc(inout p: Parser, from, to: int, data: Data) -> Node_Id {
 	first := clamp(from, 0, size)
 	last := clamp(to, first, size)
 	if first == last { last = min(first+1, size) }
-	height := height_of(p, data)+1
+	height := height_of(p, data) + 1
 	if height > MAX_NESTING { too_deep(inout p, first) }
 	append(inout p.tree.nodes, syntax.Node{first, last, data})
 	append(inout p.heights, height)
@@ -157,7 +157,7 @@ add :: proc(inout p: Parser, from, to: int, data: Data) -> Node_Id {
 @(private="file")
 too_deep :: proc(inout p: Parser, at: int) {
 	fail_at(inout p, at, fmt.aprintf("code nested more than %d levels deep", MAX_NESTING), .Unreadable)
-	p.failed_at = len(p.tokens)-1 // nothing after it either
+	p.failed_at = len(p.tokens) - 1 // nothing after it either
 }
 
 @(private="file")
@@ -180,7 +180,7 @@ height_of :: proc(p: Parser, d: Data) -> u32 {
 	h := p.heights[:]
 	switch x in d {
 	case syntax.Unsupported, syntax.Unsupported_Type, syntax.Bad_Expr, syntax.Ident, syntax.Undef, syntax.Basic_Lit, syntax.Load_Expr,
-	     syntax.Typeid_Type, syntax.Empty_Stmt, syntax.Branch_Stmt, syntax.Import_Decl: return 0
+		syntax.Typeid_Type, syntax.Empty_Stmt, syntax.Branch_Stmt, syntax.Import_Decl: return 0
 	case syntax.Proc_Lit:               return max(h[x.type], h[x.body])
 	case syntax.Comp_Lit:               return max(h[x.type], list(p, x.elems))
 	case syntax.Unary_Expr:             return h[x.expr]
@@ -312,7 +312,7 @@ expect_semicolon :: proc(inout p: Parser, optional: bool) {
 ends_in_body :: proc(p: Parser, n: Node_Id) -> bool {
 	#partial switch x in p.tree.nodes[n].data {
 	case syntax.Proc_Lit, syntax.Empty_Stmt, syntax.Block_Stmt, syntax.If_Stmt, syntax.When_Stmt, syntax.For_Stmt, syntax.Range_Stmt,
-	     syntax.Switch_Stmt, syntax.Type_Switch_Stmt, syntax.Import_Decl, syntax.Foreign_Import_Decl, syntax.Foreign_Block_Decl: return true
+		syntax.Switch_Stmt, syntax.Type_Switch_Stmt, syntax.Import_Decl, syntax.Foreign_Import_Decl, syntax.Foreign_Block_Decl: return true
 	case syntax.Struct_Type, syntax.Union_Type, syntax.Enum_Type: return !p.in_proc
 	case syntax.Distinct_Type: return ends_in_body(p, x.type)
 	case syntax.Helper_Type:   return ends_in_body(p, x.type)
@@ -408,12 +408,12 @@ parse_any_stmt :: proc(inout p: Parser) -> Node_Id {
 			if _, unused := p.tree.nodes[e.expr].data.(syntax.Proc_Lit); unused { complain(inout p, from, "procedure literal evaluated but not used") }
 		}
 		return n
-	case .Foreign: return parse_foreign(inout p, List{})
-	case .Import:  return parse_import(inout p)
-	case .If:      return parse_if(inout p)
-	case .When:    return parse_when(inout p)
-	case .For:     return parse_for(inout p)
-	case .Switch:  return parse_switch(inout p)
+	case .Foreign:    return parse_foreign(inout p, List{})
+	case .Import:     return parse_import(inout p)
+	case .If:         return parse_if(inout p)
+	case .When:       return parse_when(inout p)
+	case .For:        return parse_for(inout p)
+	case .Switch:     return parse_switch(inout p)
 	case .Open_Brace: return parse_body(inout p)
 	case .Defer:
 		advance(inout p)
@@ -818,7 +818,7 @@ parse_if :: proc(inout p: Parser) -> Node_Id {
 		else_line := p.tokens[p.at].line
 		advance(inout p)
 		#partial switch kind(p) {
-		case .If:              other = parse_nested(inout p, .If)
+		case .If: other = parse_nested(inout p, .If)
 		case .Open_Brace, .Do: other = parse_do_or_body(inout p, else_line)
 		case: fail(inout p, "expected if statement block statement")
 		}
@@ -1016,14 +1016,14 @@ parse_value :: proc(inout p: Parser) -> Node_Id {
 @(private="file")
 precedence :: proc(p: Parser) -> int {
 	#partial switch kind(p) {
-	case .Question, .If, .When, .Or_Else:                               return 1
-	case .Ellipsis, .Range_Half, .Range_Full:                           return 2 if p.allow_range else 0
-	case .Cmp_Or:                                                       return 3
-	case .Cmp_And:                                                      return 4
-	case .Cmp_Eq, .Not_Eq, .Lt, .Gt, .Lt_Eq, .Gt_Eq:                    return 5
-	case .In, .Not_In:                                                  return 6 if p.expr_level >= 0 || p.allow_in else 0
-	case .Add, .Sub, .Or, .Xor:                                         return 6
-	case .Mul, .Quo, .Mod, .Mod_Mod, .And, .And_Not, .Shl, .Shr:        return 7
+	case .Question, .If, .When, .Or_Else:     return 1
+	case .Ellipsis, .Range_Half, .Range_Full: return 2 if p.allow_range else 0
+	case .Cmp_Or:  return 3
+	case .Cmp_And: return 4
+	case .Cmp_Eq, .Not_Eq, .Lt, .Gt, .Lt_Eq, .Gt_Eq: return 5
+	case .In, .Not_In:          return 6 if p.expr_level >= 0 || p.allow_in else 0
+	case .Add, .Sub, .Or, .Xor: return 6
+	case .Mul, .Quo, .Mod, .Mod_Mod, .And, .And_Not, .Shl, .Shr: return 7
 	}
 	return 0
 }
@@ -1138,7 +1138,7 @@ declares_below :: proc(p: Parser) -> bool {
 is_literal_type :: proc(p: Parser, n: Node_Id) -> bool {
 	#partial switch x in p.tree.nodes[n].data {
 	case syntax.Ident, syntax.Selector_Expr, syntax.Array_Type, syntax.Struct_Type, syntax.Union_Type, syntax.Enum_Type,
-	     syntax.Dynamic_Array_Type, syntax.Map_Type, syntax.Call_Expr, syntax.Unsupported_Type: return true
+		syntax.Dynamic_Array_Type, syntax.Map_Type, syntax.Call_Expr, syntax.Unsupported_Type: return true
 	case syntax.Paren_Expr: return is_literal_type(p, x.expr)
 	}
 	return false
@@ -1310,7 +1310,7 @@ parse_operand :: proc(inout p: Parser, lhs: bool) -> Node_Id {
 	case .Open_Paren:
 		advance(inout p)
 		level := p.expr_level
-		p.expr_level = max(level, 0)+1
+		p.expr_level = max(level, 0) + 1
 		if p.tokens[p.at].newline { advance(inout p) }
 		x := parse_expr(inout p, false)
 		p.expr_level = level
@@ -1354,7 +1354,7 @@ parse_directive :: proc(inout p: Parser, lhs: bool) -> Node_Id {
 		type := parse_type(inout p)
 		return add(inout p, from, p.tree.nodes[type].end, syntax.Helper_Type{type})
 	case "file", "directory", "line", "procedure", "caller_location", "branch_location", "caller_expression",
-	     "location", "exists", "load_directory", "load_hash", "hash", "assert", "panic", "defined", "config":
+		"location", "exists", "load_directory", "load_hash", "hash", "assert", "panic", "defined", "config":
 		return add(inout p, from, end(p), syntax.Unsupported{"this directive"})
 	case "load":
 		if kind(p) != .Open_Paren { return add(inout p, from, end(p), syntax.Unsupported{"this directive"}) }
@@ -1570,9 +1570,9 @@ parse_struct :: proc(inout p: Parser) -> Node_Id {
 	fields := parse_fields(inout p, .Close_Brace, .Struct)
 	expect(inout p, .Close_Brace)
 	n := add(inout p, from, end(p), syntax.Struct_Type{h.params, fields, h.is_generic})
-	if h.layout                              { refuse(inout p, n, "struct layout directives") }
+	if h.layout { refuse(inout p, n, "struct layout directives") }
 	if h.traits || h.no_nil || h.shared_nil { refuse(inout p, n, "a struct directive") }
-	if h.has_where                           { refuse(inout p, n, "a `where` clause") }
+	if h.has_where { refuse(inout p, n, "a `where` clause") }
 	return n
 }
 
@@ -1625,7 +1625,7 @@ parse_proc :: proc(inout p: Parser) -> Node_Id {
 		expect(inout p, .Ident)
 	}
 	if p.allow_type && p.expr_level < 0 || !starts_proc_body(inout p) {
-		if has_tags  { complain(inout p, from, "a procedure type cannot have suffix tags") }
+		if has_tags { complain(inout p, from, "a procedure type cannot have suffix tags") }
 		if has_where { complain(inout p, where_at, "'where' clauses are not allowed on procedure types") }
 		return type
 	}
@@ -1640,7 +1640,7 @@ parse_proc :: proc(inout p: Parser) -> Node_Id {
 	}
 	n := add(inout p, from, end(p), syntax.Proc_Lit{type, body})
 	if has_where { refuse(inout p, n, "a `where` clause") }
-	if has_tags  { refuse(inout p, n, "a procedure directive") }
+	if has_tags { refuse(inout p, n, "a procedure directive") }
 	return n
 }
 
@@ -1820,7 +1820,7 @@ parse_field :: proc(inout p: Parser, of: Fields_Of, names: []Node_Id, prefix: Pr
 	if allow(inout p, .Eq) {
 		at := start(p)
 		value = parse_expr(inout p, false)
-		if of == .Struct  { complain(inout p, at, "default parameters are not allowed for structs") }
+		if of == .Struct { complain(inout p, at, "default parameters are not allowed for structs") }
 		if len(names) > 1 { complain(inout p, at, "default parameters can only be applied to single values") }
 	} else if kind(p) == .String {
 		if of != .Struct { complain(inout p, start(p), "Field tags are only allowed within structures") }
@@ -1837,9 +1837,9 @@ finish_field :: proc(inout p: Parser, of: Fields_Of, names: List, type, value: N
 	if failed(p) { return 0 }
 	from := p.tree.nodes[p.tree.links[names.first]].start
 	n := add(inout p, from, p.tree.nodes[value if value != 0 else type].end, syntax.Field{names, type, value})
-	if prefix.uses   { refuse(inout p, n, "`using` fields") }
+	if prefix.uses { refuse(inout p, n, "`using` fields") }
 	if prefix.varies { refuse(inout p, n, "variadic parameters") }
-	if prefix.other  { refuse(inout p, n, "a parameter directive") }
+	if prefix.other { refuse(inout p, n, "a parameter directive") }
 	return n
 }
 
@@ -1877,33 +1877,33 @@ allow_separator :: proc(inout p: Parser) -> bool {
 // ---- Tokens.
 
 // The operator of an expression, or the one inside a compound assignment.
-@(private="file")
+@(private)
 op_of :: proc(k: Token_Kind) -> Op {
 	#partial switch k {
-	case .Add, .Add_Eq:         return .Add
-	case .Sub, .Sub_Eq:         return .Sub
-	case .Mul, .Mul_Eq:         return .Mul
-	case .Quo, .Quo_Eq:         return .Quo
-	case .Mod, .Mod_Eq:         return .Mod
-	case .Mod_Mod, .Mod_Mod_Eq: return .Mod_Mod
-	case .And, .And_Eq:         return .And
-	case .Or, .Or_Eq:           return .Or
-	case .Xor, .Xor_Eq:         return .Xor
-	case .And_Not, .And_Not_Eq: return .And_Not
-	case .Shl, .Shl_Eq:         return .Shl
-	case .Shr, .Shr_Eq:         return .Shr
-	case .Cmp_And, .Cmp_And_Eq: return .Cmp_And
-	case .Cmp_Or, .Cmp_Or_Eq:   return .Cmp_Or
-	case .Cmp_Eq:               return .Cmp_Eq
-	case .Not_Eq:               return .Not_Eq
-	case .Lt:                   return .Lt
-	case .Gt:                   return .Gt
-	case .Lt_Eq:                return .Lt_Eq
-	case .Gt_Eq:                return .Gt_Eq
-	case .Not:                  return .Not
-	case .In:                   return .In
-	case .Not_In:               return .Not_In
-	case .Range_Half:           return .Range_Half
+	case .Add, .Add_Eq:          return .Add
+	case .Sub, .Sub_Eq:          return .Sub
+	case .Mul, .Mul_Eq:          return .Mul
+	case .Quo, .Quo_Eq:          return .Quo
+	case .Mod, .Mod_Eq:          return .Mod
+	case .Mod_Mod, .Mod_Mod_Eq:  return .Mod_Mod
+	case .And, .And_Eq:          return .And
+	case .Or, .Or_Eq:            return .Or
+	case .Xor, .Xor_Eq:          return .Xor
+	case .And_Not, .And_Not_Eq:  return .And_Not
+	case .Shl, .Shl_Eq:          return .Shl
+	case .Shr, .Shr_Eq:          return .Shr
+	case .Cmp_And, .Cmp_And_Eq:  return .Cmp_And
+	case .Cmp_Or, .Cmp_Or_Eq:    return .Cmp_Or
+	case .Cmp_Eq:                return .Cmp_Eq
+	case .Not_Eq:                return .Not_Eq
+	case .Lt:                    return .Lt
+	case .Gt:                    return .Gt
+	case .Lt_Eq:                 return .Lt_Eq
+	case .Gt_Eq:                 return .Gt_Eq
+	case .Not:                   return .Not
+	case .In:                    return .In
+	case .Not_In:                return .Not_In
+	case .Range_Half:            return .Range_Half
 	case .Range_Full, .Ellipsis: return .Range_Full
 	}
 	return .None
@@ -1934,13 +1934,13 @@ token_text :: proc(k: Token_Kind) -> string {
 current_text :: proc(p: Parser) -> string {
 	t := p.tokens[p.at]
 	#partial switch t.kind {
-	case .EOF:       return "EOF"
-	case .Ident:     return "identifier"
-	case .Integer:   return "integer"
-	case .Float:     return "float"
-	case .Imag:      return "imaginary"
-	case .Rune:      return "rune"
-	case .String:    return "string"
+	case .EOF:     return "EOF"
+	case .Ident:   return "identifier"
+	case .Integer: return "integer"
+	case .Float:   return "float"
+	case .Imag:    return "imaginary"
+	case .Rune:    return "rune"
+	case .String:  return "string"
 	}
 	return "newline" if t.newline else text_of(p.src, t)
 }

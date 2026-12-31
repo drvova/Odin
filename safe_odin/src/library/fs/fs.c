@@ -310,6 +310,16 @@ int fs_rename(const char *from, const char *to) {
 #endif
 }
 
+// Gives `to` the permissions of the file `from`. If that is anything else, or not there, `to` keeps its own.
+void fs_copy_mode(const char *from, const char *to) {
+#if defined(_WIN32)
+	(void)from; (void)to; // inherited from the directory
+#else
+	struct stat s;
+	if (lstat(from, &s) == 0 && S_ISREG(s.st_mode)) (void)!chmod(to, s.st_mode & 0777);
+#endif
+}
+
 // What a link says, as it is written there. NULL if that cannot be told; OTHER if it is no link.
 char *fs_read_link(const char *path, int *error) {
 	char *target = NULL;

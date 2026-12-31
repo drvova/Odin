@@ -135,7 +135,7 @@ dump_body :: proc(c: Checker, inout b: strings.Builder, body: Body) {
 		for s in block.stmts {
 			strings.write_string(inout b, "    ")
 			switch s.kind {
-			case .Assign:       fmt.sbprintf(inout b, "%s = %s", place_name(c, body, s.place), rvalue_text(c, body, s.value))
+			case .Assign: fmt.sbprintf(inout b, "%s = %s", place_name(c, body, s.place), rvalue_text(c, body, s.value))
 			case .Call:
 				if s.has_place { fmt.sbprintf(inout b, "%s = ", place_name(c, body, s.place)) }
 				fmt.sbprintf(inout b, "call %s(%s)", operand_text(c, body, s.callee), operands_text(c, body, s.args))

@@ -8,7 +8,7 @@ make_bits :: proc(n: int, full := false) -> Bits {
 	if full { for inout w in b { w = max(u64) } }
 	return b
 }
-@(private) has   :: proc(b: Bits, i: int) -> bool { return b[i>>6] & (1 << uint(i&63)) != 0 }
+@(private) has   :: proc(b: Bits, i: int) -> bool { return b[i>>6]&(1<<uint(i&63)) != 0 }
 @(private) set   :: proc(inout b: Bits, i: int) { b[i>>6] |= 1 << uint(i&63) }
 @(private) unset :: proc(inout b: Bits, i: int) { b[i>>6] &~= 1 << uint(i&63) }
 
@@ -37,12 +37,12 @@ intersect :: proc(inout a: Bits, b: Bits) -> bool {
 // The first set bit at or after `from`, or -1.
 @(private)
 next_bit :: proc(b: Bits, from: int) -> int {
-	for i := from>>6; i < len(b); i += 1 {
+	for i := from >> 6; i < len(b); i += 1 {
 		w := b[i]
 		if i == from>>6 { w &= max(u64) << uint(from&63) }
 		if w == 0 { continue }
-		bit := i*64
-		for w & 1 == 0 { w >>= 1; bit += 1 }
+		bit := i * 64
+		for w&1 == 0 { w >>= 1; bit += 1 }
 		return bit
 	}
 	return -1

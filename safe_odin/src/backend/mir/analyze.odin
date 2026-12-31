@@ -37,10 +37,10 @@ accesses_of :: proc(body: Body, s: Stmt, inout out: [dynamic]Access) {
 		case .Next:
 			operand(v.a, inout out)
 			append(inout out, Access{.Read, v.place, s.span, false})
-		case .Ref:            append(inout out, Access{.Borrow_Mut if v.mut else .Borrow, v.place, s.span, false})
-		case .Address:        append(inout out, Access{.Raw, v.place, s.span, false})
+		case .Ref:             append(inout out, Access{.Borrow_Mut if v.mut else .Borrow, v.place, s.span, false})
+		case .Address:         append(inout out, Access{.Raw, v.place, s.span, false})
 		case .Len, .Cap, .Tag: append(inout out, Access{.Read, v.place, s.span, false})
-		case .Aggregate:      for i in 0..<int(v.ops.count) { operand(operand_at(body, v.ops, i), inout out) }
+		case .Aggregate:       for i in 0..<int(v.ops.count) { operand(operand_at(body, v.ops, i), inout out) }
 		}
 		append(inout out, Access{.Write, s.place, s.span, false})
 	case .Call, .Builtin:
@@ -118,10 +118,10 @@ describe :: proc(c: Checker, body: Body, p: Place) -> String {
 	for i in 0..<int(p.proj.count) {
 		proj := proj_at(body, p, i)
 		switch proj.kind {
-		case .Deref:   if kind_of(c, t) != .Ref { s = fmt.aprintf("%s^", s) }
-		case .Field:   s = fmt.aprintf("%s.%s", s, sema.field_of(c.types, t, proj.index).name)
+		case .Deref: if kind_of(c, t) != .Ref { s = fmt.aprintf("%s^", s) }
+		case .Field: s = fmt.aprintf("%s.%s", s, sema.field_of(c.types, t, proj.index).name)
 		case .Index, .Key, .Value: s = fmt.aprintf("%s[_]", s)
-		case .Payload: s = fmt.aprintf("%s.(%s)", s, type_name(c, sema.variant_of(c.types, t, proj.index)))
+		case .Payload:             s = fmt.aprintf("%s.(%s)", s, type_name(c, sema.variant_of(c.types, t, proj.index)))
 		}
 		t = project_type(c, t, proj)
 	}
