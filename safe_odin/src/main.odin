@@ -1,6 +1,7 @@
 // The `odin` command: compiler, package manager and test runner in one executable.
 package main
 
+import "backend"
 import "core:fmt"
 import "core:mem/virtual"
 import "core:os"
@@ -18,24 +19,27 @@ Commands:
   remove <name>         remove a dependency
   update [name]         move dependencies to the newest commit of their revision
   check [dir]           resolve, type-check and borrow-check, without generating code
-  build [dir]           compile to a native executable with FTLC            [-o <file>]
+  build [dir]           compile to a native executable                     [-o <file>]
   run [dir] [-- args]   build and run
   test [dir]            build and run every @(test) procedure in the tree
   cache clean           delete compiler outputs from the cache
 
 Options:
   --release             optimized build without debug instrumentation
+  --backend=<name>      compile the generated C23 with ftlc (the default on x86-64 Linux), or
+                        with cc ($CC or the system's), clang or gcc (elsewhere)
   --dump-mir            check: print the verified, drop-elaborated MIR
   --dump-symbols        check: print the mangled name of every procedure
   --tree-only           check: stop after the strict package tree is verified
   --no-cache            ignore and do not write cached outputs
   -collection:name=dir  map a collection for the root package only
-  -v, --verbose         show the FTLC command; the generated C23 is in build/
+  -v, --verbose         show the C compiler's command; the generated C23 is in build/
 `
 
 Options :: struct {
 	release, dump_mir, dump_symbols, tree_only, no_cache, verbose, test: bool,
 	out:         string,
+	backend:     string,
 	name:        string,
 	collections: map[string]string,
 	args:        [dynamic]string,
@@ -84,6 +88,9 @@ run :: proc(argv: []string) -> int {
 		case a == "-v", a == "--verbose": opt.verbose = true
 		case a == "-o":     if opt.out  = value(argv, &i); opt.out  == "" { return fail("`-o` needs a file name") }
 		case a == "--name": if opt.name = value(argv, &i); opt.name == "" { return fail("`--name` needs a name") }
+		case strings.has_prefix(a, "--backend="):
+			opt.backend = a[len("--backend="):]
+			if _, ok := backend.find_backend(opt.backend); !ok || opt.backend == "" { return fail(fmt.tprintf("unknown backend `%s`; expected %s", opt.backend, backend.BACKENDS)) }
 		case strings.has_prefix(a, "-collection:"):
 			spec := a[len("-collection:"):]
 			eq := strings.index_byte(spec, '=')

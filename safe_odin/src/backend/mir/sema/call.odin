@@ -535,7 +535,8 @@ check_builtin :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, e: ^Entity, hint: ^Type) -> 
 		y := check_expr(ctx, n.args[1], hint) if b != .Abs else x
 		t := unify_operands(ctx, n, &x, &y)
 		if t.kind == .Invalid { return bad(ctx, n) }
-		if is_untyped(t) {
+		constant := (x.kind == .Const_Int || x.kind == .Const_Float) && x.kind == y.kind
+		if is_untyped(t) && !constant {
 			t = default_type(t)
 			x, y = convert(ctx, x, t), convert(ctx, y, t)
 		}
@@ -551,7 +552,16 @@ check_builtin :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, e: ^Entity, hint: ^Type) -> 
 			case .Max: out.int_val = max(x.int_val, y.int_val)
 			case .Abs: out.int_val = abs(x.int_val)
 			}
-			if fits(out.int_val, t) { return out }
+			if is_untyped(t) || fits(out.int_val, t) { return out }
+		} else if constant {
+			out := new_clone(x^)
+			out.span = span
+			#partial switch b {
+			case .Min: out.flt_val = min(x.flt_val, y.flt_val)
+			case .Max: out.flt_val = max(x.flt_val, y.flt_val)
+			case .Abs: out.flt_val = abs(x.flt_val)
+			}
+			return out
 		}
 		return make_expr(b, t, span, Arg{expr = x}, Arg{expr = y}) if b != .Abs else make_expr(b, t, span, Arg{expr = x})
 	case .Print: return check_print(ctx, n, e.name)

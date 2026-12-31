@@ -372,8 +372,9 @@ check_assign :: proc(ctx: ^Ctx, n: ^ast.Assign_Stmt, out: ^[dynamic]^Stmt) {
 	lhs := make([]^Expr, len(n.lhs))
 	for l, i in n.lhs { lhs[i] = target(ctx, l) }
 	values: [dynamic]^Expr
+	first: [dynamic]^Stmt
 	if len(n.rhs) == 1 && len(n.lhs) > 1 {
-		if !unpack(ctx, n.rhs[0], len(n.lhs), &values, out, span) { return }
+		if !unpack(ctx, n.rhs[0], len(n.lhs), &values, &first, span) { return }
 	} else if len(n.rhs) != len(n.lhs) {
 		err(ctx, n, "E0308", fmt.aprintf("%d targets, but %d values", len(n.lhs), len(n.rhs)), "")
 		return
@@ -384,7 +385,7 @@ check_assign :: proc(ctx: ^Ctx, n: ^ast.Assign_Stmt, out: ^[dynamic]^Stmt) {
 		v = convert(ctx, v, lhs[i].type if lhs[i] != nil else default_type(v.type))
 		if v.kind == .Invalid { return }
 	}
-	append(out, new_clone(Stmt{kind = .Assign, span = span, lhs = lhs, rhs = values[:]}))
+	append(out, new_clone(Stmt{kind = .Assign, span = span, lhs = lhs, rhs = values[:], init = first[:]}))
 }
 
 @(private)

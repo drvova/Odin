@@ -308,13 +308,24 @@ declare_values :: proc(ctx: ^Ctx, d: ^ast.Value_Decl) {
 			}
 		}
 		if id.name == "_" { continue }
-		if old, dup := ctx.info.entities[id.name]; dup {
+		key := id.name
+		if e.file_only {
+			// Known to its file only, so another file may use the same name for something else.
+			key = file_key(ctx.file, id.name)
+			e.cname = fmt.aprintf("%s__%s", ctx.info.cname, component(fmt.aprintf("%s.%s", id.name, ctx.file.name)))
+		}
+		if old, dup := ctx.info.entities[key]; dup {
 			label(error(ctx.c.sink, "E0428", e.span, fmt.aprintf("the name `%s` is declared twice", id.name), "declared again here"), old.span, "first declared here")
 			continue
 		}
-		ctx.info.entities[id.name] = e
+		ctx.info.entities[key] = e
 		append(&ctx.info.order, e)
 	}
+}
+
+@(private)
+file_key :: proc(file: ^File, name: string) -> string {
+	return strings.concatenate({name, "\x00", file.name})
 }
 
 @(private)
@@ -398,13 +409,15 @@ lookup :: proc(ctx: ^Ctx, name: string, at: ^ast.Node) -> ^Entity {
 		crossed ||= s.boundary
 	}
 	if e, ok := ctx.info.imports[ctx.file][name]; ok { return e }
-	if e, ok := ctx.info.entities[name]; ok {
-		if e.file_only && e.ctx.file != ctx.file {
-			label(err(ctx, at, "E0603", fmt.aprintf("`%s` is private to another file of this package", name), "private"), e.span, "declared private here")
-		}
-		return e
-	}
+	if e, ok := ctx.info.entities[file_key(ctx.file, name)]; ok { return e }
+	if e, ok := ctx.info.entities[name]; ok { return e }
 	if e, ok := ctx.c.builtins[name]; ok { return e }
+	for e in ctx.info.order {
+		if e.file_only && e.name == name {
+			label(err(ctx, at, "E0603", fmt.aprintf("`%s` is private to another file of this package", name), "private"), e.span, "declared private here")
+			return e
+		}
+	}
 	return nil
 }
 

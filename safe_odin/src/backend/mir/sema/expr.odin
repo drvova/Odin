@@ -376,7 +376,12 @@ convert :: proc(ctx: ^Ctx, e: ^Expr, t: ^Type) -> ^Expr {
 			}
 			return out
 		case .Float:
-			if e.kind == .Const_Int { out.kind, out.flt_val = .Const_Float, f64(e.int_val) }
+			ok: bool
+			if out.flt_val, ok = float_constant(e, t); !ok {
+				error(ctx.c.sink, "E0308", e.span, fmt.aprintf("constant does not fit in `%s`", t.name), "out of range")
+				return new_clone(Expr{kind = .Invalid, type = t_invalid, span = e.span})
+			}
+			out.kind = .Const_Float
 			return out
 		}
 		return mismatch(ctx, e, t)
@@ -432,15 +437,28 @@ cast_constant :: proc(a: ^Expr, t: ^Type) -> ^Expr {
 	out := new_clone(a^)
 	out.type = t
 	if t.kind == .Float {
-		v := f64(a.int_val) if a.kind == .Const_Int else a.flt_val
-		out.kind, out.flt_val = .Const_Float, f64(f32(v)) if t.bits == 32 else v
-		return out
+		v, ok := float_constant(a, t)
+		out.kind, out.flt_val = .Const_Float, v
+		return out if ok else nil
 	}
 	if a.kind == .Const_Float {
 		if math.is_nan(a.flt_val) || abs(a.flt_val) > 1e30 || t.kind == .Enum { return nil }
 		out.kind, out.int_val = .Const_Int, i128(math.trunc(a.flt_val))
 	}
 	return out if fits(out.int_val, t) else nil
+}
+
+// The value a constant has once it is a `t`: rounded once, straight from what is written.
+@(private)
+float_constant :: proc(e: ^Expr, t: ^Type) -> (v: f64, ok: bool) {
+	if e.kind == .Const_Float {
+		v = f64(f32(e.flt_val)) if t.bits == 32 else e.flt_val
+		return v, !math.is_inf(v) || math.is_inf(e.flt_val)
+	}
+	if t.bits != 32 { return f64(e.int_val), true }
+	if e.int_val >= 0 && e.int_val <= i128(max(u64)) { return f64(f32(u64(e.int_val))), true }
+	if e.int_val < 0 && e.int_val >= i128(min(i64)) { return f64(f32(i64(e.int_val))), true }
+	return f64(f32(e.int_val)), true
 }
 
 // Operators.
@@ -534,8 +552,14 @@ check_binary :: proc(ctx: ^Ctx, n: ^ast.Binary_Expr, hint: ^Type) -> ^Expr {
 	}
 	compares := op == .Cmp_Eq || op == .Not_Eq || op == .Lt || op == .Gt || op == .Lt_Eq || op == .Gt_Eq
 	inner := nil if compares else hint
-	a := check_expr(ctx, n.left, inner)
-	b: ^Expr
+	a, b: ^Expr
+	if shift, ok := ast.unparen_expr(n.left).derived.(^ast.Binary_Expr); ok && (shift.op.kind == .Shl || shift.op.kind == .Shr) && op != .Shl && op != .Shr {
+		// `1 << n & mask`: a constant that is shifted takes its type from the other operand.
+		b = check_expr(ctx, n.right, inner)
+		a = check_expr(ctx, n.left, b.type if b.kind != .Invalid && !is_untyped(b.type) else inner)
+		return binary(ctx, n, op, n.op.text, a, b, inner)
+	}
+	a = check_expr(ctx, n.left, inner)
 	if _, implicit := n.left.derived.(^ast.Implicit_Selector_Expr); implicit && a.kind == .Invalid { return a }
 	b = check_expr(ctx, n.right, a.type if a.kind != .Invalid && !is_untyped(a.type) else inner)
 	return binary(ctx, n, op, n.op.text, a, b, inner)
@@ -566,6 +590,10 @@ binary :: proc(ctx: ^Ctx, n: ^ast.Node, op: Op, text: string, a, b: ^Expr, hint:
 					return bad(ctx, n)
 				}
 				out.int_val = a.int_val << uint(min(b.int_val, 63))
+				if abs(out.int_val) > 1<<64 {
+					err(ctx, n, "E0308", "constant shift overflows", "result is too large")
+					return bad(ctx, n)
+				}
 			}
 			return out
 		}
@@ -645,6 +673,7 @@ fold :: proc(ctx: ^Ctx, n: ^ast.Node, op: Op, a, b: ^Expr, t: ^Type) -> ^Expr {
 		case .Mul: x *= b.flt_val
 		case .Quo: x /= b.flt_val
 		}
+		if t.bits == 32 { x = f64(f32(x)) }
 		return new_clone(Expr{kind = .Const_Float, type = t, flt_val = x}) if !math.is_nan(x) && !math.is_inf(x) else nil
 	case .Const_Int:
 		if v := compare(op, a.int_val, b.int_val); v != nil { return v }
@@ -659,6 +688,7 @@ fold :: proc(ctx: ^Ctx, n: ^ast.Node, op: Op, a, b: ^Expr, t: ^Type) -> ^Expr {
 				}
 				return nil
 			}
+			if y == -1 && !is_untyped(t) && !fits(-x, t) { return nil } // left to panic
 		case .Mul:
 			if abs(x) > LIMIT || abs(y) > LIMIT { return nil }
 		}

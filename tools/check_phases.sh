@@ -392,3 +392,58 @@ phase6() {
 	run clean cache clean
 	want "cache clean removes the entries" "$WORK/clean.err" test ! -d "$ODIN_CACHE_DIR/build"
 }
+
+# Backend parity: every program of phase 5, built from the same C23 by FTLC and by each other C
+# compiler around, does the same. Debug builds run under the address and undefined behaviour
+# sanitizers, whose reports would show up on stderr and in the exit code.
+phase7() {
+	local T="$WORK/phase7" d n cc mode ccs="" t
+	for cc in clang gcc; do command -v $cc >/dev/null && ccs="$ccs $cc"; done
+	want "there is a C compiler besides FTLC:$ccs" /dev/null test -n "$ccs"
+	cp -R tests/phase5_codegen "$T"
+	run warm build "$T/E01_tree"; run shared build -v --backend=cc "$T/E01_tree"
+	want "backends share the cached C23" "$WORK/shared.err" test "$(rc shared) $(grep -c Fresh "$WORK/shared.err") $(grep -c Compiling "$WORK/shared.err")" = "0 $(grep -c Compiling "$WORK/warm.err") 0"
+	for d in "$T"/E*/ "$T"/runs/*/; do
+		n=$(basename "$d"); d=${d%/}
+		pool parity "$d" "$n" ftlc debug; pool parity "$d" "$n" ftlc release
+		for cc in $ccs; do
+			# The small programs in runs/ meet each compiler once.
+			case "$d/$cc" in */runs/*/gcc) ;; *) pool parity "$d" "$n" $cc debug;; esac
+			case "$d/$cc" in */runs/*/clang) ;; *) pool parity "$d" "$n" $cc release;; esac
+		done
+	done; wait
+	for d in tests/phase5_codegen/E* tests/phase5_codegen/runs/*; do n=$(basename "$d"); for cc in $ccs; do for mode in debug release; do
+		[ -e "$WORK/${n}_${cc}_$mode.rc" ] || continue
+		want "$n: $cc $mode does what ftlc does" "$WORK/${n}_${cc}_$mode.err" agree "${n}_ftlc_$mode" "${n}_${cc}_$mode"
+	done; done; done
+	# What the driver does when the machine is not as well equipped.
+	mkdir "$WORK/none" "$WORK/weak"
+	( PATH="$WORK/none"; unset CC FTLC; run no_ftlc build --backend=ftlc "$T/E01_tree"; run no_cc build --backend=cc "$T/E01_tree"; run no_clang build --backend=clang "$T/E01_tree" ) 2>/dev/null
+	want "without ftlc, the error names the alternative" "$WORK/no_ftlc.err" grep -q 'could not run `ftlc`.*`--backend=cc`' "$WORK/no_ftlc.err"
+	want "without a C compiler, the error says so" "$WORK/no_cc.err" grep -q 'found no C compiler' "$WORK/no_cc.err"
+	want "a missing compiler is named" "$WORK/no_clang.err" grep -q 'could not run `clang`' "$WORK/no_clang.err"
+	printf '#!/bin/sh\ncase "$*" in *address*) echo "no asan" >&2; exit 1;; esac\nexec %s "$@"\n' "$(command -v ${ccs##* })" >"$WORK/weak/cc"; chmod +x "$WORK/weak/cc"
+	CC="$WORK/weak/cc -DUNUSED" run weak run -v --backend=cc "$T/E01_tree"
+	want "a compiler without ASan is still used, with a warning" "$WORK/weak.err" test "$(rc weak) $(grep -c '^warning: .*undefined behaviour sanitizer only' "$WORK/weak.err")" = "0 1"
+	run bogus build --backend=llvm "$T/E01_tree"
+	want "an unknown backend is an error" "$WORK/bogus.err" grep -q 'unknown backend `llvm`' "$WORK/bogus.err"
+	# The compiler itself is one source for every OS; it picks `cc` where FTLC does not run.
+	for t in darwin_arm64 windows_amd64 linux_arm64; do
+		"$HOST_ODIN" check safe_odin/src -target:$t -vet >"$WORK/$t.log" 2>&1
+		want "the compiler type-checks for $t" "$WORK/$t.log" test $? = 0
+	done
+}
+# Each backend builds a copy of its own: they would write the same generated files.
+parity() {
+	mkdir -p "$1.$3"; cp -R "$1" "$1.$3/$4"
+	run "$2_$3_$4" run --backend=$3 $([ $4 = release ] && echo --release) "$1.$3/$4"
+}
+agree() {
+	[ "$(rc $1)" = "$(rc $2)" ] && cmp -s "$WORK/$1.out" "$WORK/$2.out" && ! grep -q 'runtime error\|Sanitizer' "$WORK/$2.err" &&
+		[ "$(grep '^panic' "$WORK/$1.err")" = "$(grep '^panic' "$WORK/$2.err")" ]
+}
+# Runs a job in the background, as many at a time as there are processors.
+pool() {
+	while [ "$(jobs -rp | wc -l)" -ge "$(getconf _NPROCESSORS_ONLN)" ]; do wait -n 2>/dev/null || sleep 0.05; done
+	"$@" &
+}

@@ -98,7 +98,7 @@ Stmt :: struct {
 	x, y:     ^Expr,
 	lhs, rhs: []^Expr,
 	op:       Op,
-	init:     []^Stmt,
+	init:     []^Stmt, // Assign: takes the values from a call that returns several, once the targets are known
 	post:     []^Stmt,
 	body:     []^Stmt,
 	els:      []^Stmt,

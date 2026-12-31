@@ -146,8 +146,8 @@ pop_scope :: proc(b: ^Builder) {
 
 // Emits the cleanup of every scope from the innermost down to `depth`, without closing them.
 @(private)
-leave :: proc(b: ^Builder, depth: int) {
-	for i := len(b.scopes)-1; i >= depth; i -= 1 {
+leave :: proc(b: ^Builder, depth: int, from := max(int)) {
+	for i := min(len(b.scopes), from)-1; i >= depth; i -= 1 {
 		end := b.scopes[i].end
 		for j := len(b.scopes[i].items)-1; j >= 0; j -= 1 {
 			item := b.scopes[i].items[j]
@@ -600,6 +600,7 @@ lower_stmt :: proc(b: ^Builder, s: ^sema.Stmt) {
 		push_brief(b, statement_end(s))
 		// Every target is located before anything is stored, so no store can redirect another.
 		for l in s.lhs { if l != nil { prepare(b, l) } }
+		for x in s.init { lower_stmt(b, x) }
 		values := make([]Operand, len(s.rhs))
 		for r, i in s.rhs { values[i] = lower_operand(b, r) }
 		for l, i in s.lhs {
@@ -685,6 +686,42 @@ lower_stmt :: proc(b: ^Builder, s: ^sema.Stmt) {
 lower_return :: proc(b: ^Builder, s: ^sema.Stmt) {
 	push_brief(b, statement_end(s))
 	result := b.body.locals[RETURN].type
+	if results := b.body.inst.results; len(results) > 0 {
+		// What is returned goes to the named results first, where deferred statements see it.
+		values := make([]Operand, len(results))
+		bare := s.x == nil
+		for r, i in s.rhs { bare &&= r.kind == .Local && r.local == results[i] }
+		if s.x != nil {
+			t := temp(b, s.x.type, s.x.span)
+			lower_into(b, place_of(t), s.x)
+			for _, i in results {
+				p := extend(place_of(t), {kind = .Field, index = i})
+				values[i] = move_of(b, p, s.span)
+			}
+		} else if !bare {
+			for r, i in s.rhs { values[i] = lower_operand(b, r) }
+		}
+		if !bare {
+			for r, i in results {
+				p := place_of(b.locals[r])
+				if needs_drop(r.type) { emit(b, {kind = .Drop, place = p, span = s.span, overwrites = true}) }
+				assign(b, p, values[i], s.span)
+			}
+		}
+		pop_scope(b)
+		leave(b, 1)
+		for r, i in results {
+			p := place_of(b.locals[r])
+			values[i] = move_of(b, p, s.span)
+		}
+		if len(results) == 1 { assign(b, place_of(RETURN), values[0], s.span) } else {
+			assign_value(b, place_of(RETURN), {kind = .Aggregate, type = result, ops = values}, s.span)
+		}
+		leave(b, 0, 1)
+		terminate(b, {kind = .Return, span = s.span})
+		b.at = new_block(b)
+		return
+	}
 	if s.x != nil {
 		lower_into(b, place_of(RETURN), s.x)
 	} else if len(s.rhs) == 1 {

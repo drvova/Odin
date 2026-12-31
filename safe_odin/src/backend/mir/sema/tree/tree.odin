@@ -71,6 +71,7 @@ Package :: struct {
 	files:       [dynamic]^File,
 	imports:     map[^File][dynamic]Import,
 	manifest:    Manifest,
+	libraries:   [dynamic]string, // system libraries named by `foreign import`
 	c_sources:   [dynamic]string, // vendored C named by `foreign import`
 	c_files:     [dynamic]C_File, // these, and what they include from the package
 	c_scan:      C_Scan,
@@ -741,7 +742,17 @@ resolve_foreign :: proc(l: ^Loader, p: ^Package, file: ^File, fi: ^ast.Foreign_I
 			continue
 		}
 		text := lit.tok.text[1:len(lit.tok.text)-1]
-		if strings.has_prefix(text, "system:") { continue } // FTLC provides the OS's own libraries itself
+		if strings.has_prefix(text, "system:") {
+			name := text[len("system:"):]
+			ok := name != ""
+			for c in name { ok &&= c == '_' || c == '-' && name[0] != '-' || c == '.' || c == '+' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
+			if !ok {
+				error(l.sink, "E0432", span, fmt.aprintf("`%s` is not the name of a system library", name), "expected a name such as `system:m`")
+				continue
+			}
+			append(&p.libraries, name) // FTLC provides the OS's own libraries itself
+			continue
+		}
 		if !strings.has_suffix(text, ".c") {
 			help(error(l.sink, "E0432", span, fmt.aprintf("cannot link prebuilt library `%s`", text), "only vendored `.c` sources can be linked"),
 				"FTLC links only what it compiles: vendor the library's C sources inside this package")

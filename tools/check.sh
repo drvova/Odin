@@ -55,7 +55,7 @@ run_phase() {
 }
 
 build_compiler
-PHASES=${@:-1 2 3 4 5 6}
+PHASES=${@:-1 2 3 4 5 6 7}
 for phase in $PHASES; do ( trap - EXIT; SECONDS=0; run_phase "$phase" ) >"$WORK/p$phase.log" 2>&1 & done
 wait
 for phase in $PHASES; do

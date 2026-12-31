@@ -40,18 +40,30 @@ Program :: struct {
 	output:  string,
 	name:    string,
 	verbose: bool,
+	compiler: string, // of the backend
 }
 
 Codegen_Backend :: struct {
-	name: string,
+	name:     string,
+	language: string, // what `lower` produces; backends that agree on it share cached fragments
+	compiler: string, // the C compiler to run, if the backend leaves a choice
 	// Translates verified MIR. Must not depend on where in the tree the package is mounted.
 	lower: proc(sink: ^Sink, m: ^Module) -> Fragment,
 	// Joins the fragments and produces the executable at `output`.
 	build: proc(p: Program) -> (err: string),
 }
 
-c23_backend :: proc() -> Codegen_Backend {
-	return {name = "c23-ftlc", lower = lower_to_c, build = build_with_ftlc}
+BACKENDS :: "`ftlc`, `cc`, `clang` or `gcc`"
+
+// The backend called `name`, or the default for this machine.
+find_backend :: proc(name: string) -> (b: Codegen_Backend, ok: bool) {
+	name := name
+	if name == "" { name = "ftlc" if ODIN_OS == .Linux && ODIN_ARCH == .amd64 else "cc" }
+	switch name {
+	case "ftlc": return {name = name, language = "c23", lower = lower_to_c, build = build_with_ftlc}, true
+	case "cc", "clang", "gcc": return {name = name, language = "c23", compiler = name, lower = lower_to_c, build = build_with_cc}, true
+	}
+	return {}, false
 }
 
 // The text form kept in the cache.

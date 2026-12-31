@@ -50,10 +50,10 @@ compile :: proc(command, dir: string, opt: Options) -> int {
 		for p in tree.order { status("Resolved", backend.tree_path(p)) }
 		return finish(s)
 	}
-	generator := backend.c23_backend()
+	generator, _ := backend.find_backend(opt.backend)
 	checker := backend.make_checker(s.sink, !opt.release)
 	units: [dynamic]backend.Unit
-	entries := open_cache(generator.name, opt)
+	entries := open_cache(generator.language, opt)
 	for p in tree.order {
 		key := cache_key(&entries, p)
 		if command == "check" {
@@ -92,7 +92,7 @@ compile :: proc(command, dir: string, opt: Options) -> int {
 
 	mode := "release" if opt.release else "debug"
 	name := tree.root.path[0]
-	program := backend.Program{units = units[:], test = opt.test, release = opt.release, name = name, verbose = opt.verbose}
+	program := backend.Program{units = units[:], test = opt.test, release = opt.release, name = name, verbose = opt.verbose, compiler = generator.compiler}
 	program.dir = fmt.aprintf("%s/build/%s", tree.root.home, mode)
 	if opt.test { program.dir = fmt.aprintf("%s/test", program.dir) }
 	if err := os.make_directory_all(program.dir); err != nil && err != .Exist { return fail(fmt.tprintf("cannot create `%s`", program.dir)) }
@@ -148,7 +148,7 @@ Entries :: struct {
 	keys:     map[^backend.Package]string,
 }
 
-open_cache :: proc(backend_name: string, opt: Options) -> (e: Entries) {
+open_cache :: proc(language: string, opt: Options) -> (e: Entries) {
 	// The symbol dump lists what was checked, so it has to be checked.
 	e.enabled = !opt.no_cache && !opt.dump_symbols
 	if !e.enabled { return }
@@ -156,7 +156,7 @@ open_cache :: proc(backend_name: string, opt: Options) -> (e: Entries) {
 	path, err := os.get_executable_path(context.allocator)
 	e.compiler = cache.file_digest(path) if err == nil else "unknown"
 	if e.compiler == "unknown" { e.enabled = false } // cannot tell outputs of different compilers apart
-	e.flags = fmt.aprintf("%s %s", backend_name, "release" if opt.release else "debug")
+	e.flags = fmt.aprintf("%s %s", language, "release" if opt.release else "debug")
 	return
 }
 
