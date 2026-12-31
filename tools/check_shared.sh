@@ -67,7 +67,7 @@ phase9() {
 	printf 'package main\nX :: 1\n\\\nY :: 2 \\\n' >"$T/joined/c.odin"
 	{ printf 'package main\ng :: proc() {\n'; for n in 1 2 3 4 5 6 7 8 9 10; do printf '// a\n// b\n'; done; printf 'switch 1 {\n// one\n// two\ncase 1:\n}\n}\n'; } >"$T/joined/e.odin"
 	run joined1 fmt "$T/joined"; run joined2 fmt --check "$T/joined"
-	want "a \\ or a comment between two lines changes neither the program nor the result" "$WORK/joined1.err" test "$(rc joined1)$(rc joined2) $(grep -c '^	// one$\|^	case 1:$' "$T/joined/e.odin")" = "00 2"
+	want "a \\ or a comment between two lines changes neither the program nor the result" "$WORK/joined1.err" test "$(rc joined1)$(rc joined2) $(grep -c -e '^	// one$' -e '^	case 1:$' "$T/joined/e.odin")" = "00 2"
 
 	# Links never lead out of the project.
 	mkdir -p "$T/outside/dir" "$T/project/src/sub" "$T/project/build/x"
@@ -152,11 +152,14 @@ assert w[0][0]==h(open(sys.argv[1],"rb").read()) and [[h(t.extractfile(n).read()
 	odd nested_git; mkdir "$T/bad_nested_git/in"; printf '[package]\nname = "in"\n[dependencies]\nx = { git = "%s" }\n' "$T" >"$T/bad_nested_git/in/odin.toml"; printf 'package in_\n' >"$T/bad_nested_git/in/a.odin"; refused nested_git "a dependency on git in a package inside" 'in/odin.toml comes from git'
 	odd header; mkdir "$T/bad_header/build"; echo 'int k(void) { return 7; }' >"$T/bad_header/build/gen.h"; printf '#include "build/gen.h"\nint v(void) { return k(); }\n' >"$T/bad_header/v.c"
 	printf 'package bad_header\nimport "std:c"\nforeign import lib "v.c"\nforeign lib { v :: proc() -> c.int --- }\n' >"$T/bad_header/a.odin"; refused header "C sources that include what is not packed" 'uses a file that is not in the archive'
-	k=0; for n in 'S(.incbin "/etc/passwd")' '".inc\142in \"/etc/passwd\""' '".\x69ncbin \"/etc/passwd\""' '".inc" "lude \"/etc/passwd\""' 'S(.include "/etc/passwd")'; do
+	k=0; for n in 'S(.incbin "/etc/passwd")' '".inc\142in \"/etc/passwd\""' '".\x69ncbin \"/etc/passwd\""' '".inc" "lude \"/etc/passwd\""' 'S(.include "/etc/passwd")' '".incbin \\"../x\\""' '".INCBIN \"/etc/passwd\""' '"nop; .Include \"/etc/passwd\""' 'S(.incbin PATH)'; do
 		k=$((k+1)); odd asm$k; printf 'package bad_asm\nforeign import lib "v.c"\n' >"$T/bad_asm$k/a.odin"; printf '%s\n' '#define S_(x) #x' '#define S(x) S_(x)' "__asm__($n);" 'struct a { int include; }; int f(struct a a) { return a.include; }' >"$T/bad_asm$k/v.c"
 		at bad_asm$k asm$k publish --dry-run; fails asm$k 'inline assembly in package .bad_asm.* reads a file' || { echo "$n"; cat "$WORK/asm$k.err"; }
 	done >"$WORK/log" 2>&1
 	want "assembly in C sources cannot read files, however it spells that" "$WORK/log" test ! -s "$WORK/log"
+	package words words 1.0.0; printf 'package words\nforeign import lib "v.c"\n' >"$T/words/a.odin"
+	printf 'const char *u = "see cfg.includes, a.include_dirs, a.include and .incbins" ".included"; struct s { int incbin, include; };\nint f(struct s x) { struct s y = {.incbin = 1, .include = 2}; return x.incbin + y.include; }\n' >"$T/words/v.c"
+	at words words1 publish --dry-run; want "but C may use these words for something else" "$WORK/words1.err" test "$(rc words1)" = 0
 	package built built 1.0.0; printf 'package built\nx :: 1\n' >"$T/built/a.odin"; mkdir -p "$T/built/tool" "$T/built/build"; printf 'package main\nmain :: proc() { }\n' >"$T/built/tool/a.odin"; printf 'package build\ny :: 1\n' >"$T/built/build/b.odin"
 	at built built1 publish --dry-run; at built built2 build ${BACKEND:+--backend=$BACKEND} tool; at built built3 publish --dry-run
 	want "what was built is not packed, also below a package without a manifest, but a package called build is" "$WORK/built3.out" test "$(rc built1)$(rc built2)$(rc built3) $(text built1 | wc -l | tr -d ' ')" = "000 5" -a -z "$(cmp "$WORK/built1.out" "$WORK/built3.out" 2>&1)"
@@ -253,6 +256,11 @@ assert w[0][0]==h(open(sys.argv[1],"rb").read()) and [[h(t.extractfile(n).read()
 	done
 	want "a tree that grows without end is refused before it is large" "$WORK/fan11.err" eval '[ "$(rc fan10)" = 0 ] && fails fan11 "more than 2000 packages"'
 
+	# A package that is about to be published can have a pin that is not what others will get.
+	package pinned pinned 1.0.0 "[registry]\nurl = \"$U\"\n[dependencies]\nmathx = \"=1.0.0\"\n"; printf 'package pinned\nimport "mathx"\nx :: proc() -> int { return mathx.value() }\n' >"$T/pinned/a.odin"
+	at pinned pinned1 check; sed 's/"=1.0.0"/"1"/' "$T/pinned/odin.toml" >"$T/x"; cp "$T/x" "$T/pinned/odin.toml"; sed 's/^req = .*/req = "1"/' "$T/pinned/odin.lock" >"$T/x"; cp "$T/x" "$T/pinned/odin.lock"; at pinned pinned2 publish --dry-run
+	want "an older version in odin.lock is no reason to refuse a package" "$WORK/pinned2.err" test "$(rc pinned1)$(rc pinned2) $(grep -c '^version = "1.0.0"' "$T/pinned/odin.lock")" = "00 1"
+
 	# Hands on the lockfile and on the cache
 	export ODIN_CACHE_DIR="$T/clean"
 	at late lock1 check; cp "$T/late/odin.lock" "$T/good.lock"
@@ -260,7 +268,7 @@ assert w[0][0]==h(open(sys.argv[1],"rb").read()) and [[h(t.extractfile(n).read()
 		k=$((k+1)); sed "$n" "$T/good.lock" >"$T/late/odin.lock"; at late lock_$k check; fails lock_$k 'E0002|checksum mismatch' || { echo "$n"; cat "$WORK/lock_$k.err"; }
 	done >"$WORK/log" 2>&1
 	# The archive is a real one that the cache knows, but not this package's; or it is not what the manifest wants; or there are two.
-	at uses_outer lock_outer check; { grep -v '^checksum\|^sha256' "$T/good.lock"; sed -n '/^mount = "outer"/,/^sha256/p' "$T/uses_outer/odin.lock" | grep '^checksum\|^sha256'; } >"$T/late/odin.lock"
+	at uses_outer lock_outer check; { grep -v -e '^checksum' -e '^sha256' "$T/good.lock"; sed -n '/^mount = "outer"/,/^sha256/p' "$T/uses_outer/odin.lock" | grep -e '^checksum' -e '^sha256'; } >"$T/late/odin.lock"
 	at late lock_other check; fails lock_other 'archive of .mathx. 1.0.0 is refused' || { echo other; cat "$WORK/lock_other.err"; } >>"$WORK/log"
 	sed 's/^req = .*/req = "=1.1.0"/' "$T/good.lock" >"$T/late/odin.lock"; at late lock_req check; fails lock_req 'does not meet .=1.1.0.' || { echo req; cat "$WORK/lock_req.err"; } >>"$WORK/log"
 	{ cat "$T/good.lock"; sed -n '/^\[\[/,$p' "$T/good.lock"; } >"$T/late/odin.lock"; at late lock_two check; fails lock_two 'two entries for .mathx.' || { echo two; cat "$WORK/lock_two.err"; } >>"$WORK/log"

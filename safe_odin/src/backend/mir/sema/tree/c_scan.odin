@@ -203,8 +203,9 @@ c_assembler_include :: proc(tokens: []C_Token) -> (at: C_Token, found: bool) {
 	first: C_Token
 	joined: strings.Builder
 	for t, i in tokens {
-		if t.kind == .Word && i > 0 && tokens[i-1].kind == .Mark && tokens[i-1].text == "." {
-			if t.text == "incbin" || t.text == "include" && i+1 < len(tokens) && tokens[i+1].kind == .String { return t, true }
+		if t.kind == .Word && i > 0 && tokens[i-1].kind == .Mark && tokens[i-1].text == "." && i+1 < len(tokens) && (tokens[i+1].kind == .String || tokens[i+1].kind == .Word) {
+			// What follows the member of a struct is neither a string nor a name.
+			if word := strings.to_lower(t.text); word == "incbin" || word == "include" { return t, true }
 		}
 		if t.kind != .String { continue }
 		if i == 0 || tokens[i-1].kind != .String {
@@ -212,10 +213,26 @@ c_assembler_include :: proc(tokens: []C_Token) -> (at: C_Token, found: bool) {
 			first = t
 		}
 		unescape(inout joined, t.text)
-		s := strings.to_string(joined)
-		if strings.contains(s, ".incbin") || strings.contains(s, ".include") { return first, true }
+		if has_file_directive(strings.to_lower(strings.to_string(joined))) { return first, true }
 	}
 	return C_Token{}, false
+}
+
+// Whether there is `.incbin` or `.include` in a text in lower case, with the start of a file name after it, or nothing.
+@(private="file")
+has_file_directive :: proc(s: string) -> bool {
+	for i in 0..<len(s) {
+		if s[i] != '.' || i > 0 && (is_c_letter(s[i-1]) || is_digit(s[i-1])) { continue }
+		rest := s[i+1:]
+		if strings.has_prefix(rest, "incbin") { rest = rest[6:] } else if strings.has_prefix(rest, "include") { rest = rest[7:] } else { continue }
+		if rest != "" && (is_c_letter(rest[0]) || is_digit(rest[0])) { continue }
+		rest = strings.trim_space(rest)
+		if rest == "" { return true }
+		switch rest[0] {
+		case '"', '\\', '%', '/', '#': return true
+		}
+	}
+	return false
 }
 
 // What a string literal says, as far as it is ASCII.
@@ -247,7 +264,7 @@ unescape :: proc(inout b: strings.Builder, s: string) {
 		}
 		if base == 0 || c == 'o' || c == 'N' {
 			// `\n` and the like are no part of a word, and C23's `\o{...}` and `\N{...}` are not in any string that a compiler takes in `asm`.
-			strings.write_byte(inout b, ' ')
+			strings.write_byte(inout b, c if c == '"' || c == '\\' else ' ')
 			continue
 		}
 		braces := base == 16 && i < len(s) && s[i] == '{'

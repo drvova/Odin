@@ -117,6 +117,8 @@ sorted_keys :: proc(m: map[String]String) -> [dynamic]String {
 // Checks that the tree below `dir` is one, and adds the directories of its packages to `loaded`, and to `sources` what identifies those of its own.
 @(private)
 verify_tree :: proc(dir: string, opt: Options, inout loaded: map[String]bool, inout sources: map[String]String) -> int {
+	full, err := fs.absolute(dir)
+	if err != .None { return fail(fmt.aprintf("cannot read `%s`", dir)) }
 	sink := make_sink()
 	packages, opened := open_packages(inout sink, dir, dir, opt.registry)
 	if !opened { return max(finish(sink), 1) }
@@ -124,7 +126,8 @@ verify_tree :: proc(dir: string, opt: Options, inout loaded: map[String]bool, in
 	if !ok || backend.error_count(sink) > 0 { return max(finish(sink), 1) }
 	for id in tree.order {
 		loaded[String(tree.packages[id].dir)] = true
-		sources[backend.tree_path(tree, id)] = String(tree.packages[id].source_hash)
+		// A pin in the project's lockfile is not in the archive, so what was fetched can differ.
+		if is_within(tree.packages[id].dir, full) { sources[backend.tree_path(tree, id)] = String(tree.packages[id].source_hash) }
 	}
 	return 0
 }

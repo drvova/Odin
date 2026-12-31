@@ -71,8 +71,10 @@ leaves_project :: proc(path, full: string) -> String {
 	for i in 1..=len(name) {
 		is_last := i == len(name)
 		if !is_last && name[i] != '/' || name[i-1] == '/' || fs.link_kind(name[:i]) != .Symlink { continue }
-		around, err := fs.absolute(fs.dir(name[:i]))
-		if err != .None { continue }
+		// With a slash at the end, because Windows ignores dots there.
+		parent := fs.dir(name[:i])
+		around, err := fs.absolute(parent if strings.has_suffix(parent, "/") else fmt.aprintf("%s/", parent))
+		if err != .None { return String(parent) }
 		project := project_of(around)
 		// The system has links too, such as `/tmp` on macOS.
 		if (is_last || has_manifest(project)) && !is_within(full, project) { return clone(project) }

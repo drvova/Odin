@@ -432,8 +432,11 @@ gather_parts :: proc(c: Checker, b: Borrows, body: Body, state: Held, o: Operand
 gather_argument :: proc(c: Checker, b: Borrows, body: Body, state: Held, o: Operand, to: Type_Id, inout into: Bits, elements := false) {
 	loans := make_loans(b)
 	gather(c, b, body, state, o, inout loans)
-	pour(b, inout into, loans, true, false)
-	pour(b, inout into, loans, true, true)
+	for l, i in b.loans {
+		if !has(loans, len(b.loans)+i) || !fits(c, body, to, l) { continue }
+		set(inout into, i)
+		set(inout into, len(b.loans)+i)
+	}
 	kind := kind_of(c, o.type)
 	if elements && (kind == .Ref || kind == .Slice) { return }
 	for l, i in b.loans {
@@ -521,26 +524,35 @@ transfer :: proc(c: Checker, b: Borrows, body: Body, s: Stmt, inout state: Held,
 			for j in 0..<int(s.args.count) { if i != j { gather_argument(c, b, body, state, operand_at(body, s.args, j), c.types.all[o.type].elem, inout loans) } }
 			for l, k in b.loans {
 				if !l.mut || !any_holds(b, state, slots_of(c, b, body, o.place), k) { continue }
-				absorb_loans(c, b, body, inout state, l.place, loans)
-				mix(c, b, body, inout state, l.place)
+				absorb_in_parts(c, b, body, inout state, l.place, loans)
 			}
 		}
 	}
 }
 
-// A procedure that `p` was lent to may have moved what one part of it holds, or something behind that, to any other part.
+// Whether a value of type `to` can hold a view of what was lent. A slice reaches its elements and nothing around them.
 @(private)
-mix :: proc(c: Checker, b: Borrows, body: Body, inout state: Held, p: Place) {
+fits :: proc(c: Checker, body: Body, to: Type_Id, l: Loan) -> bool {
+	t := place_type(c, body, l.place)
+	if kind_of(c, to) == .Ref { return true }
+	return sema.can_point_among(c, to, c.types.all[t].elem) if kind_of(c, t) == .Slice else can_point_into(c, to, t)
+}
+
+// Adds loans to the value at `p`, which was lent to a procedure. That may also have moved what one part of the value holds,
+// or something behind that, to any other part. Either way only where the types fit.
+@(private)
+absorb_in_parts :: proc(c: Checker, b: Borrows, body: Body, inout state: Held, p: Place, loans: Bits) {
 	slots := slots_of(c, b, body, p)
-	if slots.count < 2 { return }
-	all := make_loans(b)
+	if slots.count < 2 {
+		absorb_loans(c, b, body, inout state, p, loans)
+		return
+	}
+	all := clone(loans)
 	for i in slots.first..<slots.first+slots.count { unite(inout all, state[i]) }
 	for l, k in b.loans {
 		if !holds(b, all, k) { continue }
-		t := place_type(c, body, l.place)
 		for i in slots.first..<slots.first+slots.count {
-			// Only where the types fit, as for what a procedure returns.
-			if kind_of(c, t) != .Slice && kind_of(c, b.types[i]) != .Ref && !can_point_into(c, b.types[i], t) { continue }
+			if !fits(c, body, b.types[i], l) { continue }
 			set(inout state[i], k)
 			set(inout state[i], len(b.loans)+k)
 		}
@@ -696,13 +708,27 @@ later_use :: proc(c: Checker, inout found: Sink, b: Borrows, body: Body, d: Diag
 }
 
 // A lent value must not come back holding a borrow of itself: the caller could not know.
+// Whether a place in what a parameter was lent lies behind a slice in there. Then it belongs to somebody else, who shares it.
+@(private)
+is_behind_slice :: proc(c: Checker, body: Body, p: Place) -> bool {
+	t := root_type(c, body, p)
+	for i in 0..<int(p.proj.count) {
+		q := proj_at(body, p, i)
+		// The elements of a slice that is itself lent as `inout` can be written to.
+		is_lent := i == 1 && proj_at(body, p, 0).kind == .Deref
+		if q.kind == .Index && kind_of(c, t) == .Slice && !is_lent { return true }
+		t = project_type(c, t, q)
+	}
+	return false
+}
+
 @(private)
 check_self_borrow :: proc(c: Checker, inout found: Sink, inout b: Borrows, body: Body, state: Held) {
 	for p in 1..=body.params {
 		if body.locals[p].mode != .Inout { continue }
 		for i in 0..<len(b.loans) {
 			l := b.loans[i]
-			if !any_holds(b, state, b.of[p], i) || l.place.local != Local_Id(p) || b.reported[i] { continue }
+			if !any_holds(b, state, b.of[p], i) || l.place.local != Local_Id(p) || b.reported[i] || is_behind_slice(c, body, l.place) { continue }
 			b.reported[i] = true
 			d := error(inout found, "E0597", l.span, fmt.aprintf("%s would hold a borrow of itself after this procedure returns", describe(c, body, l.place)), "borrowed here")
 			label(d, inout found, body.locals[p].span, "lent by the caller only for this call")

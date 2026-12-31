@@ -6,7 +6,7 @@
 It does what a registry does and no more: it keeps what `odin publish` sends, after checking it, and adds a line
 to the index. `<directory>/index` and `<directory>/archives` are plain files, for tests to tamper with.
 """
-import hashlib, http.server, json, os, re, struct, sys, threading, time, urllib.parse
+import hashlib, http.server, json, os, re, socketserver, struct, sys, threading, time, urllib.parse
 
 ROOT = os.path.abspath(sys.argv[1])
 TOKEN = sys.argv[2] if len(sys.argv) > 2 else None
@@ -104,7 +104,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 os.makedirs(os.path.join(ROOT, "index"), exist_ok=True)
 os.makedirs(os.path.join(ROOT, "archives"), exist_ok=True)
-server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+
+
+class Server(http.server.ThreadingHTTPServer):
+    def server_bind(self):
+        # Without the look for this machine's name, which can take many seconds on macOS.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
+server = Server(("127.0.0.1", 0), Handler)
 server.daemon_threads = True
 URL = "http://127.0.0.1:%d" % server.server_address[1]
 print(URL + "/index", flush=True)
