@@ -42,6 +42,7 @@ Sink :: struct {
 	items:   [dynamic]Diagnostic,
 	seen:    map[string]bool,
 	color:   bool,
+	all:     bool, // however many there are
 }
 
 add_source :: proc(inout s: Sink, path, display, text: string) {
@@ -297,7 +298,7 @@ MAX_SHOWN :: 1000
 render_all :: proc(s: Sink) -> String {
 	b: strings.Builder
 	for d, i in s.items {
-		if i == MAX_SHOWN {
+		if i == MAX_SHOWN && !s.all {
 			fmt.sbprintf(inout b, "... and %d more\n\n", len(s.items)-i)
 			break
 		}

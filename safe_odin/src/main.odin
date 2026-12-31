@@ -40,12 +40,13 @@ Options:
   --dump-symbols        check: print the mangled name of every procedure
   --tree-only           check: stop after the strict package tree is verified
   --no-cache            ignore and do not write cached outputs
+  --all-errors          print every error; without it, only the first 1000 are
   -collection:name=dir  map a collection for the root package only
   -v, --verbose         show the C compiler's command; the generated C23 is in build/
 `
 
 Options :: struct {
-	release, dump_mir, dump_symbols, tree_only, no_cache, verbose, test, check, dry_run: bool,
+	release, dump_mir, dump_symbols, tree_only, no_cache, all_errors, verbose, test, check, dry_run: bool,
 	out:         string,
 	backend:     string,
 	name:        string,
@@ -92,6 +93,7 @@ run :: proc(argv: []string) -> int {
 		case a == "--tree-only":          opt.tree_only = true
 		case a == "--check":              opt.check = true
 		case a == "--no-cache":           opt.no_cache = true
+		case a == "--all-errors":         opt.all_errors = true
 		case a == "-v", a == "--verbose": opt.verbose = true
 		case a == "-o":         if opt.out = value(argv, inout i); opt.out == "" { return fail("`-o` needs a file name") }
 		case a == "--name":     if opt.name = value(argv, inout i); opt.name == "" { return fail("`--name` needs a name") }

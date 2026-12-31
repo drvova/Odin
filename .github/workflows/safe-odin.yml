@@ -2,9 +2,9 @@
 name: Safe Odin
 on:
   push:
-    paths: [safe_odin/**, tools/**, tests/phase*/**, .github/workflows/safe-odin.yml]
+    paths: [safe_odin/**, tools/**, tests/phase*/**, tests/upstream_compat/**, .github/workflows/safe-odin.yml]
   pull_request:
-    paths: [safe_odin/**, tools/**, tests/phase*/**, .github/workflows/safe-odin.yml]
+    paths: [safe_odin/**, tools/**, tests/phase*/**, tests/upstream_compat/**, .github/workflows/safe-odin.yml]
   workflow_dispatch:
 
 permissions:
@@ -40,9 +40,11 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bin" && ln -s "$(command -v gcc-14)" "$RUNNER_TEMP/bin/gcc"
       - name: Build the host compiler
         run: ./build_odin.sh release
-      # The compiler builds itself, then phases 1 to 10: the fixtures, the formatter, the registry, FTLC against Clang and GCC under sanitizers, and the smoke fuzz.
+      # The compiler builds itself, then phases 1 to 11: the fixtures, the formatter, the registry, ports of upstream packages against stock Odin, FTLC against Clang and GCC under sanitizers, and the smoke fuzz.
       - name: Gates
         run: tools/check.sh
+      - name: The compiler against all of upstream
+        run: tools/check_upstream.sh 1
 
   native:
     name: ${{ matrix.name }}, --backend=cc

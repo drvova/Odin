@@ -49,6 +49,8 @@ echo "odin fmt"
 phase9
 echo "Registry"
 phase10
+echo "Upstream compatibility"
+phase11
 
 echo "Programs"
 cp -R tests/phase5_codegen "$WORK/programs"

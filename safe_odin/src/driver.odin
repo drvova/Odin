@@ -8,9 +8,9 @@ import "std:fs"
 import "std:os"
 import "std:strings"
 
-make_sink :: proc() -> backend.Sink {
+make_sink :: proc(all_errors := false) -> backend.Sink {
 	plain, _ := os.get_env("NO_COLOR")
-	return backend.Sink{color = os.is_terminal(2) && plain == ""}
+	return backend.Sink{color = os.is_terminal(2) && plain == "", all = all_errors}
 }
 
 load_tree :: proc(inout sink: backend.Sink, inout packages: Packages, dir: string, opt: Options) -> (tree: backend.Tree, ok: bool) {
@@ -26,7 +26,7 @@ finish :: proc(sink: backend.Sink) -> int {
 }
 
 compile :: proc(command, dir: string, opt: Options) -> int {
-	sink := make_sink()
+	sink := make_sink(opt.all_errors)
 	packages, opened := open_packages(inout sink, dir, dir, opt.registry)
 	if !opened { return max(finish(sink), 1) }
 	tree, loaded := load_tree(inout sink, inout packages, dir, opt)

@@ -263,7 +263,7 @@ declare :: proc(inout c: Checker, p: Package_Id) {
 						"available to them: std:fmt, std:thread, std:os, std:c, as far as the compiler provides them")
 				} else if std_package(imp.bottom) == "" {
 					help(error(inout c.sink, "E0432", imp.span, fmt.aprintf("`%s` is not part of the safe standard library", imp.bottom), "not available in Safe Odin"), inout c.sink,
-						"available: std:fmt, std:strings, std:mem, std:fs, std:os, std:thread, std:c")
+						"available: std:fmt, std:strings, std:mem, std:fs, std:os, std:hash, std:math, std:thread, std:c")
 				}
 			}
 			id := add_entity(inout c, e)

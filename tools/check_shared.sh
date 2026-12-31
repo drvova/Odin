@@ -297,3 +297,69 @@ assert w[0][0]==h(open(sys.argv[1],"rb").read()) and [[h(t.extractfile(n).read()
 	want "with a lockfile and a cache no registry is needed" "$WORK/off1.err" test "$(rc off1)" = 0
 	want "without one, the error says so" "$WORK/off2.err" fails off2 'cannot reach'
 }
+
+# Upstream's own packages as Safe Odin, against the originals built with stock Odin; see tests/upstream_compat/README.md.
+phase11() {
+	local T="$WORK/phase11"
+	mkdir "$T"; tier2; tier3
+}
+
+# compare <package>...: one harness, built by stock Odin from upstream's packages, and by Safe Odin from the
+# ports with every C compiler there is. It has to print the same, to the byte.
+compare() {
+	local p n b m jobs=0
+	for p in "$@"; do
+		n=$(basename "$p"); mkdir "$T/$n"
+		reference "$p" "$T/$n" & jobs=$((jobs+1))
+		for b in $COMPARED; do for m in debug release; do
+			[ $((jobs%4)) != 0 ] || wait
+			ported "$p" "$T/$n/$b.$m" $b $m & jobs=$((jobs+1))
+		done; done
+	done; wait
+	for p in "$@"; do
+		n=$(basename "$p")
+		want "$n: stock Odin and upstream's packages give $(wc -l <"$T/$n/want" | tr -d ' ') lines to compare with" "$T/$n/want.log" test "$(cat "$T/$n/want.rc")" = 0 -a -s "$T/$n/want"
+		grep -o 'vectors that failed: .*' "$T/$n/want" >"$WORK/log"
+		want "$n: and no vector of upstream's tests fails" "$WORK/log" test "$(sort -u "$WORK/log")" = "vectors that failed: 0"
+		for b in $COMPARED; do for m in debug release; do
+			{ echo "exit code $(cat "$T/$n/$b.$m.rc")"; cat "$T/$n/$b.$m.err"; cmp "$T/$n/want" "$T/$n/$b.$m.out"; diff "$T/$n/want" "$T/$n/$b.$m.out" | head -10; } >"$WORK/log" 2>&1
+			want "$n: $b $m prints the same, without a finding of the sanitizers and without a leak" "$WORK/log" same_output "$T/$n/$b.$m" "$T/$n/want"
+		done; done
+	done
+}
+reference() { # reference <package> <directory>: leaves want{,.rc,.log} there
+	{ "$ROOT/tests/upstream_compat/stock.sh" "$HOST_ODIN" "$1" "$2/stock" && "$2/stock/stock" >"$2/want"; } >"$2/want.log" 2>&1 </dev/null
+	echo $? >"$2/want.rc"
+}
+ported() { # ported <package> <directory> <backend> <mode>: leaves <directory>.{out,rc,err}. Each has its own, for the results go to `build/`
+	cp -R "$1" "$2"
+	{ "$ODIN" build --no-cache --backend="$3" $([ "$4" = debug ] || echo --release) -o "$2/program$EXE" "$2" && "$2/program$EXE" >"$2.out"; } >"$2.err" 2>&1 </dev/null
+	echo $? >"$2.rc"
+}
+# Debug builds end with exit code 101 if an allocation is still live, and with that of the sanitizer if it found something; FTLC only says so.
+same_output() { [ "$(cat "$1.rc")" = 0 ] && cmp -s "$2" "$1.out" && ! grep -qE 'runtime error|Sanitizer|^panic' "$1.err"; }
+
+tier_setup() {
+	EXE=${EXE:-}
+	COMPARED=${BACKEND:-ftlc clang gcc}
+	"$ODIN" fmt --check tests/upstream_compat/tier"$1" >"$WORK/log" 2>&1
+	want "tier $1 is formatted" "$WORK/log" test $? = 0
+	grep -rnwE '^[^/]*unsafe' tests/upstream_compat/tier"$1" --include='*.odin' >"$WORK/log"
+	want "tier $1 has no unsafe block" "$WORK/log" test ! -s "$WORK/log"
+}
+
+tier2() {
+	tier_setup 2
+	compare $(ls -d tests/upstream_compat/tier2/*)
+}
+
+tier3() {
+	tier_setup 3
+	compare tests/upstream_compat/tier3
+	cp -R tests/upstream_compat/tier3/json "$T/package"
+	run json_test test --no-cache ${BACKEND:+--backend=$BACKEND} "$T/package"
+	want "json: its own tests pass: $(tail -n 1 "$WORK/json_test.out")" "$WORK/json_test.err" passes_all json_test
+	( cd "$T/package" && "$ODIN" publish --dry-run >"$WORK/publish.out" 2>"$WORK/publish.err"; echo $? >"$WORK/publish.rc" )
+	want "json: is a package that can be published" "$WORK/publish.err" test "$(rc publish)" = 0
+}
+passes_all() { [ "$(rc "$1")" = 0 ] && ! grep -qE 'runtime error|Sanitizer' "$WORK/$1.err"; }

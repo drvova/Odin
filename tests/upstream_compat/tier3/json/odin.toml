@@ -1,0 +1,5 @@
+[package]
+name = "json"
+version = "0.1.0"
+description = "JSON (RFC 8259): a streaming lexer, a strict parser with a depth limit, and a writer"
+license = "Zlib AND BSL-1.0"

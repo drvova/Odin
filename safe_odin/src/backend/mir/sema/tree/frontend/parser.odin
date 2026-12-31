@@ -1356,9 +1356,9 @@ parse_directive :: proc(inout p: Parser, lhs: bool) -> Node_Id {
 		return add(inout p, from, p.tree.nodes[type].end, syntax.Helper_Type{type})
 	case "file", "directory", "line", "procedure", "caller_location", "branch_location", "caller_expression",
 		"location", "exists", "load_directory", "load_hash", "hash", "assert", "panic", "defined", "config":
-		return add(inout p, from, end(p), syntax.Unsupported{"this directive"})
+		return add(inout p, from, end(p), syntax.Unsupported{p.src[from:at+len(name)]})
 	case "load":
-		if kind(p) != .Open_Paren { return add(inout p, from, end(p), syntax.Unsupported{"this directive"}) }
+		if kind(p) != .Open_Paren { return add(inout p, from, end(p), syntax.Unsupported{p.src[from:at+len(name)]}) }
 		n := parse_call(inout p, 0, from)
 		if failed(p) { return n }
 		to := p.tree.nodes[n].end
@@ -1615,18 +1615,20 @@ parse_proc :: proc(inout p: Parser) -> Node_Id {
 	type := parse_signature(inout p, from)
 	where_at := start(p)
 	has_where := parse_where(inout p)
-	has_tags := false
+	tags: [dynamic]string
 	for kind(p) == .Hash {
+		tag := start(p)
 		advance(inout p)
 		name := ident(p.src, p.tokens[p.at])
 		switch name {
-		case "bounds_check", "no_bounds_check", "optional_ok", "optional_allocator_error", "type_assert", "no_type_assert": has_tags = true
+		case "bounds_check", "no_bounds_check", "optional_ok", "optional_allocator_error", "type_assert", "no_type_assert":
+			append(inout tags, p.src[tag:start(p)+len(name)])
 		case: complain(inout p, start(p), fmt.aprintf("unknown procedure type tag #%s", name))
 		}
 		expect(inout p, .Ident)
 	}
 	if p.allow_type && p.expr_level < 0 || !starts_proc_body(inout p) {
-		if has_tags { complain(inout p, from, "a procedure type cannot have suffix tags") }
+		if len(tags) > 0 { complain(inout p, from, "a procedure type cannot have suffix tags") }
 		if has_where { complain(inout p, where_at, "'where' clauses are not allowed on procedure types") }
 		return type
 	}
@@ -1641,7 +1643,7 @@ parse_proc :: proc(inout p: Parser) -> Node_Id {
 	}
 	n := add(inout p, from, end(p), syntax.Proc_Lit{type, body})
 	if has_where { refuse(inout p, n, "a `where` clause") }
-	if has_tags { refuse(inout p, n, "a procedure directive") }
+	for tag in tags { refuse(inout p, n, tag) }
 	return n
 }
 

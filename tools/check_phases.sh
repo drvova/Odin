@@ -250,6 +250,15 @@ phase2() {
 		n=$(basename $d)
 		snapshot "snap_$n" $d/expected.txt "snapshot $n"
 	done
+
+	# 1005 errors.
+	mkdir "$WORK/many"; { printf 'package main\n\nmain :: proc() {\n'; for n in $(seq 1005); do echo "	_ = missing_$n"; done; echo '}'; } >"$WORK/many/main.odin"
+	run some check --no-cache "$WORK/many"; run all check --no-cache --all-errors "$WORK/many"
+	want "the first 1000 errors are shown, and all of them on request; the total is right either way" "$WORK/some.err" \
+		test "$(grep -c '^error\[' "$WORK/some.err") $(grep -c '^\.\.\. and 5 more$' "$WORK/some.err") $(grep -c '^error\[' "$WORK/all.err") $(cat "$WORK/some.err" "$WORK/all.err" | grep -c 'due to 1005 previous errors$')" = "1000 1 1005 2"
+	printf 'package main\n\nf :: proc(x: int) -> int #no_bounds_check { return x }\n\nmain :: proc() { _ = f(#config(N, 1)) }\n' >"$WORK/many/main.odin"
+	run directives check --no-cache "$WORK/many"
+	want "a directive that is not supported is called by its name" "$WORK/directives.err" test "$(sed -n 's/^error\[E0658\]: \(#[a-z_]*\):.*/\1/p' "$WORK/directives.err" | sort | tr '\n' ' ')" = "#config #no_bounds_check "
 }
 
 # Checks every tests/<dir>/fail/<case> against its first line, `// expect: CODE [LINE:COLUMN]`, and

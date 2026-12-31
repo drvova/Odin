@@ -8,7 +8,7 @@ external linker, and with the system's Clang or GCC everywhere else.
 ./build_odin.sh release                                    # host compiler, once
 tools/bootstrap.sh                                         # Safe Odin, into safe_odin/build/odin
 safe_odin/build/odin new hello && safe_odin/build/odin run hello
-tools/check.sh                                             # all ten gates
+tools/check.sh                                             # all eleven gates
 ```
 
 `ftlc` must be on `PATH` or named by `$FTLC`; `--backend=cc|clang|gcc` does without it, also as an argument of `tools/bootstrap.sh`. `odin --help` lists the commands.
@@ -131,6 +131,7 @@ archive, each after its length in four bytes. Requests are made by `curl` (7.68 
 | `std:fs` | whole files, directories, `rename`, `remove_all`, `read_link`, `absolute`, path arithmetic |
 | `std:os` | `args`, `get_env`, `unset_env`, `executable_path`, `is_terminal`, `run`, `run_captured`, `run_split`, `read_line`, `exit` |
 | `std:hash` | SHA-256 |
+| `std:math` | the bits of a float and back, `sqrt`, fused multiply-add: what `math` proper can be written on; `tests/upstream_compat/tier2/math` is a port of it |
 
 The sources travel inside the compiler. They are unpacked into the cache and compared with the embedded copy before each use. The packages are the bottom of
 the tree: any package may import them, and they cannot import one another. `core:x` is accepted as a spelling of `std:x`.
@@ -168,7 +169,7 @@ src/                    commands; wires the three subtrees below
   and comparing keys is generated for each type.
 - **Types, entities, procedures and MIR** live in flat tables as well, and are named by ids (`Type_Id`, `Inst_Id`, ..., all `distinct u32`) whose zero means none.
   What a run of the compiler knows is in structs that are handed down as `in` or `inout`. The compiler has no raw pointer, no global variable and no `unsafe` block;
-  those are left to `std:fs`, `std:os`, `std:strings`, `std:fmt` and `std:mem`.
+  those are left to `std:fs`, `std:os`, `std:strings`, `std:fmt`, `std:math` and `std:mem`.
 - **MIR** (`check --dump-mir`). Drops are explicit on every exit. Where paths disagree on whether a value was moved, the
   drop sits on the edge, so there are no run-time drop flags.
 - **C23.** One file per program, assembled from per-package fragments; locals are zeroed, signed arithmetic goes through unsigned, reinterpretation uses `memcpy`.
@@ -196,8 +197,11 @@ src/                    commands; wires the three subtrees below
 | 8 | 500 seeded mutants of all fixtures: no compiler crash, and every accepted mutant runs clean under ASan and UBSan. `--extended-fuzz` makes it 15,000 |
 | 9 | `odin fmt`: idempotent on every fixture, same MIR and C23 afterwards, links, and the compiler's own source is formatted |
 | 10 | The registry, against `tools/registry.py` on this machine: publish, search, add, run; yanked versions; forged archives, index files, lockfiles and caches |
+| 11 | Upstream's `math`, `math/bits`, `hash`, `crypto/sha2`, `encoding/base64` and `encoding/json` as Safe Odin: the same output, to the byte, as the originals built with stock Odin; see `tests/upstream_compat` |
 
-1060 checks in all, one of them for root only. `tools/check_native.sh` is for machines without FTLC: it bootstraps with `--backend=cc` and runs the fixtures of 3 and 4, the programs of 5, 9 and 10.
+1060 checks in all, one of them for root only. `tools/check_native.sh` is for machines without FTLC: it bootstraps with `--backend=cc` and runs the fixtures of 3 and 4, the programs of 5, 9, 10 and 11.
+`tools/check_upstream.sh` runs the compiler over all of `base/`, `core/` and `vendor/`, where nothing may make it crash or hang, and counts what they use that Safe Odin
+does not have: `tests/upstream_compat/REPORT.md`.
 `tools/check_windows.sh` cross-compiles for Windows with MinGW and runs the results under Wine, the compiler included. `.github/workflows/safe-odin.yml` runs the first
 on x86-64 Linux, and the second on arm64 Linux, macOS and Windows.
 
@@ -214,7 +218,7 @@ not numbers. Structs cannot declare lifetimes; a struct that holds a slice is ch
 - `s: string = clone(x) if c else y` is E0597: the copy is gone at the end of the statement. Give the copy a name first.
 - Checking time grows faster than linearly with the number of simultaneous borrows: about 15 seconds for one procedure with 1,400 of them.
 - One value takes at most 4 GiB, one in a map at most 16 MiB. Packages nest at most 256 deep, and one tree has at most 2,000, where one that is mounted twice counts twice.
-- Of more than 1,000 errors only the first 1,000 are shown, and of a line longer than 1,000 bytes only the part around the error.
+- Of more than 1,000 errors only the first 1,000 are shown unless there is `--all-errors`, and of a line longer than 1,000 bytes only the part around the error.
 - Several builds of one program at the same time are safe on Linux. On macOS and Windows they may meet in the executable. `build/` must not be a link.
 - Stack overflow ends in the operating system's signal, not a panic message.
 - **Platforms.** All gates run on x86-64 Linux. On arm64 Linux, macOS and Windows it is those of `tools/check_native.sh`, without the sanitizers' parity runs and the fuzzer.

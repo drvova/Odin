@@ -23,6 +23,8 @@ library_files :: proc(name: string) -> [dynamic]Library_File {
 		append(inout files, Library_File{"fs.odin", #load("library/fs/fs.odin", string)})
 	case "hash":
 		append(inout files, Library_File{"hash.odin", #load("library/hash/hash.odin", string)})
+	case "math":
+		append(inout files, Library_File{"math.odin", #load("library/math/math.odin", string)})
 	case "mem":
 		append(inout files, Library_File{"mem.odin", #load("library/mem/mem.odin", string)})
 	case "os":
