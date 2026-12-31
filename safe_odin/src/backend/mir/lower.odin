@@ -17,6 +17,8 @@ Scope :: struct {
 	items: [dynamic]Scope_Item,
 	end:   Span,
 	brief: bool, // of a statement or a part of one, not of a block
+	fork:  bool, // of code that only runs on one of the ways out of `entry`
+	entry: Block_Id,
 }
 
 @(private)
@@ -313,10 +315,15 @@ place :: proc(inout c: Checker, inout b: Builder, e: Expr_Id, missing := Missing
 			lending := b.lending.file != ""
 			emit(inout b, Stmt{kind = .Bounds_Check, place = base, args = keep_operands(inout b.body, {index}), span = b.lending if lending else x.span, lending = lending, fixed = of == .Array})
 		}
-		return extend(inout b.body, base, Proj{kind = .Index, local = i})
+		number := 0
+		if n := c.exprs[x.b]; n.kind == .Const_Int && is_index(n.int_val) { number = int(n.int_val.lo)+1 }
+		return extend(inout b.body, base, Proj{kind = .Index, local = i, index = number})
 	}
 	return place_of(held(b, e))
 }
+
+@(private)
+is_index :: proc(v: Wide) -> bool { return v.hi == 0 && v.lo < 1<<40 }
 
 @(private)
 held :: proc(b: Builder, e: Expr_Id) -> Local_Id {
@@ -446,12 +453,14 @@ lower_into :: proc(inout c: Checker, inout b: Builder, dest: Place, id: Expr_Id)
 	case .Ternary:
 		yes, no, done := new_block(inout b), new_block(inout b), new_block(inout b)
 		t := temp(inout b, e.type, span)
-		branch(inout b, lower_operand(inout c, inout b, e.b), yes, no)
+		cond := lower_operand(inout c, inout b, e.b)
+		entry := b.at
+		branch(inout b, cond, yes, no)
 		b.at = yes
-		lower_scoped_into(inout c, inout b, place_of(t), e.a)
+		lower_arm_into(inout c, inout b, place_of(t), e.a, entry)
 		jump(inout b, done)
 		b.at = no
-		lower_scoped_into(inout c, inout b, place_of(t), e.c)
+		lower_arm_into(inout c, inout b, place_of(t), e.c, entry)
 		jump(inout b, done)
 		b.at = done
 		assign(inout b, dest, move_of(c, b, place_of(t), span), span)
@@ -461,13 +470,14 @@ lower_into :: proc(inout c: Checker, inout b: Builder, dest: Place, id: Expr_Id)
 		yes, no, done := new_block(inout b), new_block(inout b), new_block(inout b)
 		t := temp(inout b, e.type, span)
 		ok := extend(inout b.body, place_of(pair), Proj{kind = .Field, index = 1})
+		entry := b.at
 		branch(inout b, copy_of(c, b, ok, span), yes, no)
 		b.at = yes
 		value := extend(inout b.body, place_of(pair), Proj{kind = .Field, index = 0})
 		assign(inout b, place_of(t), move_of(c, b, value, span), span)
 		jump(inout b, done)
 		b.at = no
-		lower_scoped_into(inout c, inout b, place_of(t), e.b)
+		lower_arm_into(inout c, inout b, place_of(t), e.b, entry)
 		jump(inout b, done)
 		b.at = done
 		assign(inout b, dest, move_of(c, b, place_of(t), span), span)
@@ -498,8 +508,34 @@ assign_pair :: proc(inout b: Builder, dest: Place, t: Type_Id, x, y: Operand, sp
 @(private)
 lower_scoped_into :: proc(inout c: Checker, inout b: Builder, dest: Place, e: Expr_Id) {
 	push_brief(inout b, c.exprs[e].span)
+	// If the value cannot hold on to anything in here, not even slice literals are needed any longer.
+	b.scopes[len(b.scopes)-1].brief = sema.has_borrow(c, c.exprs[e].type)
 	lower_into(inout c, inout b, dest, e)
 	pop_scope(inout c, inout b)
+}
+
+// One arm of a conditional that starts at the end of `entry`. If its value may borrow from its
+// temporaries, they live as long as those around the conditional do.
+@(private)
+lower_arm_into :: proc(inout c: Checker, inout b: Builder, dest: Place, e: Expr_Id, entry: Block_Id) {
+	if !sema.has_borrow(c, c.exprs[e].type) { lower_scoped_into(inout c, inout b, dest, e); return }
+	push_brief(inout b, c.exprs[e].span)
+	b.scopes[len(b.scopes)-1].fork, b.scopes[len(b.scopes)-1].entry = true, entry
+	lower_into(inout c, inout b, dest, e)
+	arm := pop(inout b.scopes)
+	for item in arm.items {
+		own(inout b, len(b.scopes)-1, item.local)
+		start_empty(inout c, inout b, item.local, entry)
+	}
+}
+
+// Gives a local that is set on one path only a zero value on all of them. That owns nothing, so it
+// may be dropped wherever the paths have met.
+@(private)
+start_empty :: proc(inout c: Checker, inout b: Builder, l: Local_Id, entry: Block_Id) {
+	type, span := b.body.locals[l].type, b.body.locals[l].span
+	if !needs_drop(c, type) { return }
+	append(inout b.body.blocks[entry].stmts, Stmt{kind = .Assign, place = place_of(l), value = Rvalue{kind = .Use, type = type, a = zero(inout c, type, span)}, span = span})
 }
 
 @(private)
@@ -543,7 +579,10 @@ lower_aggregate :: proc(inout c: Checker, inout b: Builder, dest: Place, e: Expr
 		array_type := sema.array_of(inout c, elem, count)
 		array := new_local(inout b, Local{type = array_type, span = e.span})
 		outer := len(b.scopes)-1
-		for outer > 0 && b.scopes[outer].brief { outer -= 1 }
+		for outer > 0 && b.scopes[outer].brief {
+			if b.scopes[outer].fork { start_empty(inout c, inout b, array, b.scopes[outer].entry) }
+			outer -= 1
+		}
 		own(inout b, outer, array)
 		lower_aggregate(inout c, inout b, place_of(array), Expr{kind = .Aggregate, type = array_type, span = e.span, list = e.list})
 		assign_value(inout b, dest, Rvalue{kind = .Slice, type = e.type, place = place_of(array)}, e.span)

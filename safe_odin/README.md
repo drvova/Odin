@@ -140,7 +140,7 @@ src/                    commands; wires the three subtrees below
 | 7 | The programs of 5 with Clang and GCC under ASan and UBSan, compared with FTLC; the compiler built by both, checking itself |
 | 8 | 500 seeded mutants of all fixtures: no compiler crash, and every accepted mutant runs clean under ASan and UBSan. `--extended-fuzz` makes it 15,000 |
 
-898 checks in all. `tools/check_native.sh` is for machines without FTLC: it bootstraps with `--backend=cc` and runs the fixtures of 3 and 4 and the programs of 5.
+966 checks in all. `tools/check_native.sh` is for machines without FTLC: it bootstraps with `--backend=cc` and runs the fixtures of 3 and 4 and the programs of 5.
 `tools/check_windows.sh` cross-compiles for Windows with MinGW and runs the results under Wine, the compiler included. `.github/workflows/safe-odin.yml` runs the first
 on x86-64 Linux, and the second on arm64 Linux, macOS and Windows.
 
@@ -150,8 +150,10 @@ Unsupported Odin is rejected with E0658, never ignored: `bit_set`, `matrix`, `us
 variadic parameters, spreading, procedure groups, `context`, default values of results, compile-time value parameters, `where` clauses, explicit struct layout, iterating over runes, `distinct` types that are
 not numbers. Structs cannot declare lifetimes; a struct that holds a slice is checked as borrowing what the slice borrows.
 
-- The borrow checker rejects some correct programs. The result of a procedure given a `[][]T` counts as borrowing the outer slice too, as does what
-  `append` stores of a slice; a slice literal with owned elements cannot be one arm of a conditional that is given a name.
+- What a struct borrows is tracked for each of its fields, to a depth of 16 parts; a larger struct, an array and a union borrow as a whole. Two borrows
+  of one array or slice are apart if their indices are different constants, their constant ranges do not meet, or they are `a[:k]` and `a[k:]` with a
+  `k` that gets one value and is not set in a loop around them. Any other two indices count as the same: `f(inout a[i], inout a[j])` is E0499 even where `i != j`.
+- `s: string = clone(x) if c else y` is E0597: the copy is gone at the end of the statement. Give the copy a name first.
 - Checking time grows faster than linearly with the number of simultaneous borrows: about 15 seconds for one procedure with 1,400 of them.
 - One value takes at most 4 GiB, one in a map at most 16 MiB. Packages nest at most 256 deep.
 - Of more than 1,000 errors only the first 1,000 are shown, and of a line longer than 1,000 bytes only the part around the error.

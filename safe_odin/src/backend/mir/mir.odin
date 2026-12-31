@@ -22,7 +22,7 @@ Proj_Kind :: enum { Deref, Field, Index, Payload, Key, Value }
 
 Proj :: struct {
 	kind:  Proj_Kind,
-	index: int,      // field or variant
+	index: int,      // field or variant; Index: one more than the constant it is, or 0
 	local: Local_Id, // Index: a temporary holding the checked index; Key, Value: the number of a map's entry
 }
 

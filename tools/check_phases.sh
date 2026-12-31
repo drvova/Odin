@@ -294,7 +294,20 @@ phase4() {
 	want "M02 names the previous iteration" "$WORK/t_M02_move_in_loop.err" grep -q "value moved in previous iteration" "$WORK/t_M02_move_in_loop.err"
 	want "M03 says possibly moved in branch" "$WORK/t_M03_conditional_move.err" grep -q "possibly moved in branch" "$WORK/t_M03_conditional_move.err"
 	want "M04 says partially moved struct" "$WORK/t_M04_partial_move.err" grep -q "use of partially moved struct" "$WORK/t_M04_partial_move.err"
-	for d in $T/pass/S0*/; do n=$(basename $d); run "mir_$n" check --no-cache --dump-mir $d; want "$n dumps its MIR" "$WORK/mir_$n.err" passes "mir_$n"; done
+	for d in $T/pass/S*/; do n=$(basename $d); run "mir_$n" check --no-cache --dump-mir $d; want "$n dumps its MIR" "$WORK/mir_$n.err" passes "mir_$n"; done
+	# Those that say so are run as well, with every compiler there is: nothing leaks, and nothing is used after it is gone.
+	local cc want_out
+	for d in $T/pass/S*/; do
+		want_out=$(sed -n 's,^// prints: ,,p' $d/main.odin); [ -n "$want_out" ] || continue
+		n=$(basename $d)
+		want "$n drops each value once" "$WORK/mir_$n.out" test "$(awk '/^proc .*__run\(/{p=1} p{print} /^}/{p=0}' "$WORK/mir_$n.out" | grep -c 'drop(')" = "$(sed -n 's,^// drops in run: ,,p' $d/main.odin)"
+		cp -R $d "$WORK/run_$n"
+		for cc in ftlc clang gcc; do
+			[ $cc = ftlc ] || command -v $cc >/dev/null || continue
+			run "run_$n" run --no-cache --backend=$cc "$WORK/run_$n"
+			want "$n runs clean with $cc" "$WORK/run_$n.err" test "$(rc "run_$n") $(cat "$WORK/run_$n.out") $(grep -c 'runtime error\|Sanitizer\|still live' "$WORK/run_$n.err")" = "0 $want_out 0"
+		done
+	done
 	local s1="$WORK/mir_S01_sequential_inout.out" s3="$WORK/mir_S03_conditional_move.out"
 	want "S01 has exactly 1 drop" "$s1" test "$(grep -c '\bdrop\b' "$s1")" = 1
 	# In run(): one drop, in the block entered only when `cond` is false; the other block moves buf.

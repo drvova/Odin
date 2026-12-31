@@ -1,0 +1,2 @@
+[package]
+name = "s07_borrow_ends_at_last_use"
