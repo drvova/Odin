@@ -2,6 +2,7 @@
 // only see its children, so sibling subtrees never influence each other.
 package sema
 
+import "base:runtime"
 import "core:fmt"
 import "core:odin/ast"
 import "core:strings"
@@ -61,10 +62,12 @@ t_untyped_int, t_untyped_float, t_untyped_rune, t_untyped_nil, t_untyped_zero, t
 @(private) interned: map[string]^Type
 @(private) builtin_types: map[string]^Type
 @(private) c_types: map[string]^Type
+@(private) type_allocator: runtime.Allocator // interned types outlive the arena of whoever asks for them
 
 @(private)
 init_universe :: proc() {
 	if t_int != nil { return }
+	type_allocator = context.allocator
 	basic :: proc(kind: Type_Kind, name: string, bits := 0, signed := false) -> ^Type {
 		t := new_clone(Type{kind = kind, name = name, cname = name, bits = bits, signed = signed})
 		interned[name] = t
@@ -122,24 +125,31 @@ intern :: proc(t: Type) -> ^Type {
 }
 
 pointer_to :: proc(elem: ^Type) -> ^Type {
+	context.allocator = type_allocator
 	return intern({kind = .Pointer, name = fmt.aprintf("^%s", elem.name), cname = bracket("odin_ptr", elem), elem = elem})
 }
 multi_pointer_to :: proc(elem: ^Type) -> ^Type {
+	context.allocator = type_allocator
 	return intern({kind = .Multi_Pointer, name = fmt.aprintf("[^]%s", elem.name), cname = bracket("odin_mptr", elem), elem = elem})
 }
 slice_of :: proc(elem: ^Type) -> ^Type {
+	context.allocator = type_allocator
 	return intern({kind = .Slice, name = fmt.aprintf("[]%s", elem.name), cname = bracket("odin_slice", elem), elem = elem})
 }
 dynamic_of :: proc(elem: ^Type) -> ^Type {
+	context.allocator = type_allocator
 	return intern({kind = .Dynamic, name = fmt.aprintf("[dynamic]%s", elem.name), cname = bracket("odin_dyn", elem), elem = elem})
 }
 array_of :: proc(elem: ^Type, count: i64) -> ^Type {
+	context.allocator = type_allocator
 	return intern({kind = .Array, name = fmt.aprintf("[%d]%s", count, elem.name), cname = bracket(fmt.tprintf("odin_arr%d", count), elem), elem = elem, count = count})
 }
 ref_to :: proc(elem: ^Type, mut: bool) -> ^Type {
+	context.allocator = type_allocator
 	return intern({kind = .Ref, name = fmt.aprintf("%s %s", "inout" if mut else "in", elem.name), cname = bracket("odin_mut" if mut else "odin_ref", elem), elem = elem, mut = mut})
 }
 tuple_of :: proc(types: []^Type, names: []string = nil) -> ^Type {
+	context.allocator = type_allocator
 	fields := make([]Field, len(types))
 	parts := make([]string, len(types))
 	for t, i in types {
@@ -149,6 +159,7 @@ tuple_of :: proc(types: []^Type, names: []string = nil) -> ^Type {
 	return intern({kind = .Tuple, name = fmt.aprintf("(%s)", strings.join(parts, ", ")), cname = bracket("odin_tuple", ..types), fields = fields})
 }
 proc_type :: proc(params: []Param, result: ^Type) -> ^Type {
+	context.allocator = type_allocator
 	b, c := strings.builder_make(), strings.builder_make()
 	strings.write_string(&b, "proc(")
 	strings.write_string(&c, "odin_proc__of")

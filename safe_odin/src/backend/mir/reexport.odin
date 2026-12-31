@@ -23,3 +23,23 @@ normalize    :: sema.normalize
 Checker       :: sema.Checker
 make_checker  :: sema.make_checker
 check_package :: sema.check_package
+
+Type          :: sema.Type
+Type_Kind     :: sema.Type_Kind
+Field         :: sema.Field
+Param         :: sema.Param
+Mode          :: sema.Mode
+Entity        :: sema.Entity
+Expr          :: sema.Expr
+Op            :: sema.Op
+Builtin       :: sema.Builtin
+Proc_Inst     :: sema.Proc_Inst
+Package_Info  :: sema.Package_Info
+needs_drop    :: sema.needs_drop
+is_scalar     :: sema.is_scalar
+int_range     :: sema.int_range
+path_cname    :: sema.path_cname
+tests_of      :: sema.tests_of
+find_main     :: sema.find_main
+has_borrow    :: sema.has_borrow
+Diagnostic    :: sema.Diagnostic

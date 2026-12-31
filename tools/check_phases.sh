@@ -8,7 +8,7 @@ phase1() {
 	for n in N01 N02 N03 N04 N05 N06 N07 N08 N09 N10; do
 		if [ $n = N08 ]; then run $n check -collection:ext=$T/N08/ext $T/$n/app; else run $n check $T/$n/app; fi &
 	done
-	run P01 check --tree-only $T/P01/app & run P02 check --tree-only $T/P02/app & run self check --tree-only safe_odin &
+	run P01 check $T/P01/app & run P02 check $T/P02/app & run self check --tree-only safe_odin &
 	run N08root check --tree-only $T/N08/app &
 	wait
 	[ -z "$made_ext" ] || { rm /tmp/ext/ext.odin && rmdir /tmp/ext; }
@@ -22,7 +22,7 @@ phase1() {
 		then ok "$n E0101 ${say[$n]}"; else bad "$n E0101 ${say[$n]}" "$WORK/$n.err"; fi
 	done
 	want "N08 is rejected without the -collection flag too" "$WORK/N08root.err" rejects N08root E0101
-	order() { awk '$1=="Resolved"{printf "%s ", $2}' "$WORK/$1.err"; }
+	order() { awk '$1=="Checking"{printf "%s ", $2}' "$WORK/$1.err"; }
 	want "P01 passes, bottom-up: sub, a, b, app" "$WORK/P01.err" test "$(rc P01) $(order P01)" = "0 app.a.sub app.a app.b app "
 	want "P02 passes, mounted as app.a.json and app.b.json" "$WORK/P02.err" test "$(rc P02) $(order P02)" = "0 app.a.json app.a app.b.json app.b app "
 	want "the compiler's own source tree obeys the rule" "$WORK/self.err" passes self
@@ -38,7 +38,7 @@ phase1_packages() {
 
 	run new new "$app"
 	want "new scaffolds odin.toml, src/main.odin, .gitignore" "$WORK/new.err" test -f "$app/odin.toml" -a -f "$app/src/main.odin" -a -f "$app/.gitignore"
-	want "a new package checks" "$WORK/pkg.err" at check --tree-only
+	want "a new package checks" "$WORK/pkg.err" at check
 	mkdir "$WORK/initme"; ( cd "$WORK/initme" && "$ODIN" init 2>"$WORK/init.err" )
 	want "init scaffolds in place" "$WORK/init.err" test -f "$WORK/initme/src/main.odin"
 	want "add pkg@rev" "$WORK/pkg.err" at add "file://$up@v1" --name mathx
@@ -52,15 +52,15 @@ phase1_packages() {
 	want "the new pin is the branch head" "$app/odin.lock" grep -q "commit = \"$c2\"" "$app/odin.lock"
 	printf 'package main\n\nimport "std:fmt"\nimport "mathx"\n\nmain :: proc() {\n\tfmt.println(mathx.version())\n}\n' > "$app/src/main.odin"
 	rm -rf "$ODIN_CACHE_DIR"
-	want "a cold cache is refilled from the lock" "$WORK/pkg.err" at check --tree-only
+	want "a cold cache is refilled from the lock" "$WORK/pkg.err" at check
 	want "the git package is mounted under the root" "$WORK/pkg.err" grep -q 'hello.mathx' "$WORK/pkg.err"
 	local store; store=$(echo "$ODIN_CACHE_DIR"/pkg/*)
 	echo '// tampered' >> "$store/mathx.odin"
-	at check --tree-only
+	at check
 	want "modified cached sources are refused" "$WORK/pkg.err" grep -q 'error\[E0463\].*mathx' "$WORK/pkg.err"
 	rm -rf "$store"
 	sed -i.bak "s/^sha256 = .*/sha256 = \"$(printf '%064d' 0)\"/" "$app/odin.lock"; rm "$app/odin.lock.bak"
-	at check --tree-only
+	at check
 	want "a checksum mismatch is refused" "$WORK/pkg.err" grep -q 'checksum mismatch' "$WORK/pkg.err"
 	cp "$app/odin.toml" "$WORK/before.toml"
 	at add "file://$WORK/nowhere" --name ghost
@@ -112,3 +112,27 @@ phase3() {
 	want "siblings are checked bottom-up" "$WORK/mangle.err" test "$(awk '$1=="Checking"{printf "%s ",$2}' "$WORK/mangle.err")" = \
 		"app.a.json app.a app.b.json app.b app.a__b app "
 }
+
+phase4() {
+	local T=tests/phase4_safety d n
+	type_cases $T
+	for d in $T/fail/M0[1-8]*/; do
+		n=$(basename $d)
+		# One primary and at least one secondary span under source lines.
+		want "$n points at two places" "$WORK/t_$n.err" two_spans "$WORK/t_$n.err"
+	done
+	want "M02 names the previous iteration" "$WORK/t_M02_move_in_loop.err" grep -q "value moved in previous iteration" "$WORK/t_M02_move_in_loop.err"
+	want "M03 says possibly moved in branch" "$WORK/t_M03_conditional_move.err" grep -q "possibly moved in branch" "$WORK/t_M03_conditional_move.err"
+	want "M04 says partially moved struct" "$WORK/t_M04_partial_move.err" grep -q "use of partially moved struct" "$WORK/t_M04_partial_move.err"
+	for d in $T/pass/S0*/; do n=$(basename $d); run "mir_$n" check --no-cache --dump-mir $d; want "$n dumps its MIR" "$WORK/mir_$n.err" passes "mir_$n"; done
+	local s1="$WORK/mir_S01_sequential_inout.out" s3="$WORK/mir_S03_conditional_move.out"
+	want "S01 has exactly 1 drop" "$s1" test "$(grep -c '\bdrop\b' "$s1")" = 1
+	# In run(): one drop, in the block entered only when `cond` is false; the other block moves buf.
+	awk '/^proc .*__run\(/{p=1} p{print} /^}/{p=0}' "$s3" >"$WORK/s3"
+	local no yes
+	yes=$(sed -n 's/.*goto \(bb[0-9]*\) else \(bb[0-9]*\)$/\1/p' "$WORK/s3") no=$(sed -n 's/.*goto \(bb[0-9]*\) else \(bb[0-9]*\)$/\2/p' "$WORK/s3")
+	want "S03 drops buf once, only where it was not moved" "$WORK/s3" test \
+		"$(grep -c 'drop(buf)' "$WORK/s3") $(mir_block "$no" "$WORK/s3" | grep -c 'drop(buf)') $(mir_block "$yes" "$WORK/s3" | grep -c 'move buf')" = "1 1 1"
+}
+two_spans() { grep -q '| .*\^' "$1" && grep -Eq '\|  *-+( |$)' "$1"; }
+mir_block() { awk -v b="  $1:" 'index($0,"  bb")==1{p=index($0,b)==1} p{print}' "$2"; }

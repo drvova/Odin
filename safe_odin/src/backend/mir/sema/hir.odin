@@ -127,3 +127,5 @@ Proc_Inst :: struct {
 	checked:    bool,
 	deps:       [dynamic]^Proc_Inst, // generic instances the body uses
 }
+
+op_text :: proc(op: Op) -> string { return tokenizer.tokens[op] }

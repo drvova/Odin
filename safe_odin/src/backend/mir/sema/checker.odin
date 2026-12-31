@@ -580,16 +580,10 @@ resolve_type :: proc(ctx: ^Ctx, n: ^ast.Expr) -> ^Type {
 		if is_raw(e.type) { raw(ctx, n, e.type.name) }
 		return e.type
 	case ^ast.Pointer_Type:
-		if ctx.unsafe == 0 && !ctx.foreign_sig {
-			raw(ctx, n, "^T")
-			return t_invalid
-		}
+		raw(ctx, n, "^T")
 		return pointer_to(resolve_type(ctx, x.elem))
 	case ^ast.Multi_Pointer_Type:
-		if ctx.unsafe == 0 && !ctx.foreign_sig {
-			raw(ctx, n, "[^]T")
-			return t_invalid
-		}
+		raw(ctx, n, "[^]T")
 		return multi_pointer_to(resolve_type(ctx, x.elem))
 	case ^ast.Array_Type:
 		if x.tag != nil { unsupported(ctx, n, "tagged array types"); return t_invalid }

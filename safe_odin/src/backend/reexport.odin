@@ -19,3 +19,8 @@ normalize    :: mir.normalize
 Checker       :: mir.Checker
 make_checker  :: mir.make_checker
 check_package :: mir.check_package
+
+Module         :: mir.Module
+build_module   :: mir.build_module
+destroy_module :: mir.destroy_module
+dump_mir       :: mir.dump

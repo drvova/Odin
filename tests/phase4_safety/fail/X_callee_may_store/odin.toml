@@ -1,0 +1,3 @@
+[package]
+name = "x_callee_may_store"
+version = "0.1.0"

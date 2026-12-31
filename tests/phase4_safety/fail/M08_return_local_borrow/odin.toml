@@ -1,0 +1,3 @@
+[package]
+name = "m08_return_local_borrow"
+version = "0.1.0"

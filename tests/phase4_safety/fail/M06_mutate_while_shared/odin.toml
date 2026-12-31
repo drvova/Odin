@@ -1,0 +1,3 @@
+[package]
+name = "m06_mutate_while_shared"
+version = "0.1.0"

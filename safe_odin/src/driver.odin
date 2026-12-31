@@ -51,10 +51,16 @@ compile :: proc(command, dir: string, opt: Options) -> int {
 	checker := backend.make_checker(s.sink, !opt.release)
 	for p in tree.order {
 		status("Checking", backend.tree_path(p))
+		errors := backend.error_count(s.sink)
 		info := backend.check_package(checker, p)
 		if opt.dump_symbols {
 			for i in info.insts { fmt.println(i.link_name if i.is_foreign else i.cname) }
 		}
+		if backend.error_count(s.sink) > errors { continue }
+		module := backend.build_module(checker, info)
+		if backend.error_count(s.sink) > errors { continue } // its arena holds the diagnostics
+		if opt.dump_mir { fmt.print(backend.dump_mir(module)) }
+		backend.destroy_module(module)
 	}
 	return finish(s)
 }

@@ -1,0 +1,3 @@
+[package]
+name = "m07_move_while_borrowed"
+version = "0.1.0"

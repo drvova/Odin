@@ -19,9 +19,16 @@ check_expr :: proc(ctx: ^Ctx, n: ^ast.Expr, hint: ^Type = nil) -> ^Expr {
 	return check_operand(ctx, n, hint)
 }
 
-// For call arguments, whose mode the caller has already looked at.
+// For call arguments, whose mode the caller has already looked at. An expression whose type is
+// already known to be wrong counts as invalid itself, so that nobody complains about it again.
 @(private)
 check_operand :: proc(ctx: ^Ctx, n: ^ast.Expr, hint: ^Type) -> ^Expr {
+	e := check_operand_value(ctx, n, hint)
+	return e if e.type.kind != .Invalid || e.kind == .Invalid else bad(ctx, n)
+}
+
+@(private)
+check_operand_value :: proc(ctx: ^Ctx, n: ^ast.Expr, hint: ^Type) -> ^Expr {
 	span := tree.node_span(ctx.file, n)
 	#partial switch x in n.derived {
 	case ^ast.Paren_Expr:    return check_expr(ctx, x.expr, hint)
