@@ -259,3 +259,31 @@ contains_by_value :: proc(t, target: ^Type, visited: ^[dynamic]^Type) -> bool {
 	}
 	return false
 }
+
+// Size and alignment on the 64-bit targets FTLC supports, as the generated C lays values out.
+layout :: proc(t: ^Type) -> (size, align: i64) {
+	round :: proc(n, to: i64) -> i64 { return (n+to-1)/to*to }
+	#partial switch t.kind {
+	case .Bool: return 1, 1
+	case .Int, .Enum, .Float, .Rune: return i64(t.bits/8), i64(t.bits/8)
+	case .String, .Slice: return 16, 8
+	case .Dynamic: return 24, 8
+	case .Array:
+		s, a := layout(t.elem)
+		return s*max(t.count, 1), a
+	case .Struct, .Tuple:
+		align = 1
+		for f in t.fields {
+			s, a := layout(f.type)
+			size, align = round(size, a)+s, max(align, a)
+		}
+		return max(round(size, align), 1), align
+	case .Union:
+		for v in t.variants {
+			s, a := layout(v)
+			size, align = max(size, s), max(align, a)
+		}
+		return 8+round(size, 8), 8
+	}
+	return 8, 8
+}

@@ -11,7 +11,6 @@ Access :: struct {
 }
 
 // Everything a statement does to places, in the order it happens.
-@(private)
 accesses_of :: proc(s: Stmt, out: ^[dynamic]Access) {
 	operand :: proc(o: Operand, out: ^[dynamic]Access) {
 		#partial switch o.kind {
@@ -65,7 +64,7 @@ root_type :: proc(body: ^Body, p: Place) -> ^Type { return body.locals[p.local].
 @(private)
 analyze :: proc(sink: ^Sink, body: ^Body) {
 	before := error_count(sink)
-	reachable := is_reachable(body)
+	reachable := reachable_blocks(body)
 	for b, i in body.blocks {
 		if reachable[i] && b.term.kind == .Missing_Return {
 			d := error(sink, "E0308", b.term.span, "missing `return` at the end of the procedure", "this point can be reached")

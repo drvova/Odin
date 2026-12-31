@@ -123,6 +123,7 @@ Proc_Inst :: struct {
 	end:        Span,
 	is_foreign: bool,
 	link_name:  string,
+	vendored:   bool,
 	generic:    bool,
 	checked:    bool,
 	deps:       [dynamic]^Proc_Inst, // generic instances the body uses

@@ -136,3 +136,51 @@ phase4() {
 }
 two_spans() { grep -q '| .*\^' "$1" && grep -Eq '\|  *-+( |$)' "$1"; }
 mir_block() { awk -v b="  $1:" 'index($0,"  bb")==1{p=index($0,b)==1} p{print}' "$2"; }
+
+phase5() {
+	local T="$WORK/phase5" d n mode
+	[ -n "$FTLC" ] && [ -x "$FTLC" ] || { bad "ftlc is not installed; set FTLC or put it on PATH"; return; }
+	cp -R tests/phase5_codegen "$T"
+	# The compiler finds FTLC and nothing else: no ld, clang, cc or link.exe.
+	mkdir "$WORK/bin"; ln -s "$FTLC" "$WORK/bin/ftlc"
+	only_ftlc() { env -u FTLC PATH="$WORK/bin" "$ODIN" "$@"; }
+	for d in "$T"/E*/; do for mode in debug release; do
+		n=$(basename "$d")_$mode
+		{ only_ftlc run -v --no-cache $([ $mode = release ] && echo --release) "$d" >"$WORK/$n.out" 2>"$WORK/$n.err" </dev/null; echo $? >"$WORK/$n.rc"; } &
+	done; done; wait
+	for d in "$T"/E*/; do
+		n=$(basename "$d")
+		for mode in debug release; do
+			local want_rc=0; [ -f "$d/panic.txt" ] && want_rc=101
+			cat "$WORK/${n}_$mode.err" >"$WORK/log"; diff "$d/expected.txt" "$WORK/${n}_$mode.out" >>"$WORK/log"
+			want "$n $mode: exit code $want_rc and expected output" "$WORK/log" same_run "$d" "${n}_$mode" $want_rc
+			want "$n $mode: no undefined behaviour reported" "$WORK/log" no_ub "$WORK/${n}_$mode.err"
+			[ $want_rc = 0 ] || want "$n $mode: $(cat "$d/panic.txt")" "$WORK/log" grep -qxF "$(cat "$d/panic.txt")" "$WORK/${n}_$mode.err"
+		done
+		# E08
+		want "E08 $n: debug and release agree" "$WORK/log" test "$(rc ${n}_debug)" = "$(rc ${n}_release)" -a "$(cksum <"$WORK/${n}_debug.out")" = "$(cksum <"$WORK/${n}_release.out")"
+		want "$n: FTLC flags" "$WORK/log" grep -Eq "^ftlc -std=c23 -O0 -fsanitize=undefined -g .*\.c .*-o " "$WORK/${n}_debug.err"
+	done
+	want "release flags" "$WORK/E01_tree_release.err" grep -Eq "^ftlc -std=c23 [^ ]*E01_tree/build/release/e01_tree\.c -o " "$WORK/E01_tree_release.err"
+	want "E02 both versions of math are in the program" "$T/E02_versions/build/debug/e02_versions.c" test \
+		"$(grep -c '^static int64_t odin__e02_versions__[ab]__math__combine(.*;$' "$T/E02_versions/build/debug/e02_versions.c")" = 2
+	# The live-allocation assertion is what makes E03 meaningful, so show that it can fail.
+	want "E03 asserts __odin_live_allocs == 0 at exit" "$WORK/log" grep -q '^#define ODIN_CHECK_LEAKS 1' "$T/E03_drops/build/debug/e03_drops.c"
+	run leak run --no-cache "$T/leak"
+	want "a leak made in unsafe code is caught at exit" "$WORK/leak.err" test "$(rc leak) $(grep -c 'panic: 1 allocations are still live at exit' "$WORK/leak.err")" = "101 1"
+	run suite test --no-cache "$T/suite"
+	want "odin test runs the whole tree, one process per test" "$WORK/suite.out" test "$(rc suite) $(grep -c '\.\.\. ok$' "$WORK/suite.out") $(grep -c '\.\.\. FAILED$' "$WORK/suite.out")" = "1 3 1"
+	want "odin test reports the failed assertion" "$WORK/suite.out" grep -q 'panic: assertion failed: two is not three at sub/sub.odin:11' "$WORK/suite.out"
+	run release_suite test --release --no-cache "$T/suite"
+	want "odin test --release agrees" "$WORK/release_suite.out" test "$(rc release_suite) $(tail -1 "$WORK/release_suite.out")" = "1 test result: FAILED. 3 passed; 1 failed"
+	run hello_new new "$WORK/scaffolded"; run hello run --no-cache "$WORK/scaffolded"
+	want "a new package runs" "$WORK/hello.err" test "$(rc hello) $(cat "$WORK/hello.out")" = "0 Hello, Safe Odin!"
+	for d in tests/phase1_tree/P01/app tests/phase1_tree/P02/app tests/phase3_types/pass/* tests/phase4_safety/pass/*; do
+		n=$(echo "$d" | tr / _); cp -R "$d" "$WORK/$n"
+		run "$n" run --no-cache "$WORK/$n"
+		want "$d builds and runs cleanly" "$WORK/$n.err" clean_run "$n"
+	done
+}
+no_ub() { ! grep -q 'runtime error' "$1"; }
+clean_run() { [ "$(rc "$1")" = 0 ] && no_ub "$WORK/$1.err"; }
+same_run() { [ "$(rc "$2")" = "$3" ] && cmp -s "$1/expected.txt" "$WORK/$2.out"; }

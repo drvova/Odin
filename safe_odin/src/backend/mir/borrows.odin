@@ -45,7 +45,7 @@ check_borrows :: proc(sink: ^Sink, body: ^Body) {
 			c.slots += 1
 		}
 	}
-	c.reachable = is_reachable(body)
+	c.reachable = reachable_blocks(body)
 	for b, i in body.blocks {
 		if !c.reachable[i] { continue }
 		for s, j in b.stmts {

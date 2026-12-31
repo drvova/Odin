@@ -75,8 +75,7 @@ rvalue_text :: proc(body: ^Body, v: Rvalue) -> string {
 	return "?"
 }
 
-@(private)
-is_reachable :: proc(body: ^Body) -> []bool {
+reachable_blocks :: proc(body: ^Body) -> []bool {
 	seen := make([]bool, len(body.blocks))
 	stack := make([dynamic]Block_Id)
 	append(&stack, 0)
@@ -103,7 +102,7 @@ dump_body :: proc(b: ^strings.Builder, body: ^Body) {
 		fmt.sbprintf(b, "%s%s: %s", ", " if i > 1 else "", local_name(body, Local_Id(i)), l.type.name)
 	}
 	fmt.sbprintf(b, ") -> %s {{\n", body.locals[0].type.name)
-	seen := is_reachable(body)
+	seen := reachable_blocks(body)
 	for block, i in body.blocks {
 		if !seen[i] { continue }
 		fmt.sbprintf(b, "  bb%d:", i)

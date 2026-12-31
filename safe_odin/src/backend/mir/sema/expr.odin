@@ -68,6 +68,12 @@ check_operand_value :: proc(ctx: ^Ctx, n: ^ast.Expr, hint: ^Type) -> ^Expr {
 			err(ctx, n, "E0308", "`transmute` cannot create or consume owned values or borrows", "")
 			return bad(ctx, n)
 		}
+		have, _ := layout(a.type)
+		want, _ := layout(t)
+		if have != want {
+			err(ctx, n, "E0512", fmt.aprintf("cannot transmute between types of different sizes: `%s` has %d bytes, `%s` has %d", a.type.name, have, t.name, want), "sizes differ")
+			return bad(ctx, n)
+		}
 		return new_clone(Expr{kind = .Transmute, type = t, span = span, a = a})
 	case ^ast.Ternary_If_Expr:
 		cond := check_condition(ctx, x.cond)

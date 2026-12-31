@@ -43,3 +43,5 @@ tests_of      :: sema.tests_of
 find_main     :: sema.find_main
 has_borrow    :: sema.has_borrow
 Diagnostic    :: sema.Diagnostic
+op_text       :: sema.op_text
+component     :: sema.component

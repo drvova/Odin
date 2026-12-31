@@ -1,0 +1,103 @@
+// Code generation. `Codegen_Backend` is the only thing the driver knows about the target language;
+// the C23 + FTLC pair below is one implementation of it.
+package backend
+
+import "core:fmt"
+import "core:strconv"
+import "core:strings"
+
+// Where an item goes in the finished program.
+Section :: enum { Fwd, Type, Proto, Global, Func, Init, Main, Test, Foreign }
+
+// One definition. Items are deduplicated by section and name: equal names must mean equal text.
+Item :: struct {
+	section: Section,
+	name:    string,
+	note:    string, // Test: name shown to the user; Foreign: symbol to link against
+	text:    string,
+	vendored: bool,  // Foreign: defined by the package's own C sources
+}
+
+// The generated code of one package. It refers to its own place in the tree only through two
+// placeholder bytes, so it can be stored once and used wherever the same package is mounted.
+Fragment :: struct {
+	items: [dynamic]Item,
+}
+
+@(private) SELF :: "\x01" // the package's symbol prefix
+@(private) DIR  :: "\x02" // the package's directory, in panic locations
+
+Unit :: struct {
+	pkg:      ^Package,
+	fragment: Fragment,
+}
+
+Program :: struct {
+	units:   []Unit, // bottom-up; the root package is last
+	test:    bool,
+	release: bool,
+	dir:     string, // where intermediate files go
+	output:  string,
+	name:    string,
+	verbose: bool,
+}
+
+Codegen_Backend :: struct {
+	name: string,
+	// Translates verified MIR. Must not depend on where in the tree the package is mounted.
+	lower: proc(sink: ^Sink, m: ^Module) -> Fragment,
+	// Joins the fragments and produces the executable at `output`.
+	build: proc(p: Program) -> (err: string),
+}
+
+c23_backend :: proc() -> Codegen_Backend {
+	return {name = "c23-ftlc", lower = lower_to_c, build = build_with_ftlc}
+}
+
+// The text form kept in the cache.
+write_fragment :: proc(f: Fragment) -> string {
+	b := strings.builder_make()
+	for it in f.items {
+		fmt.sbprintf(&b, "%d %d %d %d %d\n", int(it.section), int(it.vendored), len(it.name), len(it.note), len(it.text))
+		strings.write_string(&b, it.name)
+		strings.write_string(&b, it.note)
+		strings.write_string(&b, it.text)
+	}
+	return strings.to_string(b)
+}
+
+read_fragment :: proc(text: string) -> (f: Fragment, ok: bool) {
+	rest := text
+	for rest != "" {
+		end := strings.index_byte(rest, '\n')
+		if end < 0 { return }
+		parts := strings.split(rest[:end], " ")
+		rest = rest[end+1:]
+		if len(parts) != 5 { return }
+		n: [5]int
+		for p, i in parts { n[i] = strconv.parse_int(p) or_return }
+		if n[0] < 0 || n[0] > int(max(Section)) || n[2] < 0 || n[3] < 0 || n[4] < 0 || n[2]+n[3]+n[4] > len(rest) { return }
+		it := Item{section = Section(n[0]), vendored = n[1] != 0}
+		it.name = rest[:n[2]]
+		it.note = rest[n[2]:][:n[3]]
+		it.text = rest[n[2]+n[3]:][:n[4]]
+		rest = rest[n[2]+n[3]+n[4]:]
+		append(&f.items, it)
+	}
+	return f, true
+}
+
+// The package's home directory as it appears in panic locations: relative to the root, "" or "a/b/".
+@(private)
+home_prefix :: proc(p: ^Package) -> string {
+	rel := p.rel
+	if p.dir != p.home { rel = strings.trim_suffix(strings.trim_suffix(rel, "src"), "/") }
+	return "" if rel == "" else strings.concatenate({rel, "/"})
+}
+
+@(private)
+place_text :: proc(p: ^Package, text: string) -> string {
+	s, _ := strings.replace_all(text, SELF, path_cname(p))
+	s, _ = strings.replace_all(s, DIR, home_prefix(p))
+	return s
+}

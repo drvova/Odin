@@ -30,6 +30,7 @@ Entity :: struct {
 	inst:       ^Proc_Inst,
 	insts:      map[string]^Type, // parametric struct instances
 	is_foreign: bool,
+	vendored:   bool, // foreign, from the package's own C sources
 	link_name:  string,
 	is_test:    bool,
 	is_private: bool,
@@ -57,6 +58,7 @@ Ctx :: struct {
 	inst:        ^Proc_Inst,
 	unsafe:      int,
 	foreign_sig: bool, // inside a foreign block, whose signatures are C's
+	vendored:    bool,
 	loops:       [dynamic]Loop,
 	in_defer:    bool,
 }
@@ -154,6 +156,7 @@ declare_stmt :: proc(ctx: ^Ctx, s: ^ast.Stmt) {
 	case ^ast.Foreign_Block_Decl:
 		inner := new_clone(ctx^)
 		inner.foreign_sig = true
+		inner.vendored = is_vendored(ctx.file, d.foreign_library)
 		if block, ok := d.body.derived.(^ast.Block_Stmt); ok {
 			for x in block.stmts { declare_stmt(inner, x) }
 		}
@@ -167,6 +170,21 @@ declare_stmt :: proc(ctx: ^Ctx, s: ^ast.Stmt) {
 		}
 	case: unsupported(ctx, s, "this declaration")
 	}
+}
+
+// Whether a foreign block's library was imported from a `.c` file.
+@(private)
+is_vendored :: proc(file: ^File, library: ^ast.Expr) -> bool {
+	id, ok := library.derived.(^ast.Ident)
+	if !ok { return false }
+	for d in file.ast.decls {
+		imp := d.derived.(^ast.Foreign_Import_Decl) or_continue
+		if imp.name == nil || imp.name.name != id.name { continue }
+		for path in imp.fullpaths {
+			if lit, is_lit := path.derived.(^ast.Basic_Lit); is_lit && strings.has_suffix(strings.trim(lit.tok.text, "\"`"), ".c") { return true }
+		}
+	}
+	return false
 }
 
 @(private)
@@ -244,7 +262,7 @@ classify :: proc(e: ^Entity, ctx: ^Ctx) {
 	#partial switch v in e.expr.derived {
 	case ^ast.Proc_Lit:
 		e.kind, e.lit = .Proc, v
-		e.is_foreign = ctx.foreign_sig
+		e.is_foreign, e.vendored = ctx.foreign_sig, ctx.vendored
 		e.generic = is_generic(v.type)
 	case ^ast.Struct_Type:
 		e.kind = .Type
@@ -419,6 +437,7 @@ resolve :: proc(c: ^Checker, e: ^Entity) {
 		e.inst = new_clone(Proc_Inst{entity = e, pkg = e.pkg, name = e.name, cname = e.cname, type = e.type, lit = e.lit, outer = ctx, span = e.span, is_foreign = e.is_foreign})
 		if e.is_foreign {
 			e.inst.link_name = e.link_name if e.link_name != "" else e.name
+			e.inst.vendored = e.vendored
 			e.inst.checked = true
 			for p in e.type.params {
 				if !is_scalar(p.type) || p.type.kind == .String || p.type.kind == .Slice || p.mode != .None {

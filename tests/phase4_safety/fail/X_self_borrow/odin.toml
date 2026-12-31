@@ -1,0 +1,3 @@
+[package]
+name = "x_self_borrow"
+version = "0.1.0"

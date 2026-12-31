@@ -1,0 +1,3 @@
+[package]
+name = "x_stored_through_loop_variable"
+version = "0.1.0"

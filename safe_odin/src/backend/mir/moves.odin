@@ -86,7 +86,7 @@ check_moves :: proc(sink: ^Sink, body: ^Body) {
 			if l.param && l.mode == .Inout { add_leaves(&m, {local = Local_Id(i), deref = true}, l.type.elem) }
 		} else { add_leaves(&m, {local = Local_Id(i)}, l.type) }
 	}
-	m.reachable = is_reachable(body)
+	m.reachable = reachable_blocks(body)
 	m.preds = predecessors(body, m.reachable)
 	n := len(body.blocks)
 
