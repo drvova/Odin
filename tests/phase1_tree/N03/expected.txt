@@ -1,0 +1,10 @@
+error[E0101]: sibling reference forbidden: `../b`
+ --> tests/phase1_tree/N03/app/a/a.odin:3:8
+  |
+3 | import "../b"
+  |        ^^^^^^ `app.a` cannot see its sibling `b`
+  |
+  = note: `app.a` may only import its own subpackages, its manifest dependencies and `std:`/`base:`
+  = help: let `app` import both packages and wire them together with parameters, procedure values or `$T`
+
+error: aborting due to 1 previous error

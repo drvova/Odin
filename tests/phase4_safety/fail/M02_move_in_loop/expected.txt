@@ -1,0 +1,13 @@
+    Checking m02_move_in_loop
+error[E0382]: use of moved value: `buf`
+ --> tests/phase4_safety/fail/M02_move_in_loop/main.odin:9:16
+  |
+7 |     buf := make([dynamic]int, 4)
+  |     --- declared here; `[dynamic]int` is owned, so passing it on moves it
+...
+9 |         consume(sink buf)
+  |                      ^^^ value moved in previous iteration of loop, moved again here
+  |
+  = help: borrow with `in` or `inout` instead of moving, or pass a `clone`
+
+error: aborting due to 1 previous error

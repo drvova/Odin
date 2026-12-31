@@ -4,17 +4,44 @@ import "core:fmt"
 
 // Non-lexical borrow checking. A loan is one borrow expression. Every local that can hold borrows
 // carries the set of loans its value may stem from, and a loan is live while such a local is.
+//
+// The set has two halves. The near one has the loans of what the pointers in the value itself refer
+// to, the far one those of anything behind these. A slice that is copied out from behind a reference
+// was borrowed from its own owner, so it takes along the far half only.
 @(private)
 Loan :: struct {
 	place:  Place,
 	mut:    bool,
 	span:   Span,
-	holder: Local_Id,
 }
 
-// loans[slot] for every borrow-holding local
+// For every slot: bit i is loan i in the near half, bit n+i the same loan in the far half.
 @(private)
 Held :: []Bits
+
+@(private)
+holds :: proc(c: ^Borrows, b: Bits, loan: int) -> bool { return has(b, loan) || has(b, len(c.loans)+loan) }
+
+@(private)
+make_loans :: proc(c: ^Borrows) -> Bits { return make_bits(2*len(c.loans)) }
+
+// Adds the loans of either half of `from` to either half of `to`.
+@(private)
+pour :: proc(c: ^Borrows, to, from: Bits, from_far, to_far: bool) {
+	n := len(c.loans)
+	for i in 0..<n { if has(from, i + (n if from_far else 0)) { set(to, i + (n if to_far else 0)) } }
+}
+
+// How many pointers lie between a local and the place `p` in it.
+@(private)
+crossings :: proc(body: ^Body, p: Place) -> (count: int) {
+	t := root_type(body, p)
+	for q in p.proj {
+		if q.kind == .Deref || q.kind == .Index && t.kind != .Array && t.kind != .Dynamic { count += 1 }
+		t = project_type(t, q)
+	}
+	return
+}
 
 @(private)
 Borrows :: struct {
@@ -51,7 +78,7 @@ check_borrows :: proc(sink: ^Sink, body: ^Body) {
 		for s, j in b.stmts {
 			if s.kind != .Assign || !makes_loan(body, s.value) { continue }
 			c.loan_at[{i, j}] = len(c.loans)
-			append(&c.loans, Loan{s.value.place, s.value.mut, s.span, s.place.local})
+			append(&c.loans, Loan{s.value.place, s.value.mut, s.span})
 		}
 	}
 	if len(c.loans) == 0 { return }
@@ -98,7 +125,7 @@ check_borrows :: proc(sink: ^Sink, body: ^Body) {
 @(private)
 make_held :: proc(c: ^Borrows) -> Held {
 	h := make(Held, c.slots)
-	for &b in h { b = make_bits(len(c.loans)) }
+	for &b in h { b = make_loans(c) }
 	return h
 }
 
@@ -121,7 +148,15 @@ makes_loan :: proc(body: ^Body, v: Rvalue) -> bool {
 	}
 	if v.kind == .Ref { return true }
 	if t.kind == .String { return false }
-	return t.kind != .Slice || root_type(body, v.place).kind == .Ref && root_type(body, v.place).mut
+	return t.kind != .Slice || is_lent_slice(body, v.place)
+}
+
+// `s^` of a parameter `inout s: []T`: the one kind of slice that is exclusive.
+@(private)
+is_lent_slice :: proc(body: ^Body, p: Place) -> bool {
+	if p.local == GLOBAL || len(p.proj) != 1 || p.proj[0].kind != .Deref { return false }
+	l := body.locals[p.local]
+	return l.param && l.mode == .Inout && l.type.elem.kind == .Slice
 }
 
 // Liveness of borrow-holding locals.
@@ -182,23 +217,47 @@ can_absorb :: proc(t: ^Type) -> bool {
 	return has_borrow(t.elem.elem if t.elem.kind == .Slice else t.elem)
 }
 
-// Adds loans to a local and to everything it exclusively borrows.
+// Adds loans to the value at `p` and to everything it exclusively borrows.
 @(private)
-absorb :: proc(c: ^Borrows, state: Held, slot: int, loans: Bits) {
-	if slot < 0 || !unite(state[slot], loans) { return }
-	for i := next_bit(state[slot], 0); i >= 0; i = next_bit(state[slot], i+1) {
-		if c.loans[i].mut { absorb(c, state, slot_of(c, c.loans[i].place), loans) }
-	}
+absorb :: proc(c: ^Borrows, state: Held, p: Place, loans: Bits) {
+	slot := slot_of(c, p)
+	if slot < 0 { return }
+	incoming := make_loans(c)
+	if crossings(c.body, p) == 0 { pour(c, incoming, loans, false, false) }
+	pour(c, incoming, loans, false, true)
+	pour(c, incoming, loans, true, true)
+	if !unite(state[slot], incoming) { return }
+	// Slices inside of a struct are shared: nothing can be stored through them.
+	if k := c.body.locals[p.local].type.kind; k != .Ref && k != .Slice { return }
+	for l, i in c.loans { if l.mut && holds(c, state[slot], i) { absorb(c, state, l.place, loans) } }
 }
 
 @(private)
 transfer :: proc(c: ^Borrows, s: Stmt, state: Held, loan: int) {
-	gather :: proc(c: ^Borrows, state: Held, o: Operand, into: Bits, own := true) {
+	gather :: proc(c: ^Borrows, state: Held, o: Operand, into: Bits) {
 		if o.kind != .Copy && o.kind != .Move { return }
 		slot := slot_of(c, o.place)
 		if slot < 0 || o.type.kind != .Ref && !has_borrow(o.type) { return }
-		for i := next_bit(state[slot], 0); i >= 0; i = next_bit(state[slot], i+1) {
-			if own || c.loans[i].holder != o.place.local { set(into, i) }
+		pour(c, into, state[slot], crossings(c.body, o.place) > 0, false)
+		pour(c, into, state[slot], true, true)
+	}
+	// What a value of type `to` may hold after a procedure saw the argument `o`.
+	gather_argument :: proc(c: ^Borrows, state: Held, o: Operand, to: ^Type, into: Bits, elements := false) {
+		loans := make_loans(c)
+		gather(c, state, o, loans)
+		pour(c, into, loans, true, false)
+		pour(c, into, loans, true, true)
+		if elements && (o.type.kind == .Ref || o.type.kind == .Slice) { return }
+		for l, i in c.loans {
+			if !has(loans, i) { continue }
+			if o.type.kind == .Ref {
+				// Only what the lent value itself stores can be sliced, and only if the types fit.
+				t := place_type(c.body, l.place)
+				fits := is_lent_slice(c.body, l.place) if t.kind == .Slice else can_point_into(to, t)
+				if !fits { continue }
+			}
+			set(into, i)
+			set(into, len(c.loans)+i)
 		}
 	}
 	#partial switch s.kind {
@@ -206,16 +265,22 @@ transfer :: proc(c: ^Borrows, s: Stmt, state: Held, loan: int) {
 		// Borrows of ended storage were judged here; a new round of the loop starts afresh.
 		for l, i in c.loans {
 			if l.place.local != s.place.local || is_indirect(root_type(c.body, l.place), l.place.proj) { continue }
-			for held in state { unset(held, i) }
+			for held in state { unset(held, i); unset(held, len(c.loans)+i) }
 		}
 	case .Assign:
 		slot := slot_of(c, s.place)
 		if slot < 0 { return }
-		loans := make_bits(len(c.loans))
+		loans := make_loans(c)
 		v := s.value
 		#partial switch v.kind {
 		case .Ref, .Slice:
-			if from := slot_of(c, v.place); from >= 0 { copy(loans, state[from]) }
+			if from := slot_of(c, v.place); from >= 0 {
+				depth := crossings(c.body, v.place)
+				if v.kind == .Slice && place_type(c.body, v.place).kind == .Slice { depth += 1 }
+				if depth == 0 { pour(c, loans, state[from], false, true) } else if depth == 1 || v.kind == .Ref { pour(c, loans, state[from], false, false) }
+				if depth > 1 { pour(c, loans, state[from], true, false) }
+				pour(c, loans, state[from], true, true)
+			}
 			if loan >= 0 { set(loans, loan) }
 		case .Aggregate: for o in v.ops { gather(c, state, o, loans) }
 		case .Use, .Cast, .Transmute, .Wrap: gather(c, state, v.a, loans)
@@ -223,21 +288,19 @@ transfer :: proc(c: ^Borrows, s: Stmt, state: Held, loan: int) {
 		store(c, state, s.place, loans)
 	case .Call, .Builtin:
 		if s.has_place && slot_of(c, s.place) >= 0 {
-			loans := make_bits(len(c.loans))
+			loans := make_loans(c)
 			// What `pop` and `clone` return came out of the array; it does not borrow the array itself.
-			own := s.kind == .Call || s.builtin != .Pop && s.builtin != .Clone
-			for o in s.args { gather(c, state, o, loans, own) }
+			elements := s.kind == .Builtin && (s.builtin == .Pop || s.builtin == .Clone)
+			for o in s.args { gather_argument(c, state, o, place_type(c.body, s.place), loans, elements) }
 			store(c, state, s.place, loans)
 		}
 		// Without lifetimes in signatures, assume that anything lent exclusively may now refer to
 		// anything else that was passed.
 		for o, i in s.args {
 			if o.type.kind != .Ref || !o.type.mut || !can_absorb(o.type) { continue }
-			loans := make_bits(len(c.loans))
-			for other, j in s.args { if i != j { gather(c, state, other, loans) } }
-			for l := next_bit(state[slot_of(c, o.place)], 0); l >= 0; l = next_bit(state[slot_of(c, o.place)], l+1) {
-				if c.loans[l].mut { absorb(c, state, slot_of(c, c.loans[l].place), loans) }
-			}
+			loans := make_loans(c)
+			for other, j in s.args { if i != j { gather_argument(c, state, other, o.type.elem, loans) } }
+			for l, k in c.loans { if l.mut && holds(c, state[slot_of(c, o.place)], k) { absorb(c, state, l.place, loans) } }
 		}
 	}
 }
@@ -246,7 +309,7 @@ transfer :: proc(c: ^Borrows, s: Stmt, state: Held, loan: int) {
 store :: proc(c: ^Borrows, state: Held, p: Place, loans: Bits) {
 	slot := slot_of(c, p)
 	if len(p.proj) == 0 { copy(state[slot], loans); return }
-	if t := place_type(c.body, p); t.kind == .Ref || has_borrow(t) { absorb(c, state, slot, loans) }
+	if t := place_type(c.body, p); t.kind == .Ref || has_borrow(t) { absorb(c, state, p, loans) }
 }
 
 // Conflicts.
@@ -259,6 +322,8 @@ overlaps :: proc(c: ^Borrows, a: Access, l: Loan) -> bool {
 		x, y := a.place.proj[i], l.place.proj[i]
 		if x.kind == .Field && y.kind == .Field && x.index != y.index { return false }
 	}
+	// Lending an element does not touch the length stored next to it.
+	if a.bound && len(l.place.proj) > n && l.place.proj[n].kind == .Index { return false }
 	// Replacing or ending a reference leaves alone what it refers to.
 	if a.kind == .Write || a.kind == .Drop || a.kind == .Dead {
 		if len(l.place.proj) > n && is_indirect(place_type(c.body, a.place), l.place.proj[n:]) { return false }
@@ -274,7 +339,7 @@ check_loans :: proc(c: ^Borrows, a: Access, s: Stmt, state: Held, live: Bits, bl
 		if a.kind == .Raw || !overlaps(c, a, l) { continue }
 		holder := -1
 		for slot := next_bit(live, 0); slot >= 0; slot = next_bit(live, slot+1) {
-			if has(state[slot], i) { holder = slot; break }
+			if holds(c, state[slot], i) { holder = slot; break }
 		}
 		if holder < 0 { continue }
 		c.reported[i] = true
@@ -329,7 +394,7 @@ report_conflict :: proc(c: ^Borrows, a: Access, s: Stmt, l: Loan, loan: int, sta
 		d := error(c.sink, "E0597", l.span, fmt.aprintf("%s does not live long enough", what), "borrowed value does not live long enough")
 		label(d, declared(c.body, a.place), fmt.aprintf("%s is owned by this scope", what))
 		label(d, a.span, fmt.aprintf("%s dropped here while still borrowed", what))
-		if c.slot[RETURN] >= 0 && has(state[c.slot[RETURN]], loan) { help(d, "return the owned value itself, or fill a buffer the caller passes as `inout`") } else { help(d, "declare the owner in an outer scope, so that it outlives the borrow") }
+		if c.slot[RETURN] >= 0 && holds(c, state[c.slot[RETURN]], loan) { help(d, "return the owned value itself, or fill a buffer the caller passes as `inout`") } else { help(d, "declare the owner in an outer scope, so that it outlives the borrow") }
 	}
 }
 
@@ -348,12 +413,12 @@ later_use :: proc(c: ^Borrows, d: ^Diagnostic, loan: int, state: Held, block: Bl
 			accesses_of(s, &acc)
 			for a in acc {
 				slot := slot_of(c, a.place)
-				if slot >= 0 && a.kind <= .Raw && has(state[slot], loan) {
+				if slot >= 0 && a.kind <= .Raw && holds(c, state[slot], loan) {
 					if s.span.file != "" { label(d, s.span, "the earlier borrow is used here") }
 					return
 				}
 			}
-			for k in s.keep { if has(state[c.slot[k]], loan) { label(d, s.span, "the earlier borrow is used here"); return } }
+			for k in s.keep { if holds(c, state[c.slot[k]], loan) { label(d, s.span, "the earlier borrow is used here"); return } }
 		}
 		for t in b.term.targets { if !seen[t] { seen[t] = true; append(&queue, Item{t, 0}) } }
 	}
@@ -365,9 +430,8 @@ check_self_borrow :: proc(c: ^Borrows, state: Held) {
 	for p in 1..=c.body.params {
 		if c.body.locals[p].mode != .Inout { continue }
 		held := state[c.slot[p]]
-		for i := next_bit(held, 0); i >= 0; i = next_bit(held, i+1) {
-			l := c.loans[i]
-			if l.place.local != Local_Id(p) || c.reported[i] { continue }
+		for l, i in c.loans {
+			if !holds(c, held, i) || l.place.local != Local_Id(p) || c.reported[i] { continue }
 			c.reported[i] = true
 			d := error(c.sink, "E0597", l.span, fmt.aprintf("%s would hold a borrow of itself after this procedure returns", describe(c.body, l.place)), "borrowed here")
 			label(d, c.body.locals[p].span, "lent by the caller only for this call")

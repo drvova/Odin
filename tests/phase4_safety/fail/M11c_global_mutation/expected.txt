@@ -1,0 +1,13 @@
+    Checking m11c_global_mutation
+error[E0277]: unsynchronized access to mutable global `counter`
+ --> tests/phase4_safety/fail/M11c_global_mutation/main.odin:6:18
+  |
+4 | counter: int
+  | ------- declared here
+...
+6 | main :: proc() { counter += 1 }
+  |                  ^^^^^^^ any thread could be writing to it
+  |
+  = help: pass the state as an `inout` parameter, mark the global `@(rodata)`, or use an `unsafe` block
+
+error: aborting due to 1 previous error

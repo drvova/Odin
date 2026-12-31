@@ -12,6 +12,7 @@ Scope_Item :: struct {
 Scope :: struct {
 	items: [dynamic]Scope_Item,
 	end:   Span,
+	brief: bool, // of a statement or a part of one, not of a block
 }
 
 @(private)
@@ -29,6 +30,7 @@ Builder :: struct {
 	targets: map[^sema.Stmt]Target,
 	locals:  map[^sema.Local]Local_Id,
 	held:    map[^Expr]Local_Id, // see `prepare`
+	lending: Span, // the `inout` argument whose place is being found
 }
 
 @(private)
@@ -132,6 +134,9 @@ temp :: proc(b: ^Builder, t: ^Type, span: Span) -> Local_Id {
 
 @(private)
 push_scope :: proc(b: ^Builder, end: Span) { append(&b.scopes, Scope{end = end}) }
+
+@(private)
+push_brief :: proc(b: ^Builder, end: Span) { append(&b.scopes, Scope{end = end, brief = true}) }
 
 @(private)
 pop_scope :: proc(b: ^Builder) {
@@ -253,7 +258,8 @@ place :: proc(b: ^Builder, e: ^Expr) -> Place {
 		if e.a.type.kind != .Multi_Pointer {
 			args := make([]Operand, 1)
 			args[0] = copy_of(b, place_of(i), e.b.span)
-			emit(b, {kind = .Bounds_Check, place = base, args = args, span = e.span})
+			lending := b.lending.file != ""
+			emit(b, {kind = .Bounds_Check, place = base, args = args, span = b.lending if lending else e.span, lending = lending, fixed = e.a.type.kind == .Array})
 		}
 		return extend(base, {kind = .Index, local = i})
 	}
@@ -336,8 +342,9 @@ lower_into :: proc(b: ^Builder, dest: Place, e: ^Expr) {
 		t := temp(b, e.type, span)
 		branch(b, has_variant(b, u, e.index, span), hit, miss)
 		b.at = hit
-		assign(b, extend(place_of(t), {kind = .Field, index = 0}), copy_of(b, extend(u, {kind = .Payload, index = e.index}), span), span)
-		assign(b, extend(place_of(t), {kind = .Field, index = 1}), const_bool(true, span), span)
+		pair := make([]Operand, 2)
+		pair[0], pair[1] = copy_of(b, extend(u, {kind = .Payload, index = e.index}), span), const_bool(true, span)
+		assign_value(b, place_of(t), {kind = .Aggregate, type = e.type, ops = pair}, span)
 		jump(b, done)
 		b.at = miss
 		assign(b, place_of(t), zero(e.type, span), span)
@@ -384,7 +391,7 @@ lower_into :: proc(b: ^Builder, dest: Place, e: ^Expr) {
 // For code that only runs on one path: its temporaries must be cleaned up on that path.
 @(private)
 lower_scoped_into :: proc(b: ^Builder, dest: Place, e: ^Expr) {
-	push_scope(b, e.span)
+	push_brief(b, e.span)
 	lower_into(b, dest, e)
 	pop_scope(b)
 }
@@ -424,7 +431,8 @@ lower_aggregate :: proc(b: ^Builder, dest: Place, e: ^Expr) {
 		// The backing array belongs to the enclosing block, so a slice literal can be bound to a name.
 		array_type := sema.array_of(e.type.elem, i64(len(e.list)))
 		array := new_local(b, {type = array_type, span = e.span})
-		outer := max(len(b.scopes)-2, 0)
+		outer := len(b.scopes)-1
+		for outer > 0 && b.scopes[outer].brief { outer -= 1 }
 		append(&b.scopes[outer].items, Scope_Item{local = array})
 		lower_aggregate(b, place_of(array), new_clone(Expr{kind = .Aggregate, type = array_type, span = e.span, list = e.list}))
 		assign_value(b, dest, {kind = .Slice, type = e.type, place = place_of(array)}, e.span)
@@ -468,7 +476,12 @@ lower_args :: proc(b: ^Builder, args: []sema.Arg, params: []Param) -> (ops: []Op
 			t := temp(b, e.type, e.span)
 			lower_slice(b, place_of(t), e)
 			p = place_of(t)
-		} else { p = lower_place(b, e) }
+		} else {
+			prepare(b, e)
+			b.lending = arg.span
+			p = place(b, e)
+			b.lending = {}
+		}
 		ops[i] = copy_of(b, place_of(borrow(b, p, true, arg.span)), arg.span)
 	}
 	return
@@ -482,10 +495,13 @@ lower_argument :: proc(b: ^Builder, arg: sema.Arg, mode: Mode, keep: ^[dynamic]L
 		return op
 	}
 	if is_scalar(e.type) {
-		op := lower_operand(b, e)
+		if arg.mode != .In || !sema.is_place(e) || is_exclusive_slice(e) { return lower_operand(b, e) }
 		// Scalars travel by value, but a borrow written as `in x` still excludes `inout x` in the same call.
-		if arg.mode == .In && sema.is_place(e) && !is_exclusive_slice(e) { append(keep, borrow(b, lower_place(b, e), false, arg.span)) }
-		return op
+		p := lower_place(b, e)
+		t := temp(b, e.type, e.span)
+		assign(b, place_of(t), copy_of(b, p, e.span), e.span)
+		append(keep, borrow(b, p, false, arg.span))
+		return copy_of(b, place_of(t), e.span)
 	}
 	return copy_of(b, place_of(borrow(b, lower_place(b, e), false, arg.span if arg.span.file != "" else e.span)), e.span)
 }
@@ -522,7 +538,7 @@ lower_builtin :: proc(b: ^Builder, dest: Place, has_dest: bool, e: ^Expr) {
 		ok, failed := new_block(b), new_block(b)
 		branch(b, lower_operand(b, e.args[0].expr), ok, failed)
 		b.at = failed
-		push_scope(b, span)
+		push_brief(b, span)
 		s.args = make([]Operand, 1)
 		s.args[0] = lower_operand(b, e.args[1].expr)
 		emit(b, s)
@@ -565,7 +581,7 @@ statement_end :: proc(s: ^sema.Stmt) -> Span { return {s.span.file, max(s.span.s
 lower_stmt :: proc(b: ^Builder, s: ^sema.Stmt) {
 	switch s.kind {
 	case .Expr:
-		push_scope(b, statement_end(s))
+		push_brief(b, statement_end(s))
 		if s.x.type.kind == .Void {
 			if s.x.kind == .Call { lower_call(b, {}, false, s.x) } else { lower_builtin(b, {}, false, s.x) }
 		} else {
@@ -574,27 +590,29 @@ lower_stmt :: proc(b: ^Builder, s: ^sema.Stmt) {
 		}
 		pop_scope(b)
 	case .Let:
-		push_scope(b, statement_end(s))
+		push_brief(b, statement_end(s))
 		id := new_local(b, {name = s.local.name, type = s.local.type, span = s.local.span})
 		lower_into(b, place_of(id), s.x)
 		pop_scope(b)
 		b.locals[s.local] = id
 		append(&b.scopes[len(b.scopes)-1].items, Scope_Item{local = id})
 	case .Assign:
-		push_scope(b, statement_end(s))
+		push_brief(b, statement_end(s))
+		// Every target is located before anything is stored, so no store can redirect another.
+		for l in s.lhs { if l != nil { prepare(b, l) } }
 		values := make([]Operand, len(s.rhs))
 		for r, i in s.rhs { values[i] = lower_operand(b, r) }
 		for l, i in s.lhs {
 			if l == nil { continue }
-			p := lower_place(b, l)
+			p := place(b, l)
 			if needs_drop(l.type) { emit(b, {kind = .Drop, place = p, span = l.span, overwrites = true}) }
 			assign(b, p, values[i], s.span)
 		}
 		pop_scope(b)
 	case .Op_Assign:
-		push_scope(b, statement_end(s))
+		push_brief(b, statement_end(s))
+		prepare(b, s.x)
 		if s.op == .Cmp_And || s.op == .Cmp_Or {
-			prepare(b, s.x)
 			value := temp(b, s.x.type, s.y.span)
 			assign(b, place_of(value), copy_of(b, place(b, s.x), s.x.span), s.x.span)
 			more, done := new_block(b), new_block(b)
@@ -607,7 +625,7 @@ lower_stmt :: proc(b: ^Builder, s: ^sema.Stmt) {
 			b.at = done
 		} else {
 			y := lower_operand(b, s.y)
-			p := lower_place(b, s.x)
+			p := place(b, s.x)
 			t := temp(b, s.x.type, s.x.span)
 			assign_value(b, place_of(t), {kind = .Binary, type = s.x.type, op = s.op, a = copy_of(b, p, s.x.span), b = y}, s.span)
 			assign(b, p, copy_of(b, place_of(t), s.span), s.span)
@@ -623,6 +641,7 @@ lower_stmt :: proc(b: ^Builder, s: ^sema.Stmt) {
 		push_scope(b, s.end)
 		for i in s.init { lower_stmt(b, i) }
 		yes, no, done := new_block(b), new_block(b), new_block(b)
+		b.targets[s] = {break_to = done, depth = len(b.scopes)}
 		branch(b, condition(b, s.x), yes, no)
 		b.at = yes
 		lower_block(b, s.body, s.end)
@@ -664,7 +683,7 @@ lower_stmt :: proc(b: ^Builder, s: ^sema.Stmt) {
 
 @(private)
 lower_return :: proc(b: ^Builder, s: ^sema.Stmt) {
-	push_scope(b, statement_end(s))
+	push_brief(b, statement_end(s))
 	result := b.body.locals[RETURN].type
 	if s.x != nil {
 		lower_into(b, place_of(RETURN), s.x)
@@ -795,7 +814,7 @@ lower_switch :: proc(b: ^Builder, s: ^sema.Stmt) {
 	}
 	test :: proc(b: ^Builder, op: Op, x: Local_Id, e: ^Expr, yes, no: Block_Id) {
 		t := new_local(b, {type = sema.t_bool, span = e.span})
-		push_scope(b, e.span)
+		push_brief(b, e.span)
 		y := lower_operand(b, e)
 		assign_value(b, place_of(t), {kind = .Binary, op = op, type = sema.t_bool, a = copy_of(b, place_of(x), e.span), b = y}, e.span)
 		pop_scope(b)
@@ -842,8 +861,13 @@ lower_type_switch :: proc(b: ^Builder, s: ^sema.Stmt) {
 			append(&targets, bodies[i])
 		}
 	}
+	if s.exhaustive { default = new_block(b) }
 	append(&targets, default)
 	terminate(b, {kind = .Switch, cond = tag, values = values[:], targets = targets[:], span = s.x.span})
+	if s.exhaustive {
+		b.at = default
+		panic_with(b, "union holds none of its variants", s.x.span)
+	}
 	for c, i in s.cases {
 		b.at = bodies[i]
 		push_scope(b, s.end)

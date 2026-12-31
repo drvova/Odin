@@ -1,0 +1,9 @@
+error[E0101]: self-import forbidden: `.`
+ --> tests/phase1_tree/N10/app/a/a.odin:3:8
+  |
+3 | import "."
+  |        ^^^ this is `app.a` itself
+  |
+  = help: remove the import; declarations of the same package are already in scope
+
+error: aborting due to 1 previous error

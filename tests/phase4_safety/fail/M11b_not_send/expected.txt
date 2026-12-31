@@ -1,0 +1,13 @@
+    Checking m11b_not_send
+error[E0277]: `[]int` cannot be sent to another thread
+  --> tests/phase4_safety/fail/M11b_not_send/main.odin:10:26
+   |
+ 6 | work :: proc(view: []int) {}
+   |              ---- handed to the new thread here
+...
+10 |     t := thread.spawn(work, buf[:])
+   |                             ^^^^^^ borrows and raw pointers are not `Send`
+   |
+   = help: move an owned value with `sink`, or pass a copy; share results by joining the thread
+
+error: aborting due to 1 previous error

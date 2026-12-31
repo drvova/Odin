@@ -1,0 +1,12 @@
+    Checking m05_exclusive_alias
+error[E0499]: cannot borrow `a` as `inout` more than once at a time
+  --> tests/phase4_safety/fail/M05_exclusive_alias/main.odin:12:16
+   |
+12 |     swap(inout a, inout a)
+   |     ---------------------- the earlier borrow is used here
+   |          ------- first `inout` borrow here
+   |                   ^^^^^^^ second `inout` borrow here
+   |
+   = help: an `inout` borrow is exclusive: pass different values, or make the calls one after another
+
+error: aborting due to 1 previous error

@@ -1,0 +1,14 @@
+    Checking m08_return_local_borrow
+error[E0597]: `buf` does not live long enough
+ --> tests/phase4_safety/fail/M08_return_local_borrow/main.odin:6:9
+  |
+5 |     buf := make([dynamic]int, 4)
+  |     --- `buf` is owned by this scope
+6 |     return buf[:]
+  |            ^^^^^^ borrowed value does not live long enough
+7 | }
+  | - `buf` dropped here while still borrowed
+  |
+  = help: return the owned value itself, or fill a buffer the caller passes as `inout`
+
+error: aborting due to 1 previous error

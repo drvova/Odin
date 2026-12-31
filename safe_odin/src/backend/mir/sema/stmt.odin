@@ -43,9 +43,11 @@ check_body :: proc(c: ^Checker, inst: ^Proc_Inst) {
 	if r := inst.lit.type.results; r != nil {
 		results: [dynamic]^Local
 		index := 0
+		named := false
+		for f in r.list { for name in f.names { named ||= !is_blank(name) } }
 		for f in r.list {
 			for name in f.names {
-				if id, ok := name.derived.(^ast.Ident); ok && id.name != "_" {
+				if id, ok := name.derived.(^ast.Ident); ok && named {
 					t := inst.type.result.fields[index].type if inst.type.result.kind == .Tuple else inst.type.result
 					l := new_clone(Local{name = id.name, type = t, span = tree.node_span(ctx.file, name), mutable = true})
 					append(&results, l)
@@ -102,6 +104,8 @@ closing :: proc(ctx: ^Ctx, n: ^ast.Node) -> Span {
 
 @(private)
 check_block :: proc(ctx: ^Ctx, n: ^ast.Stmt) -> []^Stmt {
+	if !enter(ctx, n) { return nil }
+	defer leave(ctx)
 	old := push_scope(ctx)
 	defer ctx.scope = old
 	if block, ok := n.derived.(^ast.Block_Stmt); ok { return check_stmts(ctx, block.stmts) }
@@ -151,6 +155,8 @@ check_stmt :: proc(ctx: ^Ctx, n: ^ast.Stmt, out: ^[dynamic]^Stmt) {
 		old := push_scope(ctx)
 		defer ctx.scope = old
 		s := new_clone(Stmt{kind = .If, span = span, end = closing(ctx, x.body)})
+		append(&ctx.loops, Loop{label_name(x.label), s if x.label != nil else nil, false})
+		defer pop(&ctx.loops)
 		if x.init != nil { s.init = check_stmts(ctx, {x.init}) }
 		s.x = check_condition(ctx, x.cond)
 		s.body = check_block(ctx, x.body)
@@ -194,7 +200,7 @@ check_stmt :: proc(ctx: ^Ctx, n: ^ast.Stmt, out: ^[dynamic]^Stmt) {
 		want := x.label.name if x.label != nil else ""
 		#reverse for l in ctx.loops {
 			if l.stmt == nil || want != "" && l.label != want { continue }
-			if s.kind == .Continue && !l.is_loop || want == "" && l.stmt.kind == .Block { continue }
+			if s.kind == .Continue && !l.is_loop || want == "" && (l.stmt.kind == .Block || l.stmt.kind == .If) { continue }
 			s.target = l.stmt
 			break
 		}
@@ -207,7 +213,11 @@ check_stmt :: proc(ctx: ^Ctx, n: ^ast.Stmt, out: ^[dynamic]^Stmt) {
 		saved, loops := ctx.in_defer, ctx.loops
 		ctx.in_defer, ctx.loops = true, nil
 		s := new_clone(Stmt{kind = .Defer, span = span, end = span})
+		is_unsafe := false
+		if block, ok := x.stmt.derived.(^ast.Block_Stmt); ok { _, is_unsafe = ctx.file.annotations.unsafe_blocks[block.open.offset] }
+		if is_unsafe { ctx.unsafe += 1 }
 		s.body = check_block(ctx, x.stmt)
+		if is_unsafe { ctx.unsafe -= 1 }
 		ctx.in_defer, ctx.loops = saved, loops
 		append(out, s)
 	case ^ast.Tag_Stmt:   unsupported(ctx, n, fmt.aprintf("directive `#%s`", x.name))
@@ -498,6 +508,12 @@ check_switch :: proc(ctx: ^Ctx, n: ^ast.Switch_Stmt, out: ^[dynamic]^Stmt) {
 				cv = {lo = convert(ctx, check_expr(ctx, v, t), t)}
 			}
 			valid &&= cv.lo.kind != .Invalid
+			if cv.hi != nil && t.kind == .Enum && cv.lo.kind == .Const_Int && cv.hi.kind == .Const_Int {
+				for m in t.members {
+					if m.value < cv.lo.int_val || m.value > cv.hi.int_val || m.value == cv.hi.int_val && !cv.inclusive || m.value in covered { continue }
+					covered[m.value] = cv.lo.span
+				}
+			}
 			if cv.hi == nil && cv.lo.kind == .Const_Int {
 				if first, dup := covered[cv.lo.int_val]; dup { label(err(ctx, v, "E0428", "duplicate case", "already handled"), first, "first handled here") } else { covered[cv.lo.int_val] = cv.lo.span }
 			}
@@ -554,7 +570,14 @@ check_type_switch :: proc(ctx: ^Ctx, n: ^ast.Type_Switch_Stmt, out: ^[dynamic]^S
 		variants: [dynamic]int
 		for v in clause.list {
 			index := -2
-			if id, is_ident := v.derived.(^ast.Ident); is_ident && id.name == "nil" { index = -1 } else {
+			if id, is_ident := v.derived.(^ast.Ident); is_ident && id.name == "nil" {
+				index = -1
+				if t.no_nil {
+					err(ctx, v, "E0308", fmt.aprintf("`%s` is a `#no_nil` union", t.name), "can never match")
+					valid = false
+					continue
+				}
+			} else {
 				vt := resolve_type(ctx, v)
 				if vt.kind == .Invalid { valid = false; continue }
 				for u, i in t.variants { if u == vt { index = i } }
@@ -589,6 +612,7 @@ check_type_switch :: proc(ctx: ^Ctx, n: ^ast.Type_Switch_Stmt, out: ^[dynamic]^S
 		for v, i in t.variants { if i not_in covered { append(&missing, fmt.aprintf("`%s`", v.name)) } }
 		if len(missing) > 0 { report_missing(ctx, tag.rhs[0], "tagged union", t, missing[:]) }
 	}
+	s.exhaustive = !has_default && len(covered) == len(t.variants) + (0 if t.no_nil else 1)
 	append(out, s)
 }
 

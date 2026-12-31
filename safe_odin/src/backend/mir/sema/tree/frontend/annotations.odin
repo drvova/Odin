@@ -64,7 +64,7 @@ lift_annotations :: proc(path, src: string) -> (out: Annotations, blanked: strin
 			case "sink":  mode = .Sink
 			case "unsafe":
 				#partial switch prev {
-				case .Semicolon, .Open_Brace, .Close_Brace, .Colon, .Do:
+				case .Semicolon, .Open_Brace, .Close_Brace, .Colon, .Do, .Defer:
 					if next.kind == .Open_Brace {
 						blank(bytes, tok)
 						out.unsafe_blocks[next.pos.offset] = Span{path, tok.pos.offset, tok.pos.offset+len(tok.text)}

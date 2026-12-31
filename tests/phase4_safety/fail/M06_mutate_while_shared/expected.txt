@@ -1,0 +1,12 @@
+    Checking m06_mutate_while_shared
+error[E0502]: cannot borrow `buf` as `inout` because it is also borrowed as `in`
+  --> tests/phase4_safety/fail/M06_mutate_while_shared/main.odin:10:11
+   |
+10 |     push_all(inout buf, in buf)
+   |     --------------------------- the earlier borrow is used here
+   |              ^^^^^^^^^ exclusive borrow here
+   |                         ------ shared borrow here
+   |
+   = help: finish using the shared borrow first, or work on a `clone`
+
+error: aborting due to 1 previous error

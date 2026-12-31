@@ -1,0 +1,13 @@
+    Checking m11_thread_capture
+error[E0277]: unsynchronized cross-thread access: `inout` state cannot be shared with a thread
+  --> tests/phase4_safety/fail/M11_thread_capture/main.odin:10:26
+   |
+ 6 | work :: proc(inout counter: int) { counter += 1 }
+   |                    ------- handed to the new thread here
+...
+10 |     t := thread.spawn(work, inout counter)
+   |                             ^^^^^^^^^^^^^ the spawning thread could access it at the same time
+   |
+   = help: move an owned value with `sink`, or pass a copy; share results by joining the thread
+
+error: aborting due to 1 previous error

@@ -1,0 +1,13 @@
+    Checking m12_union_switch
+error[E0004]: non-exhaustive switch on tagged union `Value`: `string` not handled
+ --> tests/phase4_safety/fail/M12_union_switch/main.odin:7:14
+  |
+4 | Value :: union { int, f64, string }
+  | ----- tagged union declared here
+...
+7 |     switch x in v {
+  |                 ^ not covered: `string`
+  |
+  = help: add the missing cases, a default `case:`, or mark the switch `#partial`
+
+error: aborting due to 1 previous error

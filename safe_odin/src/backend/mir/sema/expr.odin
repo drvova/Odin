@@ -23,6 +23,8 @@ check_expr :: proc(ctx: ^Ctx, n: ^ast.Expr, hint: ^Type = nil) -> ^Expr {
 // already known to be wrong counts as invalid itself, so that nobody complains about it again.
 @(private)
 check_operand :: proc(ctx: ^Ctx, n: ^ast.Expr, hint: ^Type) -> ^Expr {
+	if !enter(ctx, n) { return bad(ctx, n) }
+	defer leave(ctx)
 	e := check_operand_value(ctx, n, hint)
 	return e if e.type.kind != .Invalid || e.kind == .Invalid else bad(ctx, n)
 }
@@ -103,7 +105,7 @@ check_operand_value :: proc(ctx: ^Ctx, n: ^ast.Expr, hint: ^Type) -> ^Expr {
 	case ^ast.Type_Assertion: return check_assertion(ctx, x, false)
 	case ^ast.Proc_Lit:
 		if is_generic(x.type) { unsupported(ctx, n, "generic procedure literals"); return bad(ctx, n) }
-		cname := local_cname(ctx, fmt.aprintf("lit%d", n.pos.offset))
+		cname := local_cname(ctx, fmt.aprintf("lit%d_%s", n.pos.offset, ctx.file.name))
 		inst, known := ctx.c.instances[cname] // an argument can be looked at twice: to infer `$T`, then to check it
 		if !known {
 			e := new_clone(Entity{kind = .Proc, name = "literal", cname = cname, pkg = ctx.info.pkg, ctx = new_clone(ctx^), lit = x, span = span})
@@ -137,7 +139,7 @@ check_condition :: proc(ctx: ^Ctx, n: ^ast.Expr) -> ^Expr {
 
 @(private)
 local_cname :: proc(ctx: ^Ctx, name: string) -> string {
-	owner := ctx.inst.cname if ctx.inst != nil else ctx.info.cname
+	owner := ctx.owner if ctx.owner != "" else ctx.inst.cname if ctx.inst != nil else ctx.info.cname
 	return fmt.aprintf("%s__%s", owner, component(name))
 }
 
@@ -183,6 +185,8 @@ entity_value :: proc(ctx: ^Ctx, n: ^ast.Expr, e: ^Entity) -> ^Expr {
 			err(ctx, n, "E0282", fmt.aprintf("generic procedure `%s` can only be called", e.name), "its type parameters are unknown here")
 			return bad(ctx, n)
 		}
+		// Once it is a value, nothing tells it from a safe procedure any more.
+		if e.is_foreign && !need_unsafe(ctx, n, fmt.aprintf("taking foreign procedure `%s` as a value", e.name), "C code is outside the compiler's guarantees") { return bad(ctx, n) }
 		return new_clone(Expr{kind = .Proc, type = e.type, span = span, inst = e.inst})
 	case .Type:    err(ctx, n, "E0423", fmt.aprintf("expected a value, found type `%s`", e.name), "a type cannot be used as a value")
 	case .Builtin: err(ctx, n, "E0423", fmt.aprintf("`%s` can only be called", e.name), "built into the compiler")
@@ -223,7 +227,11 @@ check_selector :: proc(ctx: ^Ctx, n: ^ast.Selector_Expr) -> ^Expr {
 	}
 	if base.type.kind == .Struct {
 		for f, i in base.type.fields {
-			if f.name == n.field.name { return new_clone(Expr{kind = .Field, type = f.type, span = tree.node_span(ctx.file, n), a = base, index = i}) }
+			if f.name != n.field.name { continue }
+			// Safe code may hold and pass on what C filled in, but not look at the pointers inside.
+			if base.type.entity.ctx.foreign_sig && has_raw(f.type) &&
+			   !need_unsafe(ctx, n, fmt.aprintf("access to raw pointer field `%s`", f.name), "raw pointers are not tracked by the borrow checker") { return bad(ctx, n) }
+			return new_clone(Expr{kind = .Field, type = f.type, span = tree.node_span(ctx.file, n), a = base, index = i})
 		}
 	}
 	err(ctx, n.field, "E0609", fmt.aprintf("type `%s` has no field `%s`", base.type.name, n.field.name), "unknown field")
@@ -396,6 +404,10 @@ check_cast :: proc(ctx: ^Ctx, n: ^ast.Expr, a: ^Expr, t: ^Type) -> ^Expr {
 	if a.type == t { return a }
 	if a.kind == .Const_Int && (t.kind == .Int || t.kind == .Rune) && is_untyped(a.type) || is_untyped(a.type) && t.kind == .Float { return convert(ctx, a, t) }
 	from := default_type(a.type)
+	if v := cast_constant(a, t); v != nil {
+		v.span = tree.node_span(ctx.file, n)
+		return v
+	}
 	number := proc(t: ^Type) -> bool { return is_numeric(t) || t.kind == .Enum || t.kind == .Bool }
 	ok := number(from) && is_numeric(t) || is_integer(from) && t.kind == .Enum
 	if from.kind == .Bool && t.kind == .Float { ok = false }
@@ -411,6 +423,24 @@ check_cast :: proc(ctx: ^Ctx, n: ^ast.Expr, a: ^Expr, t: ^Type) -> ^Expr {
 	b := a if !is_untyped(a.type) else convert(ctx, a, from)
 	if b.kind == .Invalid { return b }
 	return new_clone(Expr{kind = .Cast, type = t, span = tree.node_span(ctx.file, n), a = b})
+}
+
+// The value of a conversion between numbers, if it is known and representable.
+@(private)
+cast_constant :: proc(a: ^Expr, t: ^Type) -> ^Expr {
+	if a.kind != .Const_Int && a.kind != .Const_Float || !is_numeric(t) && t.kind != .Enum { return nil }
+	out := new_clone(a^)
+	out.type = t
+	if t.kind == .Float {
+		v := f64(a.int_val) if a.kind == .Const_Int else a.flt_val
+		out.kind, out.flt_val = .Const_Float, f64(f32(v)) if t.bits == 32 else v
+		return out
+	}
+	if a.kind == .Const_Float {
+		if math.is_nan(a.flt_val) || abs(a.flt_val) > 1e30 || t.kind == .Enum { return nil }
+		out.kind, out.int_val = .Const_Int, i128(math.trunc(a.flt_val))
+	}
+	return out if fits(out.int_val, t) else nil
 }
 
 // Operators.
@@ -508,11 +538,11 @@ check_binary :: proc(ctx: ^Ctx, n: ^ast.Binary_Expr, hint: ^Type) -> ^Expr {
 	b: ^Expr
 	if _, implicit := n.left.derived.(^ast.Implicit_Selector_Expr); implicit && a.kind == .Invalid { return a }
 	b = check_expr(ctx, n.right, a.type if a.kind != .Invalid && !is_untyped(a.type) else inner)
-	return binary(ctx, n, op, n.op.text, a, b)
+	return binary(ctx, n, op, n.op.text, a, b, inner)
 }
 
 @(private)
-binary :: proc(ctx: ^Ctx, n: ^ast.Node, op: Op, text: string, a, b: ^Expr) -> ^Expr {
+binary :: proc(ctx: ^Ctx, n: ^ast.Node, op: Op, text: string, a, b: ^Expr, hint: ^Type = nil) -> ^Expr {
 	a, b := a, b
 	if a.kind == .Invalid || b.kind == .Invalid { return bad(ctx, n) }
 	span := tree.node_span(ctx.file, n)
@@ -539,8 +569,13 @@ binary :: proc(ctx: ^Ctx, n: ^ast.Node, op: Op, text: string, a, b: ^Expr) -> ^E
 			}
 			return out
 		}
-		if is_untyped(a.type) { a = convert(ctx, a, t_int) }
+		// An untyped operand takes the type of its context; what is shifted out is lost either way.
+		if is_untyped(a.type) { a = convert(ctx, a, hint if hint != nil && hint.kind == .Int else t_int) }
 		if is_untyped(b.type) { b = convert(ctx, b, t_int) }
+		if a.kind == .Const_Int && b.kind == .Const_Int && b.int_val < 64 && abs(a.int_val) <= 1<<62 {
+			v := a.int_val << uint(b.int_val) if op == .Shl else a.int_val >> uint(b.int_val)
+			if fits(v, a.type) { return new_clone(Expr{kind = .Const_Int, type = a.type, span = span, int_val = v}) }
+		}
 		return new_clone(Expr{kind = .Binary, type = a.type, span = span, a = a, b = b, op = op})
 	}
 	t := unify_operands(ctx, n, &a, &b)
@@ -555,7 +590,7 @@ binary :: proc(ctx: ^Ctx, n: ^ast.Node, op: Op, text: string, a, b: ^Expr) -> ^E
 		#partial switch t.kind {
 		case .Bool, .Int, .Float, .Rune, .String, .Enum, .Untyped_Int, .Untyped_Float, .Untyped_Rune: ok = true
 		case .Pointer, .Multi_Pointer, .Rawptr, .Cstring, .Proc: ok = true
-		case .Union, .Dynamic, .Slice: ok = a.kind == .Zero || b.kind == .Zero // `== nil`
+		case .Union, .Dynamic, .Slice: ok = (a.kind == .Zero || b.kind == .Zero) && !t.no_nil // `== nil`
 		}
 	case .Lt, .Gt, .Lt_Eq, .Gt_Eq:
 		result = t_bool

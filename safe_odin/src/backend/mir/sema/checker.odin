@@ -34,6 +34,7 @@ Entity :: struct {
 	link_name:  string,
 	is_test:    bool,
 	is_private: bool,
+	file_only:  bool, // @(private="file")
 	read_only:  bool, // @(rodata) global
 }
 
@@ -59,9 +60,17 @@ Ctx :: struct {
 	unsafe:      int,
 	foreign_sig: bool, // inside a foreign block, whose signatures are C's
 	vendored:    bool,
+	link_prefix: string, // of a foreign block
+	all_private: bool,   // likewise
 	loops:       [dynamic]Loop,
 	in_defer:    bool,
+	owner:       string, // cname that literals inside a default argument are named after
 }
+
+// Limits on what one program may ask of the compiler's own stack and memory.
+MAX_DEPTH  :: 400 // nested expressions, types and blocks
+MAX_GENERIC :: 100 // generic instantiations leading to one another
+MAX_SIZE   :: i64(1)<<32 - 1 // of one value, the C backend's limit
 
 Package_Info :: struct {
 	pkg:      ^Package,
@@ -80,7 +89,23 @@ Checker :: struct {
 	infos:     map[^Package]^Package_Info,
 	builtins:  map[string]^Entity,
 	instances: map[string]^Proc_Inst,
+	depth:     int, // of nested expressions, types and blocks being checked
+	structs:   int, // of nested parametric types being resolved
 }
+
+// Counts one more level of nesting. Every `enter` that succeeds needs a `leave`.
+@(private)
+enter :: proc(ctx: ^Ctx, n: ^ast.Node) -> bool {
+	if ctx.c.depth >= MAX_DEPTH {
+		help(err(ctx, n, "E0658", fmt.aprintf("code nested more than %d levels deep: not supported by Safe Odin", MAX_DEPTH), "too deep"), "name intermediate results, or move the inner part into a procedure")
+		return false
+	}
+	ctx.c.depth += 1
+	return true
+}
+
+@(private)
+leave :: proc(ctx: ^Ctx) { ctx.c.depth -= 1 }
 
 make_checker :: proc(sink: ^Sink, debug: bool) -> ^Checker {
 	init_universe()
@@ -157,6 +182,10 @@ declare_stmt :: proc(ctx: ^Ctx, s: ^ast.Stmt) {
 		inner := new_clone(ctx^)
 		inner.foreign_sig = true
 		inner.vendored = is_vendored(ctx.file, d.foreign_library)
+		check_attributes(ctx, d.attributes[:], {"private", "link_prefix", "default_calling_convention"})
+		_, inner.all_private = has_attribute(d.attributes[:], "private")
+		inner.link_prefix, _ = has_attribute(d.attributes[:], "link_prefix")
+		if abi, given := has_attribute(d.attributes[:], "default_calling_convention"); given && abi != "c" { unsupported(ctx, d, "calling conventions other than `c`") }
 		if block, ok := d.body.derived.(^ast.Block_Stmt); ok {
 			for x in block.stmts { declare_stmt(inner, x) }
 		}
@@ -214,8 +243,30 @@ has_attribute :: proc(attributes: []^ast.Attribute, name: string) -> (value: str
 	return
 }
 
+// An attribute that is not understood could change what the program means, so it is never skipped.
+@(private)
+check_attributes :: proc(ctx: ^Ctx, attributes: []^ast.Attribute, known: []string) {
+	for a in attributes {
+		for e in a.elems {
+			name := e
+			if fv, valued := e.derived.(^ast.Field_Value); valued { name = fv.field }
+			id, ok := name.derived.(^ast.Ident)
+			if ok && slice.contains(known, id.name) { continue }
+			unsupported(ctx, e, fmt.aprintf("attribute `%s` here", id.name) if ok else "this attribute")
+		}
+	}
+}
+
 @(private)
 declare_values :: proc(ctx: ^Ctx, d: ^ast.Value_Decl) {
+	is_proc := false
+	if len(d.values) > 0 { _, is_proc = d.values[0].derived.(^ast.Proc_Lit) }
+	switch {
+	case ctx.foreign_sig: check_attributes(ctx, d.attributes[:], {"private", "link_name"})
+	case d.is_mutable:    check_attributes(ctx, d.attributes[:], {"private", "rodata"})
+	case is_proc:         check_attributes(ctx, d.attributes[:], {"private", "test"})
+	case:                 check_attributes(ctx, d.attributes[:], {"private"})
+	}
 	for name, i in d.names {
 		id, ok := name.derived.(^ast.Ident)
 		if !ok {
@@ -236,7 +287,10 @@ declare_values :: proc(ctx: ^Ctx, d: ^ast.Value_Decl) {
 			}
 			e.expr = d.values[i]
 		}
-		_, e.is_private = has_attribute(d.attributes[:], "private")
+		scope: string
+		scope, e.is_private = has_attribute(d.attributes[:], "private")
+		e.file_only = scope == "file"
+		e.is_private ||= ctx.all_private
 		_, e.read_only  = has_attribute(d.attributes[:], "rodata")
 		_, e.is_test    = has_attribute(d.attributes[:], "test")
 		e.link_name, _  = has_attribute(d.attributes[:], "link_name")
@@ -245,6 +299,13 @@ declare_values :: proc(ctx: ^Ctx, d: ^ast.Value_Decl) {
 			if ctx.foreign_sig { unsupported(ctx, name, "foreign variables") }
 		} else {
 			classify(e, ctx)
+			if ctx.foreign_sig {
+				if e.kind == .Const { unsupported(ctx, name, "constants in a `foreign` block"); continue }
+				if e.generic { unsupported(ctx, name, "generic declarations in a `foreign` block"); continue }
+				if e.kind == .Proc && e.lit.body != nil {
+					help(err(ctx, name, "E0308", fmt.aprintf("foreign procedure `%s` has a body", e.name), "the C library defines it"), "end the declaration with `---`")
+				}
+			}
 		}
 		if id.name == "_" { continue }
 		if old, dup := ctx.info.entities[id.name]; dup {
@@ -330,14 +391,19 @@ lookup :: proc(ctx: ^Ctx, name: string, at: ^ast.Node) -> ^Entity {
 		if e, ok := s.names[name]; ok {
 			if crossed && e.kind == .Local {
 				help(err(ctx, at, "E0434", fmt.aprintf("procedure literals cannot capture the local `%s`", name), "belongs to the enclosing procedure"), "pass it as a parameter")
-				return nil
+				return new_clone(Entity{kind = .Const, name = name, span = e.span, type = t_invalid, value = bad(ctx, at), state = .Resolved})
 			}
 			return e
 		}
 		crossed ||= s.boundary
 	}
 	if e, ok := ctx.info.imports[ctx.file][name]; ok { return e }
-	if e, ok := ctx.info.entities[name]; ok { return e }
+	if e, ok := ctx.info.entities[name]; ok {
+		if e.file_only && e.ctx.file != ctx.file {
+			label(err(ctx, at, "E0603", fmt.aprintf("`%s` is private to another file of this package", name), "private"), e.span, "declared private here")
+		}
+		return e
+	}
 	if e, ok := ctx.c.builtins[name]; ok { return e }
 	return nil
 }
@@ -436,17 +502,12 @@ resolve :: proc(c: ^Checker, e: ^Entity) {
 		ctx.foreign_sig = saved
 		e.inst = new_clone(Proc_Inst{entity = e, pkg = e.pkg, name = e.name, cname = e.cname, type = e.type, lit = e.lit, outer = ctx, span = e.span, is_foreign = e.is_foreign})
 		if e.is_foreign {
-			e.inst.link_name = e.link_name if e.link_name != "" else e.name
+			e.inst.link_name = e.link_name if e.link_name != "" else strings.concatenate({ctx.link_prefix, e.name})
 			e.inst.vendored = e.vendored
+			e.inst.c_source = c_source_of(e.pkg, e.inst.link_name) if e.vendored else -1
+			for p in e.type.params { check_by_value(c, e, p.type, p.span) }
+			check_by_value(c, e, e.type.result, e.span)
 			e.inst.checked = true
-			for p in e.type.params {
-				if !is_scalar(p.type) || p.type.kind == .String || p.type.kind == .Slice || p.mode != .None {
-					error(c.sink, "E0308", p.span, fmt.aprintf("`%s` cannot be passed to C", p.type.name), "use integers, floats, `cstring` or raw pointers")
-				}
-			}
-			if r := e.type.result; r.kind != .Void && (!is_scalar(r) || r.kind == .String || r.kind == .Slice) {
-				error(c.sink, "E0308", e.span, fmt.aprintf("`%s` cannot be returned from C", r.name), "")
-			}
 		}
 	case .Const:
 		target := entity_of(ctx, e.expr, true)
@@ -485,7 +546,11 @@ resolve :: proc(c: ^Checker, e: ^Entity) {
 			if v.kind != .Invalid && !is_static(v) { err(ctx, e.expr, "E0435", "a global's initial value must be a compile-time constant", "evaluated at run time") }
 			e.value, e.type = v, v.type
 		}
-		if needs_drop(e.type) || has_borrow(e.type) {
+		if is_pending(e.type) {
+			error(c.sink, "E0391", e.span, fmt.aprintf("the type `%s` of this global depends on the global itself", e.type.name), "cycle")
+			e.type = t_invalid
+			e.value = nil
+		} else if needs_drop(e.type) || has_borrow(e.type) {
 			help(error(c.sink, "E0277", e.span, fmt.aprintf("a global cannot own or borrow memory: `%s`", e.type.name), "never dropped, and visible to every thread"),
 				"create the value in `main` and pass it down")
 		}
@@ -574,6 +639,21 @@ is_type :: proc(ctx: ^Ctx, n: ^ast.Expr) -> bool {
 }
 
 resolve_type :: proc(ctx: ^Ctx, n: ^ast.Expr) -> ^Type {
+	if !enter(ctx, n) { return t_invalid }
+	defer leave(ctx)
+	return resolve_type_inner(ctx, n)
+}
+
+// Whether the backend can lay out a value of this type.
+@(private)
+check_size :: proc(ctx: ^Ctx, span: Span, t: ^Type) -> bool {
+	if size, _ := layout(t); size <= MAX_SIZE { return true }
+	error(ctx.c.sink, "E0308", span, fmt.aprintf("values of type `%s` are too large", t.name), "limited to 4 GiB")
+	return false
+}
+
+@(private)
+resolve_type_inner :: proc(ctx: ^Ctx, n: ^ast.Expr) -> ^Type {
 	raw :: proc(ctx: ^Ctx, n: ^ast.Expr, name: string) { if !ctx.foreign_sig { need_unsafe(ctx, n, fmt.aprintf("raw pointer type `%s`", name), "raw pointers are not tracked by the borrow checker") } }
 	#partial switch x in n.derived {
 	case ^ast.Paren_Expr: return resolve_type(ctx, x.expr)
@@ -623,7 +703,8 @@ resolve_type :: proc(ctx: ^Ctx, n: ^ast.Expr) -> ^Type {
 			err(ctx, x.len, "E0308", "array length must be a non-negative integer constant", "not a valid length")
 			return t_invalid
 		}
-		return array_of(elem, i64(count.int_val))
+		t := array_of(elem, i64(count.int_val))
+		return t if check_size(ctx, tree.node_span(ctx.file, n), t) else t_invalid
 	case ^ast.Dynamic_Array_Type:
 		if x.tag != nil { unsupported(ctx, n, "tagged array types"); return t_invalid }
 		elem := resolve_type(ctx, x.elem)
@@ -672,6 +753,7 @@ resolve_named_type :: proc(ctx: ^Ctx, e: ^Entity, n: ^ast.Expr, name, cname: str
 		// Publish the type first, so fields can refer back to it through a dynamic array.
 		t := intern({kind = .Struct, name = name, cname = cname, entity = e, args = args})
 		e.type = t
+		t.pending = true
 		fields: [dynamic]Field
 		seen: map[string]Span
 		if x.fields != nil {
@@ -687,12 +769,13 @@ resolve_named_type :: proc(ctx: ^Ctx, e: ^Entity, n: ^ast.Expr, name, cname: str
 				}
 			}
 		}
-		t.fields = fields[:]
+		t.fields, t.pending = fields[:], false
 		reject_infinite(ctx, e, t)
 	case ^ast.Union_Type:
 		if x.poly_params != nil || x.align != nil || x.kind == .shared_nil { unsupported(ctx, n, "this kind of union") }
 		t := intern({kind = .Union, name = name, cname = cname, entity = e, no_nil = x.kind == .no_nil})
 		e.type = t
+		t.pending = true
 		variants: [dynamic]^Type
 		for v in x.variants {
 			vt := resolve_type(ctx, v)
@@ -700,7 +783,7 @@ resolve_named_type :: proc(ctx: ^Ctx, e: ^Entity, n: ^ast.Expr, name, cname: str
 			append(&variants, vt)
 		}
 		if t.no_nil && len(variants) < 2 { err(ctx, n, "E0308", "a `#no_nil` union needs at least two variants", "") }
-		t.variants = variants[:]
+		t.variants, t.pending = variants[:], false
 		reject_infinite(ctx, e, t)
 	case ^ast.Enum_Type:
 		t := intern({kind = .Enum, name = name, cname = cname, entity = e, bits = 64, signed = true})
@@ -712,19 +795,24 @@ resolve_named_type :: proc(ctx: ^Ctx, e: ^Entity, n: ^ast.Expr, name, cname: str
 		members: [dynamic]Enum_Member
 		seen: map[string]Span
 		next := i128(0)
+		// Later members may be defined in terms of earlier ones.
+		ectx := new_clone(ctx^)
+		ectx.scope = new_clone(Scope{parent = ctx.scope})
 		for f in x.fields {
 			id: ^ast.Ident
 			#partial switch y in f.derived {
 			case ^ast.Ident: id = y
 			case ^ast.Field_Value:
 				id, _ = y.field.derived.(^ast.Ident)
-				v := check_expr(ctx, y.value, t_int)
+				v := check_expr(ectx, y.value, t_int)
 				if v.kind == .Const_Int { next = v.int_val } else if v.kind != .Invalid { err(ctx, y.value, "E0435", "enum values must be integer constants", "") }
 			}
 			if id == nil { continue }
 			seen_name(ctx, &seen, id.name, tree.node_span(ctx.file, f))
 			if !fits(next, t) { err(ctx, f, "E0308", fmt.aprintf("enum value %d does not fit its backing type", next), "") }
 			append(&members, Enum_Member{id.name, next})
+			value := new_clone(Expr{kind = .Const_Int, type = t_untyped_int, int_val = next})
+			ectx.scope.names[id.name] = new_clone(Entity{kind = .Const, name = id.name, type = value.type, value = value, state = .Resolved})
 			next += 1
 		}
 		t.members = members[:]
@@ -740,6 +828,8 @@ reject_infinite :: proc(ctx: ^Ctx, e: ^Entity, t: ^Type) {
 	visited: [dynamic]^Type
 	if contains_by_value(t, t, &visited) {
 		help(error(ctx.c.sink, "E0072", e.span, fmt.aprintf("`%s` contains itself and would have infinite size", t.name), "recursive without indirection"), "store the inner values in a `[dynamic]` array")
+		t.fields, t.variants = nil, nil
+	} else if !check_size(ctx, e.span, t) {
 		t.fields, t.variants = nil, nil
 	}
 }
@@ -786,7 +876,35 @@ resolve_signature :: proc(ctx: ^Ctx, n: ^ast.Proc_Type) -> ^Type {
 			if .Ellipsis in f.flags || .C_Vararg in f.flags { unsupported(ctx, f, "variadic parameters") }
 		}
 	}
-	return proc_type(params[:], resolve_results(ctx, n))
+	result := resolve_results(ctx, n)
+	if ctx.foreign_sig {
+		for &p in params {
+			why := foreign_mismatch(p.type)
+			if p.mode != .None { why = "C has no parameter modes; declare a raw pointer" }
+			if p.type.kind == .Array { why = "C passes arrays as pointers to their first element; use `[^]T`, or wrap the array in a struct" }
+			if why != "" { help(error(ctx.c.sink, "E0308", p.span, fmt.aprintf("`%s` cannot be passed to C", p.type.name), "has no C counterpart"), why) }
+			// C passes structs by value, so the callee gets its own copy.
+			if !is_scalar(p.type) { p.mode = .Sink }
+		}
+		why := "C cannot return arrays" if result.kind == .Array else "" if result.kind == .Void else foreign_mismatch(result)
+		if why != "" { help(error(ctx.c.sink, "E0308", tree.node_span(ctx.file, n), fmt.aprintf("`%s` cannot be returned from C", result.name), "has no C counterpart"), why) }
+	}
+	return proc_type(params[:], result)
+}
+
+// A struct crosses over by value only if C's own declaration is at hand: the generated call goes
+// through it, and the C compiler compares the two layouts.
+@(private)
+check_by_value :: proc(c: ^Checker, e: ^Entity, t: ^Type, span: Span) {
+	if t.kind != .Struct { return }
+	name := t.entity.link_name if t.entity.link_name != "" else t.name
+	if e.inst.c_source < 0 {
+		help(error(c.sink, "E0308", span, fmt.aprintf("`%s` can only be passed by value to C code of this package", t.name), fmt.aprintf("`%s` is not defined in a vendored C file", e.inst.link_name)),
+			"pass a pointer, or call a small wrapper in a `.c` file next to this one")
+	} else if t.entity.link_name == "" && c_type_of(e.pkg, name) == "" {
+		label(help(error(c.sink, "E0308", span, fmt.aprintf("cannot tell which C type `%s` stands for", t.name), "needs the C declaration to check the layout"),
+			"name it as C does, or say so at its declaration: `@(link_name=\"struct point\")`"), t.entity.span, "declared here")
+	}
 }
 
 @(private)

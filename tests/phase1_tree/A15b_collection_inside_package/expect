@@ -1,0 +1,3 @@
+run -collection:deep=app/a app
+E0101
+ --> app/main.odin:5:8

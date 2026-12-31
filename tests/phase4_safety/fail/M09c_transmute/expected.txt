@@ -1,0 +1,10 @@
+    Checking m09c_transmute
+error[E0133]: `transmute` requires an `unsafe` block
+ --> tests/phase4_safety/fail/M09c_transmute/main.odin:6:7
+  |
+6 |     y := transmute(u64)x
+  |          ^^^^^^^^^^^^^^^ reinterprets the bits of a value
+  |
+  = help: wrap the operation in `unsafe { ... }` and uphold its safety requirements by hand
+
+error: aborting due to 1 previous error

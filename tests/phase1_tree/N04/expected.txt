@@ -1,0 +1,10 @@
+error[E0101]: cross-branch reference forbidden: `../../c/d`
+ --> tests/phase1_tree/N04/app/a/b/b.odin:3:8
+  |
+3 | import "../../c/d"
+  |        ^^^^^^^^^^^ this package is in another branch of the tree
+  |
+  = note: `app.a.b` may only import its own subpackages, its manifest dependencies and `std:`/`base:`
+  = help: let `app` import both packages and wire them together with parameters, procedure values or `$T`
+
+error: aborting due to 1 previous error

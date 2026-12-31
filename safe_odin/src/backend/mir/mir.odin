@@ -92,6 +92,8 @@ Stmt :: struct {
 	keep:       []Local_Id, // borrows that must stay alive up to this statement
 	builtin:    Builtin,
 	expr:       ^Expr, // Builtin: flags of the source expression
+	lending:    bool,  // Bounds_Check: guards a place that is about to be lent as `inout`
+	fixed:      bool,  // Bounds_Check: of an array, whose length is part of its type
 	overwrites: bool,  // Drop: of the old value in an assignment
 	edge:       bool,  // Drop: inserted because another path moved the value
 }

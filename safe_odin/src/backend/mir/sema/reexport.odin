@@ -22,3 +22,7 @@ Dependency   :: tree.Dependency
 load_tree    :: tree.load
 tree_path    :: tree.tree_path
 normalize    :: tree.normalize
+c_source_of  :: tree.c_source_of
+c_type_of    :: tree.c_type_of
+c_shared     :: tree.c_shared
+mount_path   :: tree.mount_path

@@ -1,0 +1,3 @@
+check app
+E0101
+ --> app/a/src/a.odin:3:8

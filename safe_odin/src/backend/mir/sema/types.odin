@@ -52,6 +52,8 @@ Type :: struct {
 	args:     []^Type,       // of a parametric struct
 	mut:      bool,          // Ref
 
+	pending:  bool,          // its fields or variants are still being resolved
+
 	drop_known, drop_result:     bool,
 	borrow_known, borrow_result: bool,
 }
@@ -193,6 +195,50 @@ is_raw :: proc(t: ^Type) -> bool {
 	return false
 }
 
+// Why a type has no counterpart in C, or "". Structs are laid out as C does it, so one made of
+// fitting fields fits.
+foreign_mismatch :: proc(t: ^Type) -> string {
+	check :: proc(t: ^Type, visited: ^[dynamic]^Type) -> string {
+		for v in visited { if v == t { return "" } }
+		append(visited, t)
+		#partial switch t.kind {
+		case .String:  return "use a `cstring`, or a pointer and a length"
+		case .Slice, .Dynamic: return "pass `raw_data(x)` and `len(x)`"
+		case .Union:   return "a tagged union is laid out by this compiler only"
+		case .Thread:  return "a thread belongs to this program's runtime"
+		case .Tuple:   return "C returns a single value"
+		case .Array:
+			if t.count == 0 { return "C has no empty arrays" }
+			return check(t.elem, visited)
+		case .Struct:
+			if len(t.fields) == 0 && !t.pending { return "C has no empty structs" }
+			for f in t.fields {
+				if why := check(f.type, visited); why != "" { return fmt.aprintf("field `%s`: %s", f.name, why) }
+			}
+		case .Proc:
+			for p in t.params {
+				if !is_scalar(p.type) { return "callbacks take structs by pointer" }
+				if why := check(p.type, visited); why != "" { return why }
+			}
+			if t.result.kind != .Void && !is_scalar(t.result) { return "callbacks return structs through a pointer" }
+			if t.result.kind != .Void { return check(t.result, visited) }
+		}
+		return ""
+	}
+	visited: [dynamic]^Type
+	return check(t, &visited)
+}
+
+has_raw :: proc(t: ^Type) -> bool {
+	visited: [dynamic]^Type
+	return any_component(t, is_raw, &visited)
+}
+
+has_cstring :: proc(t: ^Type) -> bool {
+	visited: [dynamic]^Type
+	return any_component(t, proc(t: ^Type) -> bool { return t.kind == .Cstring }, &visited)
+}
+
 // Passed in registers: an `in` parameter of such a type is a copy, not a pointer to the caller's place.
 is_scalar :: proc(t: ^Type) -> bool {
 	#partial switch t.kind {
@@ -218,12 +264,41 @@ any_component :: proc(t: ^Type, test: proc(t: ^Type) -> bool, visited: ^[dynamic
 	return false
 }
 
+// Whether what `t` consists of is not fully known yet, because a declaration is in the middle of being resolved.
+is_pending :: proc(t: ^Type) -> bool {
+	visited: [dynamic]^Type
+	return any_component(t, proc(t: ^Type) -> bool { return t.pending }, &visited)
+}
+
+// Whether a value of type `holder` could contain a slice of memory that belongs to a `target`.
+can_point_into :: proc(holder, target: ^Type) -> bool {
+	// The element types of either the slices in `t` or the arrays it owns.
+	elements :: proc(t: ^Type, slices: bool, out, visited: ^[dynamic]^Type) {
+		for v in visited { if v == t { return } }
+		append(visited, t)
+		#partial switch t.kind {
+		case .Array, .Dynamic:
+			if !slices { append(out, t.elem) }
+			elements(t.elem, slices, out, visited)
+		case .Slice:
+			if slices { append(out, t.elem); elements(t.elem, slices, out, visited) }
+		case .Struct, .Tuple: for f in t.fields { elements(f.type, slices, out, visited) }
+		case .Union: for v in t.variants { elements(v, slices, out, visited) }
+		}
+	}
+	held, stored, seen, seen_stored: [dynamic]^Type
+	elements(holder, true, &held, &seen)
+	elements(target, false, &stored, &seen_stored)
+	for h in held { for x in stored { if h == x { return true } } }
+	return false
+}
+
 // Owned values: they have exactly one owner and are dropped when it goes out of scope.
 needs_drop :: proc(t: ^Type) -> bool {
 	if !t.drop_known {
 		visited: [dynamic]^Type
 		t.drop_result = any_component(t, proc(t: ^Type) -> bool { return t.kind == .Dynamic || t.kind == .Thread }, &visited)
-		t.drop_known = true
+		t.drop_known = t.drop_result || !is_pending(t)
 	}
 	return t.drop_result
 }
@@ -233,7 +308,7 @@ has_borrow :: proc(t: ^Type) -> bool {
 	if !t.borrow_known {
 		visited: [dynamic]^Type
 		t.borrow_result = any_component(t, proc(t: ^Type) -> bool { return t.kind == .Slice || t.kind == .Ref }, &visited)
-		t.borrow_known = true
+		t.borrow_known = t.borrow_result || !is_pending(t)
 	}
 	return t.borrow_result
 }

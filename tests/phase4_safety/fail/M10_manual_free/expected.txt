@@ -1,0 +1,10 @@
+    Checking m10_manual_free
+error[E0133]: manual deallocation is forbidden in safe code
+ --> tests/phase4_safety/fail/M10_manual_free/main.odin:6:2
+  |
+6 |     delete(buf)
+  |     ^^^^^^^^^^^ `delete` requires an `unsafe` block
+  |
+  = help: remove this call: owned values are freed automatically when their scope ends
+
+error: aborting due to 1 previous error

@@ -2,13 +2,15 @@ package mir
 
 import "core:fmt"
 
-// A leaf is the smallest part of a local whose ownership is tracked: a struct is split into the
-// fields that own something, everything else that owns something is one leaf.
+// A leaf is the smallest part of an owning local that is tracked on its own: a struct is split into its
+// fields, everything else is one leaf. A plain leaf owns nothing, so it is never dropped, but once it
+// moved away with the struct around it, it is gone all the same.
 @(private)
 Leaf :: struct {
 	local: Local_Id,
 	deref: bool, // of an `inout` parameter: what the caller lent
 	path:  []int,
+	plain: bool,
 }
 
 @(private)
@@ -24,13 +26,20 @@ Moves :: struct {
 
 @(private)
 add_leaves :: proc(m: ^Moves, l: Leaf, t: ^Type) {
-	if !needs_drop(t) { return }
+	if !needs_drop(t) {
+		if len(l.path) == 0 { return }
+		plain := l
+		plain.plain = true
+		append(&m.of[l.local], len(m.leaves))
+		append(&m.leaves, plain)
+		return
+	}
 	if t.kind == .Struct || t.kind == .Tuple {
 		for f, i in t.fields {
 			path := make([]int, len(l.path)+1)
 			copy(path, l.path)
 			path[len(l.path)] = i
-			add_leaves(m, {l.local, l.deref, path}, f.type)
+			add_leaves(m, {local = l.local, deref = l.deref, path = path}, f.type)
 		}
 		return
 	}
@@ -138,14 +147,14 @@ elaborate_drop :: proc(m: ^Moves, s: Stmt, state: Bits, out: ^[dynamic]Stmt) {
 	if s.place.local == GLOBAL { append(out, s); return }
 	total, held := 0, 0
 	for i in m.of[s.place.local] {
-		if relate(m.leaves[i], s.place) != .Covers { continue }
+		if m.leaves[i].plain || relate(m.leaves[i], s.place) != .Covers { continue }
 		total += 1
 		if has(state, i) { held += 1 }
 	}
 	// Without leaves of its own the place is an element or payload; its owner was checked to be whole.
 	if held == total { append(out, s); return }
 	for i in m.of[s.place.local] {
-		if relate(m.leaves[i], s.place) == .Covers && has(state, i) {
+		if !m.leaves[i].plain && relate(m.leaves[i], s.place) == .Covers && has(state, i) {
 			d := s
 			d.place = leaf_place(m.leaves[i])
 			append(out, d)
@@ -169,7 +178,7 @@ insert_edge_drops :: proc(m: ^Moves, entry, exit: []Bits) {
 		for p in m.preds[i] {
 			at := Block_Id(-1)
 			for l, k in m.leaves {
-				if !has(exit[p], k) || has(entry[i], k) { continue }
+				if l.plain || !has(exit[p], k) || has(entry[i], k) { continue }
 				if at < 0 { at = split_edge(m.body, p, Block_Id(i)) }
 				span := m.body.blocks[p].term.span
 				if span.file == "" { span = m.body.locals[l.local].span }
@@ -234,6 +243,7 @@ Move_Site :: struct {
 	place: Place,
 	found: bool,
 	held:  bool, // on some other path the value is still there
+	block: Block_Id,
 	same:  bool, // it is the very access that fails: the loop came around
 }
 
@@ -255,7 +265,7 @@ find_move :: proc(m: ^Moves, leaf: int, block: Block_Id, index: int) -> (site: M
 				if a.place.local != m.leaves[leaf].local || relate(m.leaves[leaf], a.place) != .Covers { continue }
 				#partial switch a.kind {
 				case .Move:
-					if !site.found { site.span, site.place, site.found, site.same = a.span, a.place, true, it.block == block && j == index }
+					if !site.found { site.span, site.place, site.found, site.block, site.same = a.span, a.place, true, it.block, it.block == block && j == index }
 					stopped = true
 					break scan
 				case .Write:
@@ -276,6 +286,21 @@ find_move :: proc(m: ^Moves, leaf: int, block: Block_Id, index: int) -> (site: M
 	return
 }
 
+// Whether control can come from the end of `from` back to `to`.
+@(private)
+leads_to :: proc(body: ^Body, from, to: Block_Id) -> bool {
+	seen := make([]bool, len(body.blocks))
+	queue := make([dynamic]Block_Id)
+	append(&queue, from)
+	for q := 0; q < len(queue); q += 1 {
+		for t in body.blocks[queue[q]].term.targets {
+			if t == to { return true }
+			if !seen[t] { seen[t] = true; append(&queue, t) }
+		}
+	}
+	return false
+}
+
 @(private)
 report_moved :: proc(m: ^Moves, a: Access, leaf: int, block: Block_Id, index: int) {
 	if m.reported[a.place.local] { return }
@@ -284,7 +309,7 @@ report_moved :: proc(m: ^Moves, a: Access, leaf: int, block: Block_Id, index: in
 	name := describe(m.body, a.place)
 	l := m.body.locals[a.place.local]
 	partial := site.found && len(site.place.proj) > len(a.place.proj)
-	previous := site.found && (site.same || a.span.start <= site.span.start)
+	previous := site.found && (site.same || a.span.start <= site.span.start && leads_to(m.body, block, site.block))
 	verb := "moved" if a.kind == .Move else "borrowed" if a.kind == .Borrow || a.kind == .Borrow_Mut else "used"
 	d: ^Diagnostic
 	moved_text := "value moved here"

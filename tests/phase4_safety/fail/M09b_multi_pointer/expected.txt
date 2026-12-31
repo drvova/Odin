@@ -1,0 +1,18 @@
+    Checking m09b_multi_pointer
+error[E0133]: raw pointer type `[^]T` requires an `unsafe` block
+  --> tests/phase4_safety/fail/M09b_multi_pointer/main.odin:10:5
+   |
+10 |     q: [^]int
+   |        ^^^^^^ raw pointers are not tracked by the borrow checker
+   |
+   = help: wrap the operation in `unsafe { ... }` and uphold its safety requirements by hand
+
+error[E0133]: indexing a multi-pointer requires an `unsafe` block
+  --> tests/phase4_safety/fail/M09b_multi_pointer/main.odin:11:7
+   |
+11 |     y := q[1]
+   |          ^^^^ its length is unknown, so this cannot be bounds-checked
+   |
+   = help: wrap the operation in `unsafe { ... }` and uphold its safety requirements by hand
+
+error: aborting due to 2 previous errors

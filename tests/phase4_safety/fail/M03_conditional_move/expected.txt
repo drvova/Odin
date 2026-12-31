@@ -1,0 +1,16 @@
+    Checking m03_conditional_move
+error[E0382]: use of possibly moved value: `buf`
+  --> tests/phase4_safety/fail/M03_conditional_move/main.odin:11:7
+   |
+ 7 |     buf := make([dynamic]int, 4)
+   |     --- declared here; `[dynamic]int` is owned, so passing it on moves it
+...
+ 9 |         consume(sink buf)
+   |                      --- value moved here, on one of the paths
+...
+11 |     x := buf[0]
+   |          ^^^^^^ value used here, but possibly moved in branch
+   |
+   = help: borrow with `in` or `inout` instead of moving, or pass a `clone`
+
+error: aborting due to 1 previous error

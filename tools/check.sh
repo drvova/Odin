@@ -28,6 +28,13 @@ rc()  { cat "$WORK/$1.rc"; }
 
 # A diagnosed failure: exit status 1 (a crash of the compiler is >= 128) and exactly this code, nothing else.
 rejects() { [ "$(rc "$1")" = 1 ] && [ "$(grep -o '^error\[E[0-9]*\]' "$WORK/$1.err" | sort -u)" = "error[$2]" ]; }
+# snapshot <name> <file>: what run <name> reported is <file>, to the letter. UPDATE_SNAPSHOTS=1 rewrites the file.
+snapshot() {
+	sed "s|$ROOT|<root>|g" "$WORK/$1.err" >"$WORK/$1.snap"
+	[ -z "${UPDATE_SNAPSHOTS:-}" ] || cp "$WORK/$1.snap" "$2"
+	diff -u "$2" "$WORK/$1.snap" >"$WORK/snap.diff" 2>&1
+	want "$3" "$WORK/snap.diff" test $? = 0 -a "$(rc "$1")" = 1
+}
 passes()  { [ "$(rc "$1")" = 0 ] && ! grep -q '^error' "$WORK/$1.err"; }
 
 build_compiler() {
@@ -38,12 +45,23 @@ build_compiler() {
 
 source "$ROOT/tools/check_phases.sh"
 
+# Phases share nothing but the compiler, so they run side by side, each in a directory of its own.
+run_phase() {
+	WORK="$WORK/p$1"; mkdir "$WORK"; export ODIN_CACHE_DIR="$WORK/cache"
+	echo "Phase $1"
+	"phase$1"
+	echo "  phase $1: $PASS passed, $FAIL failed (${SECONDS}s)"
+	echo "$PASS $FAIL" >"$WORK.count"
+}
+
 build_compiler
-for phase in ${@:-1 2 3 4 5 6}; do
-	echo "Phase $phase"
-	p0=$PASS f0=$FAIL
-	"phase$phase"
-	echo "  phase $phase: $((PASS-p0)) passed, $((FAIL-f0)) failed"
+PHASES=${@:-1 2 3 4 5 6}
+for phase in $PHASES; do ( trap - EXIT; SECONDS=0; run_phase "$phase" ) >"$WORK/p$phase.log" 2>&1 & done
+wait
+for phase in $PHASES; do
+	cat "$WORK/p$phase.log"
+	read -r p f <"$WORK/p$phase.count" || { echo "  FAIL  phase $phase did not finish"; p=0 f=1; }
+	PASS=$((PASS+p)) FAIL=$((FAIL+f))
 done
 echo "total: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

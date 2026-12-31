@@ -1,0 +1,4 @@
+run -collection:self=app app
+E0101
+ --> app/main.odin:5:8
+bypasses the package that owns it

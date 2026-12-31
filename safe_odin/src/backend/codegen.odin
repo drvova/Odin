@@ -15,7 +15,7 @@ Item :: struct {
 	name:    string,
 	note:    string, // Test: name shown to the user; Foreign: symbol to link against
 	text:    string,
-	vendored: bool,  // Foreign: defined by the package's own C sources
+	origin:  int,    // Foreign: 0 for a library, 1+i for C source i of the package, -1 for one of them
 }
 
 // The generated code of one package. It refers to its own place in the tree only through two
@@ -58,7 +58,7 @@ c23_backend :: proc() -> Codegen_Backend {
 write_fragment :: proc(f: Fragment) -> string {
 	b := strings.builder_make()
 	for it in f.items {
-		fmt.sbprintf(&b, "%d %d %d %d %d\n", int(it.section), int(it.vendored), len(it.name), len(it.note), len(it.text))
+		fmt.sbprintf(&b, "%d %d %d %d %d\n", int(it.section), it.origin, len(it.name), len(it.note), len(it.text))
 		strings.write_string(&b, it.name)
 		strings.write_string(&b, it.note)
 		strings.write_string(&b, it.text)
@@ -77,7 +77,7 @@ read_fragment :: proc(text: string) -> (f: Fragment, ok: bool) {
 		n: [5]int
 		for p, i in parts { n[i] = strconv.parse_int(p) or_return }
 		if n[0] < 0 || n[0] > int(max(Section)) || n[2] < 0 || n[3] < 0 || n[4] < 0 || n[2]+n[3]+n[4] > len(rest) { return }
-		it := Item{section = Section(n[0]), vendored = n[1] != 0}
+		it := Item{section = Section(n[0]), origin = n[1]}
 		it.name = rest[:n[2]]
 		it.note = rest[n[2]:][:n[3]]
 		it.text = rest[n[2]+n[3]:][:n[4]]
@@ -98,8 +98,26 @@ home_prefix :: proc(p: ^Package) -> string {
 // Replaces every mention of the package's own place in the tree by placeholders. Child packages live
 // below it, so their symbols move along; it cannot mention anything else.
 unplace_text :: proc(p: ^Package, text: string) -> string {
-	s, _ := strings.replace_all(text, strings.concatenate({path_cname(p), "__"}), SELF + "__")
-	return s
+	self := strings.concatenate({path_cname(p), "__"})
+	b := strings.builder_make()
+	at := 0
+	for i := 0; i < len(text); {
+		switch {
+		case strings.has_prefix(text[i:], "'\"'"): i += 3
+		case text[i] == '"':
+			// What a string literal says is not a mention.
+			for i += 1; i < len(text) && text[i] != '"'; i += 1 { if text[i] == '\\' { i += 1 } }
+			i += 1
+		case strings.has_prefix(text[i:], self):
+			strings.write_string(&b, text[at:i])
+			strings.write_string(&b, SELF + "__")
+			i += len(self)
+			at = i
+		case: i += 1
+		}
+	}
+	strings.write_string(&b, text[min(at, len(text)):])
+	return strings.to_string(b)
 }
 
 // The inverse, for wherever the package is mounted now.

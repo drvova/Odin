@@ -27,9 +27,18 @@ check_literal :: proc(ctx: ^Ctx, n: ^ast.Basic_Lit) -> ^Expr {
 		}
 		e.kind, e.type, e.flt_val = .Const_Float, t_untyped_float, v
 	case .Rune:
-		s, ok := unescape(text[1:len(text)-1])
-		r, size := utf8.decode_rune_in_string(s)
-		if !ok || size != len(s) {
+		s, ok := text[1:len(text)-1], true
+		r: rune
+		size := 0
+		if len(s) > 2 && s[0] == '\\' {
+			// A numeric escape is the code point itself, not a byte of its encoding.
+			r, size, ok = numeric_escape(s)
+			ok &&= r <= utf8.MAX_RUNE && (r < 0xd800 || r > 0xdfff)
+		} else {
+			s, ok = unescape(s)
+			r, size = utf8.decode_rune_in_string(s)
+		}
+		if !ok || size == 0 || size != len(s) {
 			err(ctx, n, "E0308", "malformed rune literal", "")
 			return e
 		}
@@ -48,6 +57,22 @@ check_literal :: proc(ctx: ^Ctx, n: ^ast.Basic_Lit) -> ^Expr {
 	return e
 }
 
+// Reads `\xhh`, `\uhhhh`, `\Uhhhhhhhh` or `\ooo` at the start of `s`.
+@(private)
+numeric_escape :: proc(s: string) -> (r: rune, size: int, ok: bool) {
+	first, digits, base := 2, 0, 16
+	switch s[1] if len(s) > 1 else 0 {
+	case 'x': digits = 2
+	case 'u': digits = 4
+	case 'U': digits = 8
+	case '0'..='7': first, digits, base = 1, 3, 8
+	case: return
+	}
+	if len(s) < first+digits { return }
+	v, valid := strconv.parse_int(s[first:first+digits], base)
+	return rune(v), first+digits, valid && (base == 16 || v <= 255)
+}
+
 @(private)
 unescape :: proc(s: string) -> (out: string, ok: bool) {
 	if strings.index_byte(s, '\\') < 0 { return s, true }
@@ -59,7 +84,6 @@ unescape :: proc(s: string) -> (out: string, ok: bool) {
 		}
 		i += 1
 		if i >= len(s) { return }
-		digits := 0
 		switch s[i] {
 		case 'n':  strings.write_byte(&b, '\n')
 		case 't':  strings.write_byte(&b, '\t')
@@ -70,21 +94,10 @@ unescape :: proc(s: string) -> (out: string, ok: bool) {
 		case 'v':  strings.write_byte(&b, 11)
 		case 'e':  strings.write_byte(&b, 27)
 		case '\\', '"', '\'': strings.write_byte(&b, s[i])
-		case 'x': digits = 2
-		case 'u': digits = 4
-		case 'U': digits = 8
-		case '0'..='7':
-			if i+3 > len(s) { return }
-			v := strconv.parse_int(s[i:i+3], 8) or_return
-			strings.write_byte(&b, u8(v))
-			i += 2
-		case: return
-		}
-		if digits > 0 {
-			if i+1+digits > len(s) { return }
-			v := strconv.parse_int(s[i+1:i+1+digits], 16) or_return
-			if digits == 2 { strings.write_byte(&b, u8(v)) } else { strings.write_rune(&b, rune(v)) }
-			i += digits
+		case:
+			r, size := numeric_escape(s[i-1:]) or_return
+			if s[i] == 'u' || s[i] == 'U' { strings.write_rune(&b, r) } else { strings.write_byte(&b, u8(r)) }
+			i += size-2
 		}
 	}
 	return strings.to_string(b), true

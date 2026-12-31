@@ -1,0 +1,4 @@
+check app
+E0101
+ --> app/main.odin:4:8
+canonical path escapes `app/a`

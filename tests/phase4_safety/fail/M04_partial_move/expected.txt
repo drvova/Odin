@@ -1,0 +1,14 @@
+    Checking m04_partial_move
+error[E0381]: use of partially moved struct: `s`
+  --> tests/phase4_safety/fail/M04_partial_move/main.odin:15:15
+   |
+13 |     s := State{data = make([dynamic]int, 4), size = 4}
+   |     - declared here; `State` is owned, so passing it on moves it
+14 |     consume(sink s.data)
+   |                  ------ `s.data` moved here
+15 |     n := inspect(in s)
+   |                  ^^^^ borrowed here after a part of it was moved
+   |
+   = help: assign a new value to the moved field first, or move the whole struct
+
+error: aborting due to 1 previous error

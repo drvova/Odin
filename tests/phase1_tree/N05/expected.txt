@@ -1,0 +1,9 @@
+error[E0101]: nested subpackage bypasses `a`: `a/b`
+ --> tests/phase1_tree/N05/app/main.odin:4:8
+  |
+4 | import "a/b"
+  |        ^^^^^ `app` may only import its direct subpackages
+  |
+  = help: import "a" and have it re-export what you need, e.g. `name :: b.name`
+
+error: aborting due to 1 previous error

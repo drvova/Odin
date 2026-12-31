@@ -1,0 +1,26 @@
+    Checking m09_deref
+error[E0133]: raw pointer type `rawptr` requires an `unsafe` block
+ --> tests/phase4_safety/fail/M09_deref/main.odin:4:17
+  |
+4 | read :: proc(p: rawptr) -> int { return 0 }
+  |                 ^^^^^^ raw pointers are not tracked by the borrow checker
+  |
+  = help: wrap the operation in `unsafe { ... }` and uphold its safety requirements by hand
+
+error[E0133]: raw pointer type `^T` requires an `unsafe` block
+ --> tests/phase4_safety/fail/M09_deref/main.odin:7:5
+  |
+7 |     p: ^int
+  |        ^^^^ raw pointers are not tracked by the borrow checker
+  |
+  = help: wrap the operation in `unsafe { ... }` and uphold its safety requirements by hand
+
+error[E0133]: dereference of a raw pointer requires an `unsafe` block
+ --> tests/phase4_safety/fail/M09_deref/main.odin:8:7
+  |
+8 |     x := p^
+  |          ^^ the borrow checker cannot prove this pointer valid
+  |
+  = help: wrap the operation in `unsafe { ... }` and uphold its safety requirements by hand
+
+error: aborting due to 3 previous errors

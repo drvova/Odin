@@ -50,3 +50,7 @@ component       :: mir.component
 op_text         :: mir.op_text
 find_main       :: mir.find_main
 tests_of        :: mir.tests_of
+is_raw       :: mir.is_raw
+c_type_of    :: mir.c_type_of
+c_shared     :: mir.c_shared
+mount_path   :: mir.mount_path

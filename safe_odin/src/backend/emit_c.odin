@@ -40,11 +40,11 @@ lower_to_c :: proc(sink: ^Sink, m: ^Module) -> Fragment {
 }
 
 @(private)
-add :: proc(e: ^Emitter, s: Section, name, text: string, note := "", vendored := false) {
+add :: proc(e: ^Emitter, s: Section, name, text: string, note := "", origin := 0) {
 	key := fmt.aprintf("%d %s", int(s), name)
 	if e.seen[key] { return }
 	e.seen[key] = true
-	append(&e.out.items, Item{section = s, name = name, text = text, note = note, vendored = vendored})
+	append(&e.out.items, Item{section = s, name = name, text = text, note = note, origin = origin})
 }
 
 // Types.
@@ -152,8 +152,10 @@ param_ctype :: proc(p: Param) -> string {
 	return ctype(p.type)
 }
 
-// Foreign procedures. Their C prototypes live in a separate file per package, where they cannot
-// disagree with the headers the run-time support includes.
+// Foreign procedures. Each is reached through a thunk in a file of its own, where C's names cannot
+// collide with the runtime's. The thunk of a vendored procedure sees the C source itself, so the C
+// compiler checks the call against the real declaration.
+
 @(private)
 foreign_ctype :: proc(t: ^Type) -> string {
 	#partial switch t.kind {
@@ -165,17 +167,53 @@ foreign_ctype :: proc(t: ^Type) -> string {
 
 @(private)
 emit_foreign :: proc(e: ^Emitter, inst: ^Proc_Inst) {
-	params, names := strings.builder_make(), strings.builder_make()
+	origin := 0 if !inst.vendored else inst.c_source+1 if inst.c_source >= 0 else -1
+	params, passed, copies := strings.builder_make(), strings.builder_make(), strings.builder_make()
+	types := Emitter{pkg = e.pkg}
+	c_name :: proc(e: ^Emitter, t: ^Type) -> string { return t.entity.link_name if t.entity.link_name != "" else c_type_of(e.pkg, t.name) }
+	same_layout :: proc(b: ^strings.Builder, e: ^Emitter, t: ^Type, c: string) {
+		fmt.sbprintf(b, "\tstatic_assert(sizeof(%s) == sizeof(%s) && alignof(%s) == alignof(%s), \"the layout of `%s` differs from its C declaration\");\n", c, ctype(t), c, ctype(t), t.name)
+	}
 	for p, i in inst.type.params {
-		fmt.sbprintf(&params, "%s%s p%d", ", " if i > 0 else "", foreign_ctype(p.type), i)
-		fmt.sbprintf(&names, "%sp%d", ", " if i > 0 else "", i)
+		fmt.sbprintf(&params, "%s%s odin_p%d", ", " if i > 0 else "", foreign_ctype(p.type), i)
+		if i > 0 { strings.write_string(&passed, ", ") }
+		if p.type.kind == .Struct {
+			need(&types, p.type)
+			c := c_name(e, p.type)
+			same_layout(&copies, e, p.type, c)
+			fmt.sbprintf(&copies, "\t%s odin_a%d; memcpy(&odin_a%d, &odin_p%d, sizeof odin_a%d);\n", c, i, i, i, i)
+			fmt.sbprintf(&passed, "odin_a%d", i)
+		} else { fmt.sbprintf(&passed, "%sodin_p%d", "(void *)" if origin > 0 && (is_raw(p.type) || p.type.kind == .Proc) else "", i) }
 	}
 	if len(inst.type.params) == 0 { strings.write_string(&params, "void") }
-	result, args := foreign_ctype(inst.type.result), strings.to_string(params)
+	r := inst.type.result
+	result, args := foreign_ctype(r), strings.to_string(params)
 	add(e, .Proto, inst.cname, fmt.aprintf("%s %s(%s);\n", result, inst.cname, args))
-	text := fmt.aprintf("extern %s %s(%s);\n%s %s(%s) {{ %s%s(%s); }}\n", result, inst.link_name, args, result, inst.cname, args,
-		"return " if inst.type.result.kind != .Void else "", inst.link_name, strings.to_string(names))
-	add(e, .Foreign, inst.cname, text, inst.link_name, inst.vendored)
+	b := strings.builder_make()
+	if origin <= 0 { fmt.sbprintf(&b, "extern %s %s(%s);\n", result, inst.link_name, args) }
+	fmt.sbprintf(&b, "%s %s(%s) {{\n%s", result, inst.cname, args, strings.to_string(copies))
+	call := fmt.aprintf("%s(%s)", inst.link_name, strings.to_string(passed))
+	switch {
+	case r.kind == .Void: fmt.sbprintf(&b, "\t%s;\n", call)
+	case r.kind == .Struct:
+		need(&types, r)
+		c := c_name(e, r)
+		same_layout(&b, e, r, c)
+		fmt.sbprintf(&b, "\t%s odin_c = %s;\n\t%s odin_r; memcpy(&odin_r, &odin_c, sizeof odin_r);\n\treturn odin_r;\n", c, call, ctype(r))
+	case r.kind == .Proc: fmt.sbprintf(&b, "\treturn (odin_fn)%s;\n", call)
+	case is_raw(r) && origin > 0: fmt.sbprintf(&b, "\treturn (void *)%s;\n", call)
+	case: fmt.sbprintf(&b, "\treturn %s;\n", call)
+	}
+	strings.write_string(&b, "}\n")
+
+	// Both files spell out the structs that travel between them.
+	for p in inst.type.params { need(e, p.type) }
+	need(e, r)
+	for len(types.pending) > 0 { need(&types, pop(&types.pending)) }
+	for section in ([]Section{.Fwd, .Type}) {
+		for it in types.out.items { if it.section == section { add(e, .Foreign, fmt.aprintf("%d %v %s", origin, section, it.name), it.text, origin = origin) } }
+	}
+	add(e, .Foreign, inst.cname, strings.to_string(b), inst.link_name, origin)
 }
 
 // Procedures.
@@ -337,7 +375,9 @@ emit_stmt :: proc(e: ^Emitter, s: Stmt) {
 	case .Bounds_Check:
 		t := place_type(e.body, s.place)
 		n := fmt.aprintf("%d", t.count) if t.kind == .Array else fmt.aprintf("%s.len", place(e, s.place))
-		fmt.sbprintf(b, "\todin_bounds_check((int64_t)%s, %s, %s);\n", operand(e, s.args[0]), n, location(e, s.span))
+		if s.args[0].type.signed { fmt.sbprintf(b, "\todin_bounds_check((int64_t)%s, %s, %s);\n", operand(e, s.args[0]), n, location(e, s.span)) } else {
+			fmt.sbprintf(b, "\todin_bounds_check_unsigned((uint64_t)%s, %s, %s);\n", operand(e, s.args[0]), n, location(e, s.span))
+		}
 	case .Call:
 		strings.write_string(b, "\t")
 		if s.has_place { fmt.sbprintf(b, "%s = ", place(e, s.place)) }
@@ -390,8 +430,12 @@ emit_assign :: proc(e: ^Emitter, s: Stmt) {
 		case .Array: data, n = fmt.aprintf("%s.v", base), fmt.aprintf("%d", t.count)
 		case .Multi_Pointer: data, n = base, "INT64_MAX"
 		}
-		lo := fmt.aprintf("(int64_t)%s", operand(e, v.a)) if v.has_a else "0"
-		hi := fmt.aprintf("(int64_t)%s", operand(e, v.b)) if v.has_b else n
+		bound :: proc(e: ^Emitter, o: Operand, span: Span) -> string {
+			if o.type.signed || o.type.bits < 64 { return fmt.aprintf("(int64_t)%s", operand(e, o)) }
+			return fmt.aprintf("odin_slice_bound(%s, %s)", operand(e, o), location(e, span))
+		}
+		lo := bound(e, v.a, s.span) if v.has_a else "0"
+		hi := bound(e, v.b, s.span) if v.has_b else n
 		element := "const uint8_t" if t.kind == .String else ctype(t.elem)
 		// Adding even zero to a null pointer is undefined, and an empty array has one.
 		fmt.sbprintf(b, "\t{{ int64_t lo = %s, hi = %s; %s *data = %s; odin_slice_check(lo, hi, %s, %s); %s = (%s){{data != nullptr ? data + lo : data, hi - lo}}; }}\n",
@@ -518,7 +562,13 @@ emit_builtin :: proc(e: ^Emitter, s: Stmt) {
 		for o, i in s.args {
 			if i > 0 && s.expr.spaced { strings.write_string(b, " odin_puts(&t, \" \");") }
 			t := o.type.elem if o.type.kind == .Ref else o.type
-			fmt.sbprintf(b, " %s", show(e, t, borrowed(e, o), false))
+			x := borrowed(e, o)
+			switch s.expr.args[i].verb {
+			case 'd': fmt.sbprintf(b, " odin_put_%sint(&t, %s);", "u" if t.kind != .Rune && !t.signed else "", x)
+			case 'c': fmt.sbprintf(b, " odin_put_rune(&t, (int32_t)%s);", x)
+			case 'f': fmt.sbprintf(b, " odin_put_fixed(&t, %s);", x)
+			case: fmt.sbprintf(b, " %s", show(e, t, x, false))
+			}
 		}
 		if s.expr.index == 1 { strings.write_string(b, " odin_puts(&t, \"\\n\");") }
 		fmt.sbprintf(b, " odin_show(&t, %s); }}\n", "stderr" if s.expr.flag else "stdout")
@@ -596,7 +646,8 @@ show :: proc(e: ^Emitter, t: ^Type, x: string, nested: bool) -> string {
 	case .Proc:    return fmt.aprintf("odin_puts(&t, %s != nullptr ? \"proc\" : \"nil\");", x)
 	case .Thread:  return "odin_puts(&t, \"Thread\");"
 	}
-	name := fmt.aprintf("odin_show__of__%s__end", t.cname)
+	// Only a union passes on whether it is part of something larger.
+	name := fmt.aprintf("odin_show%s__of__%s__end", "_nested" if nested && t.kind == .Union else "", t.cname)
 	call := fmt.aprintf("{{ %s v = %s; %s(&t, &v); }}", ctype(t), x, name)
 	if e.seen[fmt.tprintf("%d %s", int(Section.Proto), name)] { return call }
 	need(e, t)

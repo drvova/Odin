@@ -1,0 +1,4 @@
+check app
+E0101
+ --> app/a/x.c:2:10
+belongs to a subpackage

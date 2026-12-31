@@ -1,0 +1,14 @@
+    Checking m01_use_after_move
+error[E0382]: use of moved value: `buf`
+ --> tests/phase4_safety/fail/M01_use_after_move/main.odin:9:7
+  |
+7 |     buf := make([dynamic]int, 4)
+  |     --- declared here; `[dynamic]int` is owned, so passing it on moves it
+8 |     consume(sink buf)
+  |                  --- value moved here
+9 |     x := buf[0]
+  |          ^^^^^^ value used here after move
+  |
+  = help: borrow with `in` or `inout` instead of moving, or pass a `clone`
+
+error: aborting due to 1 previous error

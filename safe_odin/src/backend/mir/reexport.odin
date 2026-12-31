@@ -20,6 +20,9 @@ Dependency   :: sema.Dependency
 load_tree    :: sema.load_tree
 tree_path    :: sema.tree_path
 normalize    :: sema.normalize
+c_type_of    :: sema.c_type_of
+c_shared     :: sema.c_shared
+mount_path   :: sema.mount_path
 Checker       :: sema.Checker
 make_checker  :: sema.make_checker
 check_package :: sema.check_package
@@ -42,6 +45,8 @@ path_cname    :: sema.path_cname
 tests_of      :: sema.tests_of
 find_main     :: sema.find_main
 has_borrow    :: sema.has_borrow
+is_raw        :: sema.is_raw
+can_point_into :: sema.can_point_into
 Diagnostic    :: sema.Diagnostic
 op_text       :: sema.op_text
 component     :: sema.component

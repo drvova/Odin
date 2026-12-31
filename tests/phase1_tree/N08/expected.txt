@@ -1,0 +1,10 @@
+error[E0101]: undeclared collection `ext` in subpackage `app.a`
+ --> tests/phase1_tree/N08/app/a/a.odin:3:8
+  |
+3 | import "ext:util"
+  |        ^^^^^^^^^^ only the root package may use `-collection:` mappings
+  |
+  = note: `-collection:ext=tests/phase1_tree/N08/ext` is visible to the root package only
+  = help: declare `util` under [dependencies] in `tests/phase1_tree/N08/app/a/odin.toml`
+
+error: aborting due to 1 previous error

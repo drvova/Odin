@@ -44,7 +44,7 @@ compile :: proc(command, dir: string, opt: Options) -> int {
 	tree, tree_ok := load_tree(s)
 	if !tree_ok { return max(finish(s), 1) }
 	if len(s.packages.used) > 0 || len(s.packages.lock) > 0 {
-		if !pkgman.save_lock(dir, s.packages.used[:]) { return fail("cannot write odin.lock") }
+		if !pkgman.save_lock(dir, locked_after(s.packages, tree)) { return fail("cannot write odin.lock") }
 	}
 	if opt.tree_only {
 		for p in tree.order { status("Resolved", backend.tree_path(p)) }

@@ -1,0 +1,10 @@
+error[E0101]: ancestor traversal forbidden: `../..`
+ --> tests/phase1_tree/N02/app/a/b/b.odin:3:8
+  |
+3 | import "../.."
+  |        ^^^^^^^ this names an ancestor package
+  |
+  = note: `app.a.b` may only import its own subpackages, its manifest dependencies and `std:`/`base:`
+  = help: pass what `app.a.b` needs from `app` as parameters, procedure values or `$T`, or move it into a subpackage of `app.a.b`
+
+error: aborting due to 1 previous error

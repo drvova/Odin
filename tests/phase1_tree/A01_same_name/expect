@@ -1,0 +1,4 @@
+check -collection:ext=ext app
+E0428
+ --> app/main.odin:5:10
+already taken by

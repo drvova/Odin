@@ -1,0 +1,13 @@
+    Checking m12b_union_read
+error[E0004]: reading variant `int` of `Value` without handling the others
+ --> tests/phase4_safety/fail/M12b_union_read/main.odin:8:7
+  |
+4 | Value :: union { int, f64 }
+  | ----- union declared here
+...
+8 |     x := v.(int)
+  |          ^^^^^^^ not covered: `f64`
+  |
+  = help: use `switch v in x { ... }`, or `v, ok := x.(T)` and test `ok`
+
+error: aborting due to 1 previous error

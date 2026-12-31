@@ -10,6 +10,7 @@ import "core:strings"
 // `~/.odin/cache` layout:
 //   git/<sha256 of url>.git   bare clones
 //   pkg/<sha256 of tree>/     immutable, content-addressed package sources
+//   origin/<sha256>           for a url and commit: the tree it was found to contain
 //   build/<key>.*             compiler outputs, owned by the `cache` package
 cache_root :: proc() -> string {
 	if dir := os.get_env("ODIN_CACHE_DIR", context.allocator); dir != "" { return dir }
@@ -70,7 +71,18 @@ git :: proc(args: ..string) -> (out: string, err: string) {
 	command: [dynamic]string
 	append(&command, "git", "-c", "core.autocrlf=false", "-c", "advice.detachedHead=false")
 	append(&command, ..args)
-	state, stdout, stderr, exec_err := os.process_exec({command = command[:]}, context.allocator)
+	// Run from a git hook, the compiler inherits variables that point git at the user's repository.
+	env: [dynamic]string
+	all, env_err := os.environ(context.allocator)
+	if env_err != nil { return "", "cannot read the environment" }
+	for v in all {
+		switch v[:max(strings.index_byte(v, '='), 0)] {
+		case "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_OBJECT_DIRECTORY",
+		     "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE", "GIT_IMPLICIT_WORK_TREE":
+		case: append(&env, v)
+		}
+	}
+	state, stdout, stderr, exec_err := os.process_exec({command = command[:], env = env[:]}, context.allocator)
 	if exec_err != nil { return "", "could not run `git`; is it installed?" }
 	if !state.success {
 		text := strings.trim_space(string(stderr))
@@ -79,10 +91,21 @@ git :: proc(args: ..string) -> (out: string, err: string) {
 	return strings.trim_space(string(stdout)), ""
 }
 
+// `scheme://...`, an absolute path, or ssh's `host:path`.
+@(private)
+is_absolute_url :: proc(url: string) -> bool {
+	if strings.contains(url, "://") || strings.has_prefix(url, "/") || strings.has_prefix(url, "\\") { return true }
+	colon := strings.index_byte(url, ':')
+	return colon > 0 && strings.index_any(url[:colon], "/\\") < 0
+}
+
 // Clones or refreshes `url`, resolves `rev` and exports that commit into the content store.
 fetch_git :: proc(url, rev: string, refresh: bool) -> (locked: Locked, err: string) {
 	if strings.has_prefix(url, "-") || strings.has_prefix(rev, "-") {
 		return {}, "a git url or revision may not start with `-`"
+	}
+	if !is_absolute_url(url) {
+		return {}, "a git url has to be absolute: a relative one means something else in every directory"
 	}
 	root := cache_root()
 	repo := fmt.aprintf("%s/git/%s.git", root, sha256_text(url))
@@ -129,19 +152,39 @@ fetch_git :: proc(url, rev: string, refresh: bool) -> (locked: Locked, err: stri
 	if !os.exists(final) && os.rename(staging, final) != nil && !os.exists(final) {
 		return {}, fmt.aprintf("cannot create `%s`", final)
 	}
+	if !remember_origin(url, commit, sum) { return {}, fmt.aprintf("cannot write to `%s`", root) }
 	return Locked{git = url, rev = rev, commit = commit, sha256 = sum}, ""
+}
+
+// A tree in the store is only as good as the claim about where it came from, so what each fetched
+// commit contained is written down: a lockfile cannot pair a commit with somebody else's sources.
+@(private)
+origin_path :: proc(url, commit: string) -> string {
+	return fmt.aprintf("%s/origin/%s", cache_root(), sha256_text(fmt.aprintf("%s\n%s", url, commit)))
+}
+
+@(private)
+remember_origin :: proc(url, commit, sum: string) -> bool {
+	dir := fmt.aprintf("%s/origin", cache_root())
+	if err := os.make_directory_all(dir); err != nil && err != .Exist { return false }
+	return os.write_entire_file(origin_path(url, commit), sum) == nil
+}
+
+@(private)
+known_origin :: proc(e: Locked) -> bool {
+	data, err := os.read_entire_file(origin_path(e.git, e.commit), context.allocator)
+	return err == nil && string(data) == e.sha256
 }
 
 // The store directory for a locked package, fetched again if missing and always verified.
 materialize :: proc(e: Locked) -> (dir: string, err: string) {
 	dir = fmt.aprintf("%s/pkg/%s", cache_root(), e.sha256)
-	if !os.exists(dir) {
+	if !os.exists(dir) || !known_origin(e) {
 		got, fetch_err := fetch_git(e.git, e.commit, false)
 		if fetch_err != "" { return "", fetch_err }
 		if got.sha256 != e.sha256 {
 			return "", fmt.aprintf("checksum mismatch for `%s` at %s: odin.lock has %s, the repository has %s", e.git, e.commit, e.sha256, got.sha256)
 		}
-		return
 	}
 	if sum, ok := hash_tree(dir); !ok || sum != e.sha256 {
 		return "", fmt.aprintf("cached sources in `%s` were modified; delete that directory to fetch them again", dir)

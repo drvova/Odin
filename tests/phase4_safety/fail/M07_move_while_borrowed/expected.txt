@@ -1,0 +1,14 @@
+    Checking m07_move_while_borrowed
+error[E0505]: cannot move `buf` because it is borrowed
+  --> tests/phase4_safety/fail/M07_move_while_borrowed/main.odin:10:15
+   |
+ 9 |     view := buf[:]
+   |             ------ borrowed as `in` here
+10 |     consume(sink buf)
+   |                  ^^^ moved here while the borrow is active
+11 |     x := first(view)
+   |                ---- the earlier borrow is used here
+   |
+   = help: end the borrow before giving the value away
+
+error: aborting due to 1 previous error

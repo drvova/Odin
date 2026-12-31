@@ -21,12 +21,106 @@ phase1() {
 		   grep -q '\^' "$WORK/$n.err" && grep -q '= help:' "$WORK/$n.err" && ! grep -q 'Checking\|Compiling' "$WORK/$n.err"
 		then ok "$n E0101 ${say[$n]}"; else bad "$n E0101 ${say[$n]}" "$WORK/$n.err"; fi
 	done
+	for n in N01 N02 N03 N04 N05 N06 N07 N08 N09 N10; do snapshot $n $T/$n/expected.txt "$n points at the right place"; done
 	want "N08 is rejected without the -collection flag too" "$WORK/N08root.err" rejects N08root E0101
 	order() { awk '$1=="Checking"{printf "%s ", $2}' "$WORK/$1.err"; }
 	want "P01 passes, bottom-up: sub, a, b, app" "$WORK/P01.err" test "$(rc P01) $(order P01)" = "0 app.a.sub app.a app.b app "
 	want "P02 passes, mounted as app.a.json and app.b.json" "$WORK/P02.err" test "$(rc P02) $(order P02)" = "0 app.a.json app.a app.b.json app.b app "
 	want "the compiler's own source tree obeys the rule" "$WORK/self.err" passes self
+	phase1_cases
+	phase1_includes
 	phase1_packages
+}
+
+# tests/phase1_tree/A*/expect: the compiler's arguments, then either `prints <output>` or the error
+# code, then lines the diagnostic has to contain.
+phase1_cases() {
+	local T="$WORK/phase1" n args
+	mkdir "$T"; cp -R tests/phase1_tree/A* "$T/"
+	for n in "$T"/A*/; do
+		n=$(basename "$n"); args=$(head -1 "$T/$n/expect")
+		( cd "$T/$n" && "$ODIN" $args >"$WORK/$n.out" 2>"$WORK/$n.err" </dev/null; echo $? >"$WORK/$n.rc" ) &
+	done; wait
+	for n in "$T"/A*/; do n=$(basename "$n"); want "$n $(sed -n 2p "$T/$n/expect")" "$WORK/$n.err" as_expected "$n" "$T/$n/expect"; done
+}
+as_expected() {
+	local first line; first=$(sed -n 2p "$2")
+	case $first in
+	"prints "*) [ "$(rc "$1")" = 0 ] && [ "$(cat "$WORK/$1.out")" = "${first#prints }" ];;
+	*)	if [ "$first" = link ]; then [ "$(rc "$1")" = 1 ] && grep -q '^error: .* failed' "$WORK/$1.err" || return 1
+		else rejects "$1" "$first" || return 1; fi
+		sed 1,2d "$2" | while IFS= read -r line; do grep -qF -- "$line" "$WORK/$1.err" || exit 1; done;;
+	esac
+}
+
+# A project whose git dependency `bar` depends on `baz`: whatever happens around it, baz stays pinned.
+phase1_nested_pins() {
+	local D="$WORK/nested" G="git -c user.name=t -c user.email=t@example.invalid -c init.defaultBranch=main" n pin
+	mkdir -p "$D"
+	repo() { mkdir -p "$D/$1" && ( cd "$D/$1" && { [ -d .git ] || $G init -q .; } && printf 'package %s\n%s\n' "$1" "$2" >"$1.odin" && printf '[package]\nname = "%s"\n%s\n' "$1" "$3" >odin.toml && $G add . && $G commit -qm x ); }
+	repo baz 'value :: proc() -> int { return 1 }' ''
+	repo foo 'value :: proc() -> int { return 3 }' ''
+	repo bar 'import "baz"
+value :: proc() -> int { return baz.value() }' "[dependencies]
+baz = { git = \"file://$D/baz\" }"
+	mkdir -p "$D/one/vendor/p"
+	printf '[dependencies]\nbar = { git = "file://%s/bar" }\np = { path = "vendor/p" }\n' "$D" >"$D/one/odin.toml"
+	printf '[dependencies]\nbaz = { git = "file://%s/baz" }\n' "$D" >"$D/one/vendor/p/odin.toml"
+	printf 'package p\nimport "baz"\nvalue :: proc() -> int { return baz.value() }\n' >"$D/one/vendor/p/p.odin"
+	printf 'package main\nimport "std:fmt"\nimport "bar"\nimport "p"\nmain :: proc() { fmt.println(bar.value(), p.value()) }\n' >"$D/uses.odin"
+	cp "$D/uses.odin" "$D/one/main.odin"
+	run nest run "$D/one"
+	pin=$(git -C "$D/baz" rev-parse HEAD)
+	want "nested dependencies are pinned" "$WORK/nest.err" test "$(cat "$WORK/nest.out")$(grep -c "$pin" "$D/one/odin.lock")" = "1 12"
+	repo baz 'value :: proc() -> int { return 777 }' ''
+	git -C "$D/foo" status >/dev/null
+	printf 'package main\nmain :: proc() {}\n' >"$D/one/main.odin"
+	run nest build "$D/one"
+	( cd "$D/one" && "$ODIN" add "file://$D/foo" --name foo ) >"$WORK/nest.out" 2>"$WORK/nest.err"
+	want "odin add keeps every other pin" "$WORK/nest.err" test "$(grep -c "$pin" "$D/one/odin.lock")" = 2
+	cp -R "$D/one" "$D/two"; cp "$D/uses.odin" "$D/two/main.odin"
+	run nest run "$D/two"
+	want "pins hold in a checkout of another name" "$WORK/nest.err" test "$(cat "$WORK/nest.out")" = "1 1"
+	sed 's/version = 2/version = 1/; s/^mount = "/&two./' "$D/two/odin.lock" >"$WORK/lock" && cp "$WORK/lock" "$D/two/odin.lock"
+	run nest run "$D/two"
+	want "a version 1 lockfile is still understood" "$WORK/nest.err" test "$(cat "$WORK/nest.out")" = "1 1"
+	( cd "$D/two" && ODIN_CACHE_DIR="$WORK/hook_cache" GIT_DIR="$D/foo/.git" GIT_WORK_TREE="$D/foo" GIT_INDEX_FILE="$D/foo/.git/index" "$ODIN" run . ) >"$WORK/nest.out" 2>"$WORK/nest.err"
+	want "git hooks do not misdirect the compiler's git" "$WORK/nest.err" test "$(cat "$WORK/nest.out")" = "1 1"
+	( cd "$D/two" && "$ODIN" update ) >"$WORK/nest.out" 2>"$WORK/nest.err"; run nest run "$D/two"
+	want "odin update moves them" "$WORK/nest.err" test "$(cat "$WORK/nest.out")" = "777 777"
+	printf '[dependencies]\nbar = { git = "../bar" }\n' >"$D/two/odin.toml"; rm "$D/two/odin.lock"; printf 'package main\nimport "bar"\nmain :: proc() { x := bar.value() }\n' >"$D/two/main.odin"
+	run nest check "$D/two"
+	want "a relative git url is rejected" "$WORK/nest.err" rejects nest E0463
+}
+
+# However C lets one write it, a file of another package cannot be read.
+phase1_includes() {
+	local base="$WORK/phase1/A13_include_spellings" n=0 code text
+	while IFS='|' read -r code text; do
+		n=$((n+1)); cp -R "$base" "$WORK/include_$n"
+		printf "$text\\nint f(void) { return N; }\\n" >"$WORK/include_$n/app/a/x.c"
+		run "include_$n" run --no-cache "$WORK/include_$n/app"
+		want "include spelling: $text" "$WORK/include_$n.err" rejects "include_$n" "$code"
+	done <<'LINES'
+E0101|const char *g = "src/*.c";\n#include "../b/secret.h"
+E0101|\357\273\277#include "../b/secret.h"
+E0101|/* license\n */ #include "../b/secret.h"
+E0101|/**/ #include "../b/secret.h"
+E0101|# /**/ include "../b/secret.h"
+E0101|#include /**/ "../b/secret.h"
+E0658|#define H "../b/secret.h"\n#include H
+E0101|#inc\\\nlude "../b/secret.h"
+E0101|#include \\\n"../b/secret.h"
+E0101|#include \\  \n"../b/secret.h"
+E0101|%%:include "../b/secret.h"
+E0101|#include <../b/secret.h>
+E0101|#include_next "../b/secret.h"
+E0101|#include "../a/../b/secret.h"
+E0658|#define H "../b/secret.h"\nconst unsigned char N[] = {\n#embed H\n};
+E0101|const unsigned char N[] = {\n#embed "../b/secret.h"\n};
+E0101|#if __has_include("../b/secret.h")\n#define N 7\n#endif
+E0101|__asm__(".inc" "bin \\"../b/secret.h\\"");
+LINES
 }
 
 # new/init/add/remove/update, odin.lock pins, and store integrity, against a local git repository.
@@ -45,7 +139,7 @@ phase1_packages() {
 	local c1; c1=$(git -C "$up" rev-parse 'v1^{commit}')
 	want "odin.toml and odin.lock record the pin" "$app/odin.lock" grep -q "commit = \"$c1\"" "$app/odin.lock"
 	want "odin.lock has a sha-256" "$app/odin.lock" grep -Eq '^sha256 = "[0-9a-f]{64}"$' "$app/odin.lock"
-	want "the lock names the tree mount" "$app/odin.lock" grep -q 'mount = "hello.mathx"' "$app/odin.lock"
+	want "the lock names the tree mount" "$app/odin.lock" grep -q 'mount = "mathx"' "$app/odin.lock"
 	sed -i.bak 's/@v1//; s/rev = "v1"/rev = "main"/' "$app/odin.toml"; rm "$app/odin.toml.bak"
 	want "update moves the pin" "$WORK/pkg.err" at update
 	local c2; c2=$(git -C "$up" rev-parse main)
@@ -63,11 +157,38 @@ phase1_packages() {
 	at check
 	want "a checksum mismatch is refused" "$WORK/pkg.err" grep -q 'checksum mismatch' "$WORK/pkg.err"
 	cp "$app/odin.toml" "$WORK/before.toml"
+	phase1_origin
 	at add "file://$WORK/nowhere" --name ghost
 	want "a failed add leaves odin.toml unchanged" "$WORK/pkg.err" cmp -s "$app/odin.toml" "$WORK/before.toml"
 	sed -i.bak '/import "mathx"/d; s/mathx.version()/1/' "$app/src/main.odin"; rm "$app/src/main.odin.bak"
 	at remove mathx
 	want "remove edits odin.toml and drops the pin" "$WORK/pkg.err" test "$(rc pkg)$(grep -c mathx "$app/odin.toml")" = 00 -a ! -e "$app/odin.lock"
+}
+
+# What the store knows about a commit cannot be overruled by an edited lock, whatever the cache holds.
+phase1_origin() {
+	local good evil name
+	for name in good evil; do
+		mkdir "$WORK/$name" "$WORK/uses_$name"
+		( cd "$WORK/$name" && $G init -q . && printf 'package lib\n\nname :: proc() -> string { return "%s" }\n' $name >lib.odin && $G add . && $G commit -qm one )
+		printf '[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nlib = { git = "file://%s", rev = "main" }\n' "$WORK/$name" >"$WORK/uses_$name/odin.toml"
+		printf 'package main\n\nimport "std:fmt"\nimport "lib"\n\nmain :: proc() { fmt.println(lib.name()) }\n' >"$WORK/uses_$name/main.odin"
+		run uses_$name run "$WORK/uses_$name"
+	done
+	want "git dependencies build and run" "$WORK/uses_evil.err" test "$(cat "$WORK/uses_good.out" "$WORK/uses_evil.out" | tr '\n' ' ')" = "good evil "
+	mkdir "$WORK/real_cache"; ln -s real_cache "$WORK/linked_cache"
+	( cd "$WORK"; ODIN_CACHE_DIR="$WORK/linked_cache" "$ODIN" check uses_good && ODIN_CACHE_DIR=real_cache "$ODIN" check --no-cache uses_good ) >"$WORK/log" 2>&1
+	want "the cache may be reached through a link or a relative path" "$WORK/log" test $? = 0
+	cp "$WORK/uses_good/odin.lock" "$WORK/good.lock"
+	evil=$(sed -n 's/^sha256 = "\(.*\)"/\1/p' "$WORK/uses_evil/odin.lock")
+	sed -i.bak "s/^sha256 = .*/sha256 = \"$evil\"/" "$WORK/uses_good/odin.lock"
+	run swapped run "$WORK/uses_good"
+	want "a lock cannot pair a commit with other cached sources" "$WORK/swapped.err" grep -q 'checksum mismatch' "$WORK/swapped.err"
+	cp "$WORK/good.lock" "$WORK/uses_good/odin.lock"
+	printf 'package main\n\nmain :: proc() {}\n' >"$WORK/uses_good/main.odin"
+	run unused check "$WORK/uses_good"
+	want "a declared but unused dependency keeps its pin" "$WORK/unused.err" cmp -s "$WORK/good.lock" "$WORK/uses_good/odin.lock"
+	phase1_nested_pins
 }
 
 phase2() {
@@ -80,22 +201,23 @@ phase2() {
 	for d in $T/*/; do run "snap_$(basename $d)" check --no-cache $d & done; wait
 	for d in $T/*/; do
 		n=$(basename $d)
-		if [ -n "${UPDATE_SNAPSHOTS:-}" ]; then cp "$WORK/snap_$n.err" $d/expected.txt; fi
-		diff -u $d/expected.txt "$WORK/snap_$n.err" >"$WORK/snap.diff" 2>&1
-		want "snapshot $n" "$WORK/snap.diff" test $? = 0 -a "$(rc snap_$n)" = 1
+		snapshot "snap_$n" $d/expected.txt "snapshot $n"
 	done
 }
 
-# Checks every tests/<dir>/fail/<case> against the code on its first line, and every pass/<case>.
+# Checks every tests/<dir>/fail/<case> against its first line, `// expect: CODE [LINE:COLUMN]`, and
+# every pass/<case>.
 type_cases() {
 	local T=$1 d n want
 	for d in $T/fail/*/ $T/pass/*/; do n=$(basename $d); run "t_$n" check --no-cache $d & done; wait
 	for d in $T/fail/*/; do
 		n=$(basename $d) want=$(sed -n '1s,^// expect: ,,p' $d/main.odin)
-		want "$n $want" "$WORK/t_$n.err" rejects "t_$n" "$want"
+		want "$n $want" "$WORK/t_$n.err" rejects_at "t_$n" $want
 	done
 	for d in $T/pass/*/; do n=$(basename $d); want "$n passes" "$WORK/t_$n.err" passes "t_$n"; done
 }
+
+rejects_at() { rejects "$1" "$2" && { [ $# = 2 ] || grep -q " --> .*main\.odin:$3\$" "$WORK/$1.err"; }; }
 
 phase3() {
 	local T=tests/phase3_types
@@ -121,6 +243,7 @@ phase4() {
 		# One primary and at least one secondary span under source lines.
 		want "$n points at two places" "$WORK/t_$n.err" two_spans "$WORK/t_$n.err"
 	done
+	for d in $T/fail/M*/; do n=$(basename $d); [ ! -f $d/expected.txt ] || snapshot "t_$n" $d/expected.txt "$n is explained as expected"; done
 	want "M02 names the previous iteration" "$WORK/t_M02_move_in_loop.err" grep -q "value moved in previous iteration" "$WORK/t_M02_move_in_loop.err"
 	want "M03 says possibly moved in branch" "$WORK/t_M03_conditional_move.err" grep -q "possibly moved in branch" "$WORK/t_M03_conditional_move.err"
 	want "M04 says partially moved struct" "$WORK/t_M04_partial_move.err" grep -q "use of partially moved struct" "$WORK/t_M04_partial_move.err"
@@ -175,12 +298,21 @@ phase5() {
 	want "odin test --release agrees" "$WORK/release_suite.out" test "$(rc release_suite) $(tail -1 "$WORK/release_suite.out")" = "1 test result: FAILED. 3 passed; 1 failed"
 	run hello_new new "$WORK/scaffolded"; run hello run --no-cache "$WORK/scaffolded"
 	want "a new package runs" "$WORK/hello.err" test "$(rc hello) $(cat "$WORK/hello.out")" = "0 Hello, Safe Odin!"
+	for d in "$T"/runs/*/; do for mode in debug release; do
+		run "$(basename "$d")_$mode" run --no-cache $([ $mode = release ] && echo --release) -o "$d/$mode.bin" "$d" &
+	done; done; wait
+	for d in "$T"/runs/*/; do
+		n=$(basename "$d")
+		cat "$WORK/${n}_debug.err" "$WORK/${n}_release.err" >"$WORK/log"; diff "$d/expected.txt" "$WORK/${n}_debug.out" >>"$WORK/log"
+		want "$n" "$WORK/log" runs_right "$d" "$n"
+	done
 	for d in tests/phase1_tree/P01/app tests/phase1_tree/P02/app tests/phase3_types/pass/* tests/phase4_safety/pass/*; do
 		n=$(echo "$d" | tr / _); cp -R "$d" "$WORK/$n"
 		run "$n" run --no-cache "$WORK/$n"
 		want "$d builds and runs cleanly" "$WORK/$n.err" clean_run "$n"
 	done
 }
+runs_right() { same_run "$1" "$2_debug" 0 && same_run "$1" "$2_release" 0 && no_ub "$WORK/$2_debug.err"; }
 no_ub() { ! grep -q 'runtime error' "$1"; }
 clean_run() { [ "$(rc "$1")" = 0 ] && no_ub "$WORK/$1.err"; }
 same_run() { [ "$(rc "$2")" = "$3" ] && cmp -s "$1/expected.txt" "$WORK/$2.out"; }

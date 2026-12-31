@@ -1,0 +1,9 @@
+error[E0101]: absolute import path forbidden: `/tmp/ext`
+ --> tests/phase1_tree/N06/app/a/a.odin:3:8
+  |
+3 | import "/tmp/ext"
+  |        ^^^^^^^^^^ leaves the package tree
+  |
+  = help: place the package under `app.a/`, or declare it in `app.a/odin.toml`
+
+error: aborting due to 1 previous error

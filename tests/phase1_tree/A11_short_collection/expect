@@ -1,0 +1,2 @@
+run -collection:x=ext app
+prints 2

@@ -57,6 +57,7 @@ Child :: struct {
 	name:     string,
 	pkg:      ^Package,
 	imported: bool, // false for subpackages that only `check` and `test` look at
+	at:       Span, // the first import
 }
 
 Package :: struct {
@@ -71,6 +72,8 @@ Package :: struct {
 	imports:     map[^File][dynamic]Import,
 	manifest:    Manifest,
 	c_sources:   [dynamic]string, // vendored C named by `foreign import`
+	c_files:     [dynamic]C_File, // these, and what they include from the package
+	c_scan:      C_Scan,
 	source_hash: string,
 	reachable:   bool, // reachable from the root through imports
 }
@@ -82,6 +85,13 @@ Tree :: struct {
 
 tree_path :: proc(p: ^Package) -> string {
 	return strings.join(p.path, ".")
+}
+
+// Where the dependency `name` of `p` is mounted, seen from the root package. The root's own name is
+// left out: it may be that of the directory the project happens to be checked out into.
+mount_path :: proc(p: ^Package, name: string) -> string {
+	if p.parent == nil { return name }
+	return strings.concatenate({strings.join(p.path[1:], "."), ".", name})
 }
 
 @(private)
@@ -122,19 +132,64 @@ has_odin_files :: proc(dir: string) -> bool {
 	infos, err := os.read_all_directory_by_path(dir, context.allocator)
 	if err != nil { return false }
 	for info in infos {
-		if strings.has_suffix(info.name, ".odin") && info.type != .Directory { return true }
+		if is_source_name(info.name) && info.type != .Directory { return true }
 	}
 	return false
 }
 
+// Editors keep locks and backups in dot files.
+@(private)
+is_source_name :: proc(name: string) -> bool {
+	return strings.has_suffix(name, ".odin") && !strings.has_prefix(name, ".")
+}
+
+// Whether `dir` is the home of a package, in either layout.
+@(private)
+is_package_home :: proc(dir: string) -> bool {
+	return has_odin_files(dir) || has_odin_files(join(dir, "src"))
+}
+
 @(private)
 host_suffix_matches :: proc(name: string) -> bool {
-	stem := strings.trim_suffix(name, ".odin")
-	Suffix :: struct { text: string, active: bool }
-	for s in ([]Suffix{{"_linux", ODIN_OS == .Linux}, {"_windows", ODIN_OS == .Windows}, {"_darwin", ODIN_OS == .Darwin}}) {
-		if strings.has_suffix(stem, s.text) { return s.active }
+	parts := strings.split(strings.trim_suffix(name, ".odin"), "_")
+	if len(parts) < 2 { return true }
+	Name :: struct { text: string, active: bool }
+	oses := [?]Name{
+		{"windows", ODIN_OS == .Windows}, {"darwin", ODIN_OS == .Darwin}, {"linux", ODIN_OS == .Linux}, {"essence", false}, {"freebsd", ODIN_OS == .FreeBSD},
+		{"openbsd", ODIN_OS == .OpenBSD}, {"netbsd", ODIN_OS == .NetBSD}, {"haiku", false}, {"wasi", false}, {"js", false}, {"orca", false}, {"freestanding", false},
+	}
+	arches := [?]Name{
+		{"amd64", ODIN_ARCH == .amd64}, {"i386", ODIN_ARCH == .i386}, {"arm32", ODIN_ARCH == .arm32}, {"arm64", ODIN_ARCH == .arm64},
+		{"wasm32", false}, {"wasm64p32", false}, {"riscv64", ODIN_ARCH == .riscv64},
+	}
+	find :: proc(names: []Name, text: string) -> (active, found: bool) {
+		for n in names { if strings.equal_fold(n.text, text) { return n.active, true } }
+		return
+	}
+	last := parts[len(parts)-1]
+	before := parts[len(parts)-2] if len(parts) > 2 else ""
+	if active, is_os := find(oses[:], last); is_os {
+		arch, has_arch := find(arches[:], before)
+		return active && (arch || !has_arch)
+	}
+	if active, is_arch := find(arches[:], last); is_arch {
+		os_active, has_os := find(oses[:], before)
+		return active && (os_active || !has_os)
 	}
 	return true
+}
+
+// Whether the entry at `path` really is inside `dir`, and not a link to somewhere else.
+@(private)
+stays_in :: proc(path, dir: string) -> bool {
+	canon, exists := canonical(path)
+	return exists && parent_dir(canon) == dir
+}
+
+@(private)
+file_escapes :: proc(l: ^Loader, display: string) {
+	violation(l.sink, Span{display, 0, 0}, fmt.aprintf("canonical path of `%s` escapes the package's subtree", display),
+		"", "copy the file into the package, or turn it into a subpackage or a manifest dependency")
 }
 
 @(private)
@@ -146,6 +201,11 @@ load_package :: proc(l: ^Loader, parent: ^Package, name, home, display, rel: str
 	p.display = display
 	p.rel = rel
 
+	manifest_path := join(home, "odin.toml")
+	if _, missing := os.lstat(manifest_path, context.allocator); missing == nil && !stays_in(manifest_path, home) {
+		file_escapes(l, join(display, "odin.toml"))
+		return nil
+	}
 	manifest, manifest_ok := l.load_manifest(l.user, home, join(display, "odin.toml"))
 	p.manifest = manifest
 	if !manifest_ok {
@@ -156,7 +216,12 @@ load_package :: proc(l: ^Loader, parent: ^Package, name, home, display, rel: str
 	if !has_odin_files(home) {
 		src := join(home, "src")
 		canon, exists := canonical(src)
-		if exists && canon == src && has_odin_files(src) {
+		if exists && canon != src {
+			violation(l.sink, at, fmt.aprintf("canonical path escapes `%s`: `%s/src`", display, display), fmt.aprintf("symlink resolves to `%s`", canon),
+				"keep the sources inside the package's own directory")
+			return nil
+		}
+		if exists && has_odin_files(src) {
 			p.dir = src
 			p.display = join(display, "src")
 			p.rel = join(rel, "src") if rel != "" else "src"
@@ -184,7 +249,7 @@ load_package :: proc(l: ^Loader, parent: ^Package, name, home, display, rel: str
 	}
 	append(&l.stack, p.dir)
 	defer pop(&l.stack)
-	l.loaded[p.dir] = true
+	l.loaded[p.dir], l.loaded[p.home] = true, true
 
 	parse_ok := load_files(l, p)
 	if !check_manifest(l, p) { parse_ok = false }
@@ -209,16 +274,14 @@ load_files :: proc(l: ^Loader, p: ^Package) -> bool {
 	ok := true
 	digest: strings.Builder
 	for info in infos {
-		is_odin := strings.has_suffix(info.name, ".odin")
+		is_odin := is_source_name(info.name)
 		is_c := strings.has_suffix(info.name, ".c") || strings.has_suffix(info.name, ".h")
 		if !is_odin && !is_c || info.type == .Directory { continue }
 		if is_odin && !host_suffix_matches(info.name) { continue }
 		path := join(p.dir, info.name)
 		display := join(p.display, info.name)
-		canon, exists := canonical(path)
-		if !exists || parent_dir(canon) != p.dir {
-			violation(l.sink, Span{display, 0, 0}, fmt.aprintf("canonical path of `%s` escapes the package's subtree", display),
-				"", "copy the file into the package, or turn it into a subpackage or a manifest dependency")
+		if !stays_in(path, p.dir) {
+			file_escapes(l, display)
 			ok = false
 			continue
 		}
@@ -229,7 +292,11 @@ load_files :: proc(l: ^Loader, p: ^Package) -> bool {
 			continue
 		}
 		fmt.sbprintf(&digest, "%s %d\n%s\n", info.name, len(data), string(data))
-		if !is_odin { continue }
+		if !is_odin {
+			visited: map[string]bool
+			if !follow_includes(l, p, path, display, string(data), &digest, &visited) { ok = false }
+			continue
+		}
 
 		file, parsed := frontend.parse_file(l.sink, path, info.name, display, string(data))
 		if !parsed {
@@ -242,6 +309,106 @@ load_files :: proc(l: ^Loader, p: ^Package) -> bool {
 	}
 	p.source_hash = digest_string(strings.to_string(digest))
 	return ok
+}
+
+C_File :: struct {
+	text:   string,
+	source: int, // index of the C source it was first included from
+}
+
+// Where the C compiler finds an included file: `path` as it is spelled, `canon` as it really is.
+// Both are empty for a file it would have to look for outside the package. `why` says what is wrong
+// with the include, if anything.
+@(private)
+include_path :: proc(p: ^Package, from: string, name: C_Token) -> (path, canon, why: string) {
+	LEAVES :: "leaves the package's directory"
+	if is_absolute(name.text) { return "", "", LEAVES }
+	spelled, _ := strings.replace_all(name.text, "\\", "/")
+	parts := strings.split(spelled, "/")
+	if name.kind == .System_Header {
+		for part in parts { if part == ".." { return "", "", LEAVES } }
+		return
+	}
+	dir := parent_dir(from)
+	at := dir
+	for part, i in parts {
+		if part == "" || part == "." { continue }
+		next, exists := parent_dir(at), true
+		if part != ".." { next, exists = canonical(join(at, part)) }
+		if !exists {
+			// A system header after all, or the C compiler's error to report, unless it points outside.
+			if t := join(dir, spelled); t != p.home && !is_inside(t, p.home) { return "", "", LEAVES }
+			return
+		}
+		if next != p.home && !is_inside(next, p.home) {
+			return "", "", LEAVES if part == ".." else fmt.aprintf("resolves to `%s`", next)
+		}
+		if i == len(parts)-1 { path = join(at, part) }
+		at = next
+	}
+	canon = at
+	if path == "" { path = canon }
+	for up := parent_dir(canon); up != p.home && is_inside(up, p.home); up = parent_dir(up) {
+		if up != p.dir && is_package_home(up) { return "", "", "belongs to a subpackage" }
+	}
+	return
+}
+
+// C sources belong to their package as much as Odin sources do: what they include by name has to
+// lie inside it, outside of its subpackages, and is part of what identifies the package.
+@(private)
+follow_includes :: proc(l: ^Loader, p: ^Package, path, display, text: string, digest: ^strings.Builder, visited: ^map[string]bool) -> bool {
+	if visited[path] { return true }
+	visited[path] = true
+	ok := true
+	tokens := c_tokens(text)
+	if at, found := c_assembler_include(tokens); found {
+		add_source(l.sink, display, display, text)
+		violation(l.sink, Span{display, at.start, at.end}, fmt.aprintf("inline assembly in package `%s` reads a file", tree_path(p)), "cannot be checked to lie inside the package",
+			"use `#embed`, which can")
+		ok = false
+	}
+	for inc in c_includes(tokens) {
+		span := Span{display, inc.name.start, inc.name.end}
+		if inc.opaque {
+			add_source(l.sink, display, display, text)
+			help(error(l.sink, "E0658", span, "the file name is computed by a macro", "cannot be checked to lie inside the package"), "write the file name out")
+			ok = false
+			continue
+		}
+		spelled, canon, why := include_path(p, path, inc.name)
+		if why != "" {
+			add_source(l.sink, display, display, text)
+			violation(l.sink, span, fmt.aprintf("C include escapes package `%s`: `%s`", tree_path(p), inc.name.text), why,
+				"vendor the file inside the package that includes it")
+			ok = false
+			continue
+		}
+		if canon == "" { continue }
+		data, err := os.read_entire_file(canon, context.allocator)
+		if err != nil { continue }
+		inner := canon[len(p.home)+1:]
+		fmt.sbprintf(digest, "%s %d\n%s\n", inner, len(data), string(data))
+		if inc.embeds || inc.tests { continue }
+		shown := join(p.display, canon[len(p.dir)+1:] if is_inside(canon, p.dir) else strings.concatenate({"../", inner}))
+		if !follow_includes(l, p, spelled, shown, string(data), digest, visited) { ok = false }
+	}
+	return ok
+}
+
+// The text of a C source and of everything it includes from the package. Problems were reported
+// when the package was loaded.
+@(private)
+collect_c :: proc(p: ^Package, path: string, source: int, visited: ^map[string]bool) {
+	if visited[path] { return }
+	visited[path] = true
+	data, err := os.read_entire_file(path, context.allocator)
+	if err != nil { return }
+	append(&p.c_files, C_File{string(data), source})
+	for inc in c_includes(c_tokens(string(data))) {
+		if inc.embeds || inc.tests || inc.opaque { continue }
+		if spelled, canon, why := include_path(p, path, inc.name); why == "" && canon != "" { collect_c(p, spelled, source, visited) }
+	}
 }
 
 digest_string :: proc(s: string) -> string {
@@ -289,7 +456,7 @@ path_dependency :: proc(l: ^Loader, p: ^Package, dep: Dependency) -> (dir: strin
 	}
 	// Reaching through another package's directory would bypass its encapsulation.
 	for up := parent_dir(canon); is_inside(up, p.home) && up != p.dir; up = parent_dir(up) {
-		if has_odin_files(up) {
+		if is_package_home(up) || os.exists(join(up, "odin.toml")) {
 			violation(l.sink, dep.path_span, fmt.aprintf("manifest path `%s` reaches a private subpackage of `%s`", raw, base_name(up)),
 				"bypasses the package that owns it", fmt.aprintf("depend on `%s` and let it re-export what you need", base_name(up)))
 			return
@@ -326,13 +493,34 @@ resolve_imports :: proc(l: ^Loader, p: ^Package, file: ^File) {
 		if fi, is_foreign := decl.derived.(^ast.Foreign_Import_Decl); is_foreign {
 			resolve_foreign(l, p, file, fi)
 		}
+		reject_conditional_foreign(l, file, decl, false)
 	}
 	p.imports[file] = list
+}
+
+// The tree is settled before any constant is evaluated, so what to link cannot depend on one.
+@(private)
+reject_conditional_foreign :: proc(l: ^Loader, file: ^File, s: ^ast.Stmt, inside: bool) {
+	if s == nil { return }
+	#partial switch x in s.derived_stmt {
+	case ^ast.When_Stmt:
+		reject_conditional_foreign(l, file, x.body, true)
+		reject_conditional_foreign(l, file, x.else_stmt, true)
+	case ^ast.Block_Stmt: if inside { for y in x.stmts { reject_conditional_foreign(l, file, y, true) } }
+	case ^ast.Foreign_Import_Decl:
+		if inside {
+			help(error(l.sink, "E0658", node_span(file, s), "`foreign import` inside `when`: not supported by Safe Odin yet", "unsupported"),
+				"move it into a file of its own with a suffix such as `_linux.odin` or `_windows.odin`")
+		}
+	}
 }
 
 @(private)
 resolve_import :: proc(l: ^Loader, p: ^Package, text: string, span: Span) -> (imp: Import, ok: bool) {
 	self := tree_path(p)
+	if colon := strings.index_byte(text, ':'); colon >= 0 && text[:colon] in l.collections {
+		return resolve_collection(l, p, text[:colon], text[colon+1:], text, span)
+	}
 	if is_absolute(text) {
 		violation(l.sink, span, fmt.aprintf("absolute import path forbidden: `%s`", text), "leaves the package tree",
 			fmt.aprintf("place the package under `%s/`, or declare it in `%s/odin.toml`", self, self))
@@ -367,7 +555,8 @@ resolve_import :: proc(l: ^Loader, p: ^Package, text: string, span: Span) -> (im
 		if dep.name != name { continue }
 		dir: string
 		if dep.is_git {
-			dir = l.fetch(l.user, p.manifest, dep, strings.join({self, name}, ".")) or_return
+			stored := l.fetch(l.user, p.manifest, dep, mount_path(p, name)) or_return
+			dir = canonical(stored) or_return
 		} else {
 			dir = path_dependency(l, p, dep) or_return
 		}
@@ -444,13 +633,17 @@ find_subdirectory :: proc(dir, name: string) -> string {
 @(private)
 mount :: proc(l: ^Loader, p: ^Package, name, dir, display, rel: string, span: Span) -> (imp: Import, ok: bool) {
 	for &c in p.children {
-		if c.name == name {
-			return Import{name = name, pkg = c.pkg}, true
+		if c.name != name { continue }
+		if c.pkg.home != dir {
+			label(error(l.sink, "E0428", span, fmt.aprintf("two different packages would be mounted as `%s.%s`", tree_path(p), name), fmt.aprintf("this is `%s`", display)),
+				c.at, fmt.aprintf("already taken by `%s`", c.pkg.display))
+			return
 		}
+		return Import{name = name, pkg = c.pkg}, true
 	}
 	child := load_package(l, p, name, dir, display, rel, span)
 	if child == nil { return }
-	append(&p.children, Child{name, child, true})
+	append(&p.children, Child{name, child, true, span})
 	return Import{name = name, pkg = child}, true
 }
 
@@ -490,6 +683,13 @@ resolve_collection :: proc(l: ^Loader, p: ^Package, collection, path, text: stri
 	}
 	if !is_inside(canon, base) {
 		violation(l.sink, span, fmt.aprintf("collection path escapes its root: `%s`", text), fmt.aprintf("resolves to `%s`", canon), "name a package inside the collection")
+		return
+	}
+	// Reaching through another package's directory would bypass its encapsulation.
+	for up := parent_dir(canon); up == base || is_inside(up, base) || is_inside(up, p.home); up = parent_dir(up) {
+		if up == p.dir || up == p.home || !is_package_home(up) && !os.exists(join(up, "odin.toml")) { continue }
+		violation(l.sink, span, fmt.aprintf("`%s` is a private subpackage of `%s`", text, base_name(up)), "bypasses the package that owns it",
+			fmt.aprintf("import `%s` and let it re-export what you need", base_name(up)))
 		return
 	}
 	name := base_name(path)
@@ -535,9 +735,12 @@ report_upward :: proc(l: ^Loader, p: ^Package, text: string, parts: []string, sp
 resolve_foreign :: proc(l: ^Loader, p: ^Package, file: ^File, fi: ^ast.Foreign_Import_Decl) {
 	for expr in fi.fullpaths {
 		lit, is_lit := expr.derived.(^ast.Basic_Lit)
-		if !is_lit || len(lit.tok.text) < 2 { continue }
-		text := lit.tok.text[1:len(lit.tok.text)-1]
 		span := node_span(file, expr)
+		if !is_lit || len(lit.tok.text) < 2 {
+			help(error(l.sink, "E0658", span, "the path of a `foreign import` has to be a string literal", "not supported by Safe Odin yet"), "write the path out")
+			continue
+		}
+		text := lit.tok.text[1:len(lit.tok.text)-1]
 		if strings.has_prefix(text, "system:") { continue } // FTLC provides the OS's own libraries itself
 		if !strings.has_suffix(text, ".c") {
 			help(error(l.sink, "E0432", span, fmt.aprintf("cannot link prebuilt library `%s`", text), "only vendored `.c` sources can be linked"),
@@ -557,6 +760,8 @@ resolve_foreign :: proc(l: ^Loader, p: ^Package, file: ^File, fi: ^ast.Foreign_I
 		}
 		if !slice.contains(p.c_sources[:], canon) {
 			append(&p.c_sources, canon)
+			visited: map[string]bool
+			collect_c(p, canon, len(p.c_sources)-1, &visited)
 		}
 	}
 }
@@ -570,10 +775,18 @@ discover_unimported :: proc(l: ^Loader, p: ^Package) {
 	for info in infos {
 		if info.type != .Directory || strings.has_prefix(info.name, ".") || info.name == "build" { continue }
 		dir := join(p.dir, info.name)
-		if l.loaded[dir] || !has_odin_files(dir) { continue }
+		if l.loaded[dir] || !is_package_home(dir) { continue }
+		taken := false
+		for c in p.children {
+			if c.name != info.name { continue }
+			taken = true
+			help(error(l.sink, "E0428", c.at, fmt.aprintf("two different packages would be mounted as `%s.%s`", tree_path(p), info.name), fmt.aprintf("this is `%s`", c.pkg.display)),
+				fmt.aprintf("the subpackage `%s` already has that name; rename one of them", join(p.display, info.name)))
+		}
+		if taken { continue }
 		child := load_package(l, p, info.name, dir, join(p.display, info.name), join(p.rel, info.name) if p.rel != "" else info.name, {})
 		if child != nil {
-			append(&p.children, Child{info.name, child, false})
+			append(&p.children, Child{info.name, child, false, {}})
 		}
 	}
 }

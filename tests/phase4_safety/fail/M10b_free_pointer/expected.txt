@@ -1,0 +1,18 @@
+    Checking m10b_free_pointer
+error[E0133]: raw pointer type `rawptr` requires an `unsafe` block
+ --> tests/phase4_safety/fail/M10b_free_pointer/main.odin:4:20
+  |
+4 | release :: proc(p: rawptr) { free(p) }
+  |                    ^^^^^^ raw pointers are not tracked by the borrow checker
+  |
+  = help: wrap the operation in `unsafe { ... }` and uphold its safety requirements by hand
+
+error[E0133]: manual deallocation is forbidden in safe code
+ --> tests/phase4_safety/fail/M10b_free_pointer/main.odin:4:30
+  |
+4 | release :: proc(p: rawptr) { free(p) }
+  |                              ^^^^^^^ `free` requires an `unsafe` block
+  |
+  = help: remove this call: owned values are freed automatically when their scope ends
+
+error: aborting due to 2 previous errors

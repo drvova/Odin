@@ -35,6 +35,7 @@ Builtin :: enum {
 Arg :: struct {
 	expr: ^Expr,
 	mode: Mode, // how the callee receives it; .None means `in` was left implicit
+	verb: u8,   // Print: the format verb, or 0
 	span: Span,
 }
 
@@ -124,7 +125,9 @@ Proc_Inst :: struct {
 	is_foreign: bool,
 	link_name:  string,
 	vendored:   bool,
+	c_source:   int, // of a vendored procedure: index of the file defining it, or -1
 	generic:    bool,
+	depth:      int, // of nested generic instantiations that led here
 	checked:    bool,
 	deps:       [dynamic]^Proc_Inst, // generic instances the body uses
 }

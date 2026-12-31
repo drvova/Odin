@@ -1,0 +1,10 @@
+error[E0101]: parent traversal forbidden (`..`): `..`
+ --> tests/phase1_tree/N01/app/a/a.odin:3:8
+  |
+3 | import ".."
+  |        ^^^^ this names the parent package
+  |
+  = note: `app.a` may only import its own subpackages, its manifest dependencies and `std:`/`base:`
+  = help: pass what `app.a` needs from `app` as parameters, procedure values or `$T`, or move it into a subpackage of `app.a`
+
+error: aborting due to 1 previous error

@@ -89,6 +89,39 @@ adapt_fetch :: proc(user: rawptr, manifest: backend.Manifest, dep: backend.Depen
 	return dir, true
 }
 
+// What odin.lock should hold after a build: what was used, the pins of dependencies that are declared
+// but not imported at the moment, and the pins below anything that was not loaded.
+locked_after :: proc(p: ^Packages, tree: ^backend.Tree) -> []pkgman.Locked {
+	out: [dynamic]pkgman.Locked
+	append(&out, ..p.used[:])
+	has :: proc(list: []pkgman.Locked, mount: string) -> bool {
+		for e in list { if e.mount == mount { return true } }
+		return false
+	}
+	loaded: map[string]bool
+	for pkg in tree.order { if pkg.parent != nil { loaded[backend.mount_path(pkg.parent, pkg.path[len(pkg.path)-1])] = true } }
+	for pkg in tree.order {
+		for d in pkg.manifest.dependencies {
+			mount := backend.mount_path(pkg, d.name)
+			refreshed := p.refresh && (p.only == "" || p.only == d.name)
+			if loaded[mount] || refreshed { continue }
+			want := (^pkgman.Manifest)(pkg.manifest.data).dependencies[d.index]
+			if d.is_git && !has(p.used[:], mount) {
+				declared := false
+				for e in p.lock {
+					if e.mount != mount || e.git != want.git || e.rev != want.rev { continue }
+					append(&out, e)
+					declared = true
+				}
+				if !declared { continue }
+			}
+			below := fmt.aprintf("%s.", mount)
+			for e in p.lock { if strings.has_prefix(e.mount, below) && !has(out[:], e.mount) { append(&out, e) } }
+		}
+	}
+	return out[:]
+}
+
 run_add :: proc(root, spec, name: string) -> int {
 	dep, err := pkgman.parse_spec(spec)
 	if name != "" && (err == "" || dep.name != name) {
@@ -142,7 +175,7 @@ resolve_and_lock :: proc(root: string, refresh: bool, only: string) -> int {
 		for d in p.manifest.dependencies {
 			seen ||= d.name == only
 			if !d.is_git { continue }
-			mount := strings.join({backend.tree_path(p), d.name}, ".")
+			mount := backend.mount_path(p, d.name)
 			done := false
 			for u in s.packages.used { done ||= u.mount == mount }
 			if !done { adapt_fetch(s.packages, p.manifest, d, mount) }
@@ -150,6 +183,6 @@ resolve_and_lock :: proc(root: string, refresh: bool, only: string) -> int {
 	}
 	if only != "" && !seen { return fail(fmt.tprintf("no dependency named `%s` in the tree", only)) }
 	if finish(s) != 0 { return 1 }
-	if !pkgman.save_lock(root, s.packages.used[:]) { return fail("cannot write odin.lock") }
+	if !pkgman.save_lock(root, locked_after(s.packages, tree)) { return fail("cannot write odin.lock") }
 	return 0
 }

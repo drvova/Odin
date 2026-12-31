@@ -8,14 +8,15 @@ Access :: struct {
 	kind:  Access_Kind,
 	place: Place,
 	span:  Span,
+	bound: bool, // looks at the length only, not at the elements
 }
 
 // Everything a statement does to places, in the order it happens.
 accesses_of :: proc(s: Stmt, out: ^[dynamic]Access) {
 	operand :: proc(o: Operand, out: ^[dynamic]Access) {
 		#partial switch o.kind {
-		case .Copy: append(out, Access{.Read, o.place, o.span})
-		case .Move: append(out, Access{.Move, o.place, o.span})
+		case .Copy: append(out, Access{.Read, o.place, o.span, false})
+		case .Move: append(out, Access{.Move, o.place, o.span, false})
 		}
 	}
 	clear(out)
@@ -28,22 +29,25 @@ accesses_of :: proc(s: Stmt, out: ^[dynamic]Access) {
 		case .Slice:
 			if v.has_a { operand(v.a, out) }
 			if v.has_b { operand(v.b, out) }
-			append(out, Access{.Borrow_Mut if v.mut else .Borrow, v.place, s.span})
-		case .Ref:            append(out, Access{.Borrow_Mut if v.mut else .Borrow, v.place, s.span})
-		case .Address:        append(out, Access{.Raw, v.place, s.span})
-		case .Len, .Cap, .Tag: append(out, Access{.Read, v.place, s.span})
+			append(out, Access{.Borrow_Mut if v.mut else .Borrow, v.place, s.span, false})
+		case .Ref:            append(out, Access{.Borrow_Mut if v.mut else .Borrow, v.place, s.span, false})
+		case .Address:        append(out, Access{.Raw, v.place, s.span, false})
+		case .Len, .Cap, .Tag: append(out, Access{.Read, v.place, s.span, false})
 		case .Aggregate:      for o in v.ops { operand(o, out) }
 		}
-		append(out, Access{.Write, s.place, s.span})
+		append(out, Access{.Write, s.place, s.span, false})
 	case .Call, .Builtin:
 		if s.kind == .Call { operand(s.callee, out) }
 		for o in s.args { operand(o, out) }
-		if s.has_place { append(out, Access{.Write, s.place, s.span}) }
+		if s.has_place { append(out, Access{.Write, s.place, s.span, false}) }
 	case .Bounds_Check:
 		operand(s.args[0], out)
-		append(out, Access{.Read, s.place, s.span})
-	case .Drop: append(out, Access{.Drop, s.place, s.span})
-	case .Dead: append(out, Access{.Dead, s.place, s.span})
+		// An array's length is part of its type. Everywhere else it is stored next to the elements, and
+		// checking it before lending an element is part of that borrow.
+		if s.fixed { return }
+		append(out, Access{.Borrow_Mut if s.lending else .Read, s.place, s.span, true})
+	case .Drop: append(out, Access{.Drop, s.place, s.span, false})
+	case .Dead: append(out, Access{.Dead, s.place, s.span, false})
 	}
 }
 

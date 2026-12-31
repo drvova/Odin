@@ -100,7 +100,9 @@ finish_call :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, callee: ^Expr, params: []Param
 		if values[i] == nil {
 			// A default value belongs to the callee's scope.
 			dctx := new_clone(e.ctx^)
-			dctx.env, dctx.inst = env, ctx.inst
+			dctx.env, dctx.inst, dctx.owner = env, ctx.inst, callee.inst.cname
+			dctx.scope = new_clone(Scope{parent = e.ctx.scope, boundary = true})
+			dctx.unsafe, dctx.loops = 0, nil
 			v := convert(dctx, check_expr(dctx, p.default, p.type), p.type)
 			args[i] = {expr = v, mode = p.mode, span = v.span}
 		} else {
@@ -245,7 +247,7 @@ instantiate_proc :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, e: ^Entity, slots: []Slot
 		if s.type == nil || bound[i] == nil || !is_generic_type(s.type) { continue }
 		a := call_arg(ctx, bound[i])
 		node := a.node
-		if a.is_ref { node = node.derived.(^ast.Unary_Expr).expr }
+		if a.is_ref && slot_mode(e.ctx, s) == .Inout { node = node.derived.(^ast.Unary_Expr).expr }
 		x := check_operand(ctx, node, nil)
 		if x.kind == .Invalid { return nil }
 		if !infer(e.ctx, &env, &order, s.type, default_type(x.type)) {
@@ -264,15 +266,28 @@ instantiate_proc :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, e: ^Entity, slots: []Slot
 		use_inst(ctx, inst)
 		return inst
 	}
+	depth := ctx.inst.depth+1 if ctx.inst != nil else 1
+	if depth > MAX_GENERIC {
+		label(err(ctx, n, "E0275", fmt.aprintf("more than %d instantiations of generic procedures lead to one another", MAX_GENERIC), "each needs yet another one"), e.span, fmt.aprintf("while instantiating `%s`", e.name))
+		return nil
+	}
 	sctx := new_clone(e.ctx^)
 	sctx.env = env
 	before := error_count(ctx.c.sink)
 	t := resolve_signature(sctx, e.lit.type)
 	if error_count(ctx.c.sink) > before { return nil }
-	inst := new_clone(Proc_Inst{entity = e, pkg = e.pkg, name = fmt.aprintf("%s(%s)", e.name, strings.join(names, ", ")), cname = cname, type = t, env = env, lit = e.lit, outer = e.ctx, span = e.span, generic = true})
+	inst := new_clone(Proc_Inst{entity = e, pkg = e.pkg, name = fmt.aprintf("%s(%s)", e.name, strings.join(names, ", ")), cname = cname, type = t, env = env, lit = e.lit, outer = e.ctx, span = e.span, generic = true, depth = depth})
 	ctx.c.instances[cname] = inst
 	use_inst(ctx, inst)
 	return inst
+}
+
+// The mode a parameter is declared with, before or after its colon.
+@(private)
+slot_mode :: proc(ctx: ^Ctx, s: Slot) -> Mode {
+	if s.type != nil { if a, ok := ctx.file.annotations.modes[s.type.pos.offset]; ok { return a.mode } }
+	if s.node != nil { if a, ok := tree.mode_at(ctx.file, s.node); ok { return a.mode } }
+	return .None
 }
 
 @(private)
@@ -358,6 +373,12 @@ instantiate_struct :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, alias: ^Entity) -> ^Typ
 	// The instance shares the declaration's identity, so inference can recognise it.
 	holder := new_clone(e^)
 	alias_of[holder] = e
+	if ctx.c.structs >= MAX_GENERIC {
+		label(err(ctx, n, "E0275", fmt.aprintf("more than %d instantiations of parametric types lead to one another", MAX_GENERIC), "each needs yet another one"), e.span, fmt.aprintf("while instantiating `%s`", e.name))
+		return t_invalid
+	}
+	ctx.c.structs += 1
+	defer ctx.c.structs -= 1
 	resolve_named_type(sctx, holder, e.expr, fmt.aprintf("%s(%s)", e.name, strings.join(shown, ", ")), cname, args)
 	return holder.type
 }
@@ -522,6 +543,16 @@ check_builtin :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, e: ^Entity, hint: ^Type) -> 
 			err(ctx, n, "E0308", fmt.aprintf("`%s` does not apply to `%s`", e.name, t.name), "expected numbers")
 			return bad(ctx, n)
 		}
+		if x.kind == .Const_Int && y.kind == .Const_Int {
+			out := new_clone(x^)
+			out.span = span
+			#partial switch b {
+			case .Min: out.int_val = min(x.int_val, y.int_val)
+			case .Max: out.int_val = max(x.int_val, y.int_val)
+			case .Abs: out.int_val = abs(x.int_val)
+			}
+			if fits(out.int_val, t) { return out }
+		}
 		return make_expr(b, t, span, Arg{expr = x}, Arg{expr = y}) if b != .Abs else make_expr(b, t, span, Arg{expr = x})
 	case .Print: return check_print(ctx, n, e.name)
 	case .Spawn: return check_spawn(ctx, n)
@@ -539,7 +570,7 @@ check_print :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, name: string) -> ^Expr {
 	piece :: proc(ctx: ^Ctx, args: ^[dynamic]Arg, text: string, span: Span) {
 		if text != "" { append(args, Arg{expr = new_clone(Expr{kind = .Const_String, type = t_string, span = span, str_val = text})}) }
 	}
-	value :: proc(ctx: ^Ctx, args: ^[dynamic]Arg, n: ^ast.Expr) -> bool {
+	value :: proc(ctx: ^Ctx, args: ^[dynamic]Arg, n: ^ast.Expr, verb: u8 = 'v') -> bool {
 		a := call_arg(ctx, n)
 		x := check_operand(ctx, a.node, nil)
 		if x.kind == .Invalid { return false }
@@ -552,8 +583,23 @@ check_print :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, name: string) -> ^Expr {
 			return false
 		}
 		x = convert(ctx, x, default_type(x.type))
-		append(args, Arg{expr = x, mode = a.mode, span = a.span})
-		return x.kind != .Invalid
+		if x.kind == .Invalid { return false }
+		if x.kind != .Const_String && has_cstring(x.type) && !need_unsafe(ctx, n, "printing a `cstring`", "reads memory until it finds a zero byte") { return false }
+		t := x.type.kind
+		ok := true
+		switch verb {
+		case 'd': ok = t == .Int || t == .Rune || t == .Enum
+		case 'c': ok = t == .Int || t == .Rune
+		case 's': ok = t == .String || t == .Cstring
+		case 'f': ok = t == .Float
+		case 't': ok = t == .Bool
+		}
+		if !ok {
+			help(err(ctx, n, "E0658", fmt.aprintf("printing `%s` with `%%%c`: not supported by Safe Odin yet", x.type.name, rune(verb)), "unsupported"), "use `%v`")
+			return false
+		}
+		append(args, Arg{expr = x, mode = a.mode, span = a.span, verb = verb})
+		return true
 	}
 	span := tree.node_span(ctx.file, n)
 	formatted := strings.contains(name, "printf")
@@ -570,14 +616,15 @@ check_print :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, name: string) -> ^Expr {
 			piece(ctx, &args, s[start:i], format.span)
 			i += 1
 			start = i+1
-			switch s[i] if i < len(s) else 0 {
+			verb := s[i] if i < len(s) else 0
+			switch verb {
 			case '%': piece(ctx, &args, "%", format.span)
-			case 'v', 'd', 's', 'f', 'g', 't', 'c', 'i':
+			case 'v', 'd', 's', 'f', 't', 'c':
 				if next >= len(n.args) {
 					err(ctx, n, "E0061", "the format names more values than were given", "missing argument")
 					return bad(ctx, n)
 				}
-				if !value(ctx, &args, n.args[next]) { return bad(ctx, n) }
+				if !value(ctx, &args, n.args[next], verb) { return bad(ctx, n) }
 				next += 1
 			case:
 				unsupported(ctx, n.args[0], "this format verb")
@@ -613,7 +660,6 @@ check_spawn :: proc(ctx: ^Ctx, n: ^ast.Call_Expr) -> ^Expr {
 		err(ctx, n, "E0061", fmt.aprintf("the thread's procedure takes %d arguments, but %d were given", len(entry.type.params), len(n.args)-1), "")
 		return bad(ctx, n)
 	}
-	if entry.inst != nil && entry.inst.is_foreign && !need_unsafe(ctx, n, "running a foreign procedure on a thread", "") { return bad(ctx, n) }
 	args := make([]Arg, len(n.args))
 	args[0] = {expr = entry, span = entry.span}
 	reject :: proc(ctx: ^Ctx, p: Param, a: Call_Arg, message, why: string) -> ^Expr {

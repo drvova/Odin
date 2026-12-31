@@ -1,0 +1,15 @@
+    Checking m08b_local_arena
+error[E0597]: `arena` does not live long enough
+  --> tests/phase4_safety/fail/M08b_local_arena/main.odin:17:17
+   |
+16 |     arena: Arena
+   |     ----- `arena` is owned by this scope
+17 |     block := alloc(inout arena, 16)
+   |                    ^^^^^^^^^^^ borrowed value does not live long enough
+...
+19 | }
+   | - `arena` dropped here while still borrowed
+   |
+   = help: return the owned value itself, or fill a buffer the caller passes as `inout`
+
+error: aborting due to 1 previous error

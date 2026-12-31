@@ -1,0 +1,9 @@
+error[E0101]: canonical path escapes `app/a` subtree: `link`
+ --> tests/phase1_tree/N07/app/a/a.odin:3:8
+  |
+3 | import "link"
+  |        ^^^^^^ symlink resolves to `<root>/tests/phase1_tree/N07/app/b`
+  |
+  = help: symlinks may not reach outside the importing package's own subpackages; mount shared code through the common parent
+
+error: aborting due to 1 previous error

@@ -47,6 +47,22 @@ static inline void odin_bounds_check(int64_t index, int64_t len, const char *fil
 		odin_panic(message, file, line);
 	}
 }
+static inline void odin_bounds_check_unsigned(uint64_t index, int64_t len, const char *file, int line) {
+	if (index >= (uint64_t)len) {
+		char message[96];
+		snprintf(message, sizeof message, "index out of bounds: index %" PRIu64 ", length %" PRId64, index, len);
+		odin_panic(message, file, line);
+	}
+}
+// Bounds of unsigned types beyond INT64_MAX: too large for anything, whatever the length is.
+static inline int64_t odin_slice_bound(uint64_t bound, const char *file, int line) {
+	if (bound > INT64_MAX) {
+		char message[96];
+		snprintf(message, sizeof message, "slice out of bounds: bound %" PRIu64 " is too large", bound);
+		odin_panic(message, file, line);
+	}
+	return (int64_t)bound;
+}
 static inline void odin_slice_check(int64_t lo, int64_t hi, int64_t len, const char *file, int line) {
 	if (lo < 0 || hi < lo || hi > len) {
 		char message[128];
@@ -194,6 +210,12 @@ static void odin_put_float(odin_text *t, double v, bool single) {
 	}
 	exponent = atoi(strchr(b, 'e') + 1);
 	if (exponent >= -5 && exponent < 21) snprintf(b, sizeof b, "%.*f", digits - 1 > exponent ? digits - 1 - exponent : 0, v);
+	odin_puts(t, b);
+}
+static void odin_put_fixed(odin_text *t, double v) {
+	if (v != v || v - v != 0) { odin_put_float(t, v, false); return; }
+	char b[400];
+	snprintf(b, sizeof b, "%.3f", v);
 	odin_puts(t, b);
 }
 static void odin_put_rune(odin_text *t, int32_t r) {
