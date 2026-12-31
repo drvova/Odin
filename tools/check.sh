@@ -8,6 +8,7 @@
 #
 # Needs a host `odin` (HOST_ODIN, ./odin or PATH; ./build_odin.sh makes one) and `ftlc` (FTLC or PATH).
 set -u
+unset CDPATH
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$ROOT"
 

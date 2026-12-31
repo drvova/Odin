@@ -2,6 +2,7 @@ package pkgman
 
 import "std:fmt"
 import "std:fs"
+import "std:os"
 import "std:strings"
 
 // One pinned git dependency, keyed by where it is mounted in the tree: two branches may pin
@@ -24,6 +25,7 @@ load_lock :: proc(dir, display: string) -> (entries: [dynamic]Locked, problems: 
 		append(inout out, Problem{message = strings.leak(fmt.aprintf("cannot read `%s`", display))})
 		return list, out
 	}
+	heads: [dynamic]Range
 	with_root := false // version 1 put the root package's name in front of each mount
 	r := Reader{file = keep(display), text = strings.leak(sink text), end = -1}
 	for {
@@ -32,6 +34,7 @@ load_lock :: proc(dir, display: string) -> (entries: [dynamic]Locked, problems: 
 		if at_line_end(inout r) { continue }
 		if strings.trim_space(r.text[line.start:line.end]) == "[[package]]" {
 			append(inout list, Locked{})
+			append(inout heads, line)
 			continue
 		}
 		key, at, ok := read_key(inout r)
@@ -63,7 +66,14 @@ load_lock :: proc(dir, display: string) -> (entries: [dynamic]Locked, problems: 
 			value_ok &&= is_hex(value) && len(value) == 64
 		case: value_ok = false
 		}
+		if value_ok && !at_line_end(inout r) { value_ok, value_at = false, line }
 		if !value_ok { complain(inout out, r, value_at, fmt.aprintf("invalid `%s` in the lockfile", key)) }
+	}
+	for e, i in list {
+		if len(out) > 0 { break }
+		if e.mount == "" || e.git == "" || e.commit == "" || e.sha256 == "" {
+			complain(inout out, r, heads[i], String("incomplete entry in the lockfile"), "restore it from version control, or delete it and run `odin update`")
+		}
 	}
 	return list, out
 }
@@ -102,7 +112,5 @@ save_lock :: proc(dir: string, entries: []Locked) -> bool {
 		fmt.sbprintf(inout b, "commit = %s\nsha256 = %s\n", quote(e.commit), quote(e.sha256))
 	}
 	text := strings.finish(sink b)
-	old, err := fs.read_text(path)
-	if err == .None && old == text { return true }
-	return fs.write_text(path, text) == .None
+	return fs.replace_text(path, fmt.aprintf("%s.tmp%d", path, os.get_pid()), text) == .None
 }

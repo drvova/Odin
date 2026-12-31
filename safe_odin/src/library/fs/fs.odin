@@ -123,6 +123,25 @@ write_text :: proc(path, text: string) -> Error {
 	return write_entire_file(path, data[:])
 }
 
+// Puts a new file in the place of whatever has that name, be it a link. Nobody else ever sees half of it.
+// `staged` is what the file is called until it is complete, in the same directory and unique to the caller.
+replace_text :: proc(path, staged, text: string) -> Error {
+	if has_text(path, text) { return .None }
+	remove(staged)
+	err := write_text(staged, text)
+	if err == .None { err = rename(staged, path) }
+	if err == .None { return .None }
+	remove(staged)
+	return .None if has_text(path, text) else err // somebody else did the same
+}
+
+@(private)
+has_text :: proc(path, text: string) -> bool {
+	if link_kind(path) != .File { return false }
+	old, err := read_text(path)
+	return err == .None && old == text
+}
+
 make_directory :: proc(path: string) -> Error {
 	text, ok := c_path(path)
 	if !ok { return .Invalid_Path }

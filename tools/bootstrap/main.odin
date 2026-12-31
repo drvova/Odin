@@ -254,7 +254,7 @@ translate :: proc(path, src: string, library: bool) -> string {
 run :: proc(command: []string) {
 	state, _, errors, err := os.process_exec({command = command}, context.allocator)
 	if err == nil && state.success { return }
-	fmt.eprintfln("%s failed\n%s", command[0], string(errors))
+	fmt.eprintfln("%s failed\n%s", command[0], string(errors) if err == nil else fmt.aprint(err))
 	failed = true
 }
 
@@ -292,12 +292,13 @@ main :: proc() {
 	copy_in(fmt.aprintf("%s/fmt", own), fmt.aprintf("%s/std/fmt", output))
 	copy_in(fmt.aprintf("%s/os", own), fmt.aprintf("%s/std/os", output))
 	convert(source, fmt.aprintf("%s/src", output))
-	cc := os.get_env("CC", context.allocator)
+	cc := strings.fields(os.get_env("CC", context.allocator))
+	if len(cc) == 0 { cc = {"cc"} }
 	packages, _ := os.read_all_directory_by_path(fmt.aprintf("%s/library", source), context.allocator)
 	for p in packages {
 		if p.type != .Directory { continue }
 		c := fmt.aprintf("%s/library/%s/%s.c", source, p.name, p.name)
-		if os.exists(c) { run({cc if cc != "" else "cc", "-O1", "-c", c, "-o", fmt.aprintf("%s/std/%s/%s.o", output, p.name, p.name)}) }
+		if os.exists(c) { run(slice.concatenate([][]string{cc, {"-O1", "-c", c, "-o", fmt.aprintf("%s/std/%s/%s.o", output, p.name, p.name)}})) }
 		// The compiler embeds the sources of `std:` as they are.
 		copy_in(fmt.aprintf("%s/library/%s", source, p.name), fmt.aprintf("%s/src/library/%s", output, p.name))
 	}

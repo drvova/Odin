@@ -90,6 +90,18 @@ resolve :: proc(repo, rev: string) -> String {
 	return commit if err == "" else String{}
 }
 
+// The clone remembers which branch was the default one when it was made. It may be another one by now.
+@(private)
+follow_head :: proc(repo: string) {
+	said, err := git({"--git-dir", repo, "ls-remote", "--symref", "origin", "HEAD"})
+	if err != "" { return }
+	REF :: "ref: "
+	for line in strings.split_lines(said) {
+		tab := strings.index_byte(line, '\t')
+		if tab > len(REF) && strings.has_prefix(line, "ref: refs/heads/") { git({"--git-dir", repo, "symbolic-ref", "HEAD", line[len(REF):tab]}) }
+	}
+}
+
 // Clones or refreshes `url`, resolves `rev` and exports that commit into the content store.
 fetch_git :: proc(url, rev: string, refresh: bool) -> (locked: Locked, err: String) {
 	if strings.has_prefix(url, "-") || strings.has_prefix(rev, "-") {
@@ -118,8 +130,9 @@ fetch_git :: proc(url, rev: string, refresh: bool) -> (locked: Locked, err: Stri
 	}
 	commit := resolve(repo, rev)
 	if !fresh && (refresh || commit == "") {
-		_, e := git({"--git-dir", repo, "fetch", "--quiet", "--tags", "--force", "origin", "+refs/heads/*:refs/heads/*"})
+		_, e := git({"--git-dir", repo, "fetch", "--quiet", "--tags", "--force", "--prune", "origin", "+refs/heads/*:refs/heads/*"})
 		if e != "" { return {}, e }
+		if rev == "" { follow_head(repo) }
 		commit = resolve(repo, rev)
 	}
 	if !is_hex(commit) { return {}, fmt.aprintf("revision `%s` not found in `%s`", rev if rev != "" else "HEAD", url) }

@@ -445,6 +445,21 @@ contains_by_value :: proc(c: Checker, id, target: Type_Id, inout visited: [dynam
 Layout :: struct { size, align: int }
 
 layout :: proc(c: Checker, id: Type_Id) -> Layout {
+	known: map[Type_Id]Layout
+	return layout_in(c, inout known, id)
+}
+
+// `known` has the types that were met before: one that holds two of the next, and so on, is a tree of them.
+@(private="file")
+layout_in :: proc(c: Checker, inout known: map[Type_Id]Layout, id: Type_Id) -> Layout {
+	if id in known { return known[id] }
+	l := compute_layout(c, inout known, id)
+	known[id] = l
+	return l
+}
+
+@(private="file")
+compute_layout :: proc(c: Checker, inout known: map[Type_Id]Layout, id: Type_Id) -> Layout {
 	round :: proc(n, to: int) -> int { return (n+to-1)/to*to }
 	t := c.types.all[id]
 	#partial switch t.kind {
@@ -454,18 +469,18 @@ layout :: proc(c: Checker, id: Type_Id) -> Layout {
 	case .Dynamic: return Layout{24, 8}
 	case .Map: return Layout{48, 8}
 	case .Array:
-		l := layout(c, t.elem)
+		l := layout_in(c, inout known, t.elem)
 		return Layout{MAX_SIZE+1 if l.size > MAX_SIZE/max(t.count, 1) else l.size*max(t.count, 1), l.align}
 	case .Struct, .Tuple:
 		size, align := 0, 1
 		for i in 0..<int(t.fields.count) {
-			l := layout(c, field_of(c.types, id, i).type)
+			l := layout_in(c, inout known, field_of(c.types, id, i).type)
 			size, align = min(round(size, l.align)+l.size, MAX_SIZE+1), max(align, l.align)
 		}
 		return Layout{max(round(size, align), 1), align}
 	case .Union:
 		size := 0
-		for i in 0..<int(t.variants.count) { size = max(size, layout(c, variant_of(c.types, id, i)).size) }
+		for i in 0..<int(t.variants.count) { size = max(size, layout_in(c, inout known, variant_of(c.types, id, i)).size) }
 		return Layout{8+round(size, 8), 8}
 	}
 	return Layout{8, 8}

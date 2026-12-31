@@ -194,7 +194,14 @@ file_escapes :: proc(inout sink: Sink, display: string) {
 // Zero if there is no such package; why was reported. All the text here and in what follows goes into
 // tables that last until the program ends, so it does too: a path is leaked when it is made.
 @(private="file")
+MAX_DEPTH :: 256 // each takes some of the compiler's own stack
+
+@(private="file")
 load_package :: proc(inout sink: Sink, inout host: $H, inout l: Loader(H), inout t: Tree, parent: Package_Id, name, home, display, rel: string, at: Span) -> Package_Id {
+	if len(l.stack) > MAX_DEPTH {
+		error(inout sink, "E0658", at, fmt.aprintf("more than %d packages inside of each other: not supported by Safe Odin", MAX_DEPTH), "one too many")
+		return 0
+	}
 	p := Package_Id(len(t.packages))
 	append(inout t.packages, Package{parent = parent, home = home, dir = home, display = display, rel = rel, library = parent == 0 && strings.has_prefix(rel, "std:")})
 

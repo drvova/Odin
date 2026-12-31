@@ -92,8 +92,12 @@ lex :: proc(src: string) -> Lexer {
 lex_error :: proc(inout l: Lexer, at: int, sink text: String) { append(inout l.problems, Problem{.Syntax, at, at+1, text}) }
 
 @(private="file")
+MAX_ILLEGAL :: 20
+
+@(private="file")
 check_encoding :: proc(inout l: Lexer) {
 	for at := 0; at < len(l.src); {
+		if len(l.problems) >= MAX_ILLEGAL { return } // no text at all
 		r, size := strings.decode_rune(l.src[at:])
 		switch {
 		case r == 0:                   lex_error(inout l, at, "illegal character NUL")

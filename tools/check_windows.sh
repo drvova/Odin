@@ -6,6 +6,7 @@
 #
 # UPDATE=1 rewrites what the programs in tests/phase5_windows are expected to print.
 set -u
+unset CDPATH
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 2
 ODIN=$(realpath "${1:-safe_odin/build/odin}")
 GCC=x86_64-w64-mingw32-gcc

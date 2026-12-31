@@ -68,6 +68,9 @@ w_shr :: proc(a: Wide, by: int) -> Wide {
 
 @(private="file") w_below :: proc(a, b: Wide) -> bool { return a.hi < b.hi || a.hi == b.hi && a.lo < b.lo } // without signs
 
+// Whether `a` is further from zero than `limit`, which is not negative.
+w_exceeds :: proc(a, limit: Wide) -> bool { return w_below(limit, w_abs(a)) }
+
 // Negative, zero or positive, as `a` is less than, equal to or greater than `b`.
 w_cmp :: proc(a, b: Wide) -> int {
 	if a.hi == b.hi && a.lo == b.lo { return 0 }
@@ -121,10 +124,10 @@ w_from_f64 :: proc(v: f64) -> Wide {
 
 w_text :: proc(a: Wide) -> String {
 	digits: [dynamic]u8
-	left := w_abs(a)
+	left := a // with its sign, since the least number has no positive counterpart
 	for {
 		q, r := w_div(left, Wide{0, 10})
-		append(inout digits, u8('0' + r.lo))
+		append(inout digits, u8('0' + w_abs(r).lo))
 		left = q
 		if w_is_zero(left) { break }
 	}

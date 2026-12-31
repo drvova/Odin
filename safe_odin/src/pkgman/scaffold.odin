@@ -38,7 +38,6 @@ parse_spec :: proc(spec: string) -> (dep: Dependency, err: String) {
 	trimmed := strings.trim_right(source, "/")
 	name, _ := strings.replace_all(strings.trim_suffix(trimmed[strings.last_index_any(trimmed, "/:")+1:], ".git"), "-", "_")
 	out.name = strings.leak(sink name)
-	if !is_valid_name(out.name) { return out, fmt.aprintf("cannot derive a package name from `%s`; pass `--name <name>`", spec) }
 	switch {
 	case strings.has_prefix(source, "./"):
 		if out.rev != "" { return out, String("a path dependency cannot have a revision") }
@@ -52,5 +51,7 @@ parse_spec :: proc(spec: string) -> (dep: Dependency, err: String) {
 	case:
 		return out, fmt.aprintf("`%s` is not a package source; use `owner/repo`, a git URL or `./dir`", spec)
 	}
+	// Last, since a name that is given makes up for it.
+	if !is_valid_name(out.name) { return out, fmt.aprintf("cannot derive a package name from `%s`; pass `--name <name>`", spec) }
 	return out, String{}
 }

@@ -241,11 +241,14 @@ render :: proc(s: Sink, d: Diagnostic) -> String {
 @(private)
 render_lines :: proc(inout b: strings.Builder, src: Source, labels: []Label, order: []int, color: bool, gutter: int) {
 	prev := -1
+	cut, rest := 0, 0 // the part of the line that is shown
 	for i in order {
 		span := labels[i].span
 		primary := labels[i].primary
 		line := line_of(src, span.start)
-		text := line_text(src, line)
+		whole := line_text(src, line)
+		if line != prev { cut, rest = window(whole, span.start-src.lines[line]) }
+		text := whole[cut:rest]
 		if line != prev {
 			if prev >= 0 && line > prev+1 { strings.write_string(inout b, "...\n") }
 			num := fmt.aprint(line+1)
@@ -253,17 +256,19 @@ render_lines :: proc(inout b: strings.Builder, src: Source, labels: []Label, ord
 			fill(inout b, gutter-len(num), ' ')
 			fmt.sbprintf(inout b, "%s | ", num)
 			paint(inout b, color, .Reset)
+			if cut > 0 { strings.write_string(inout b, "...") }
 			for at in 0..<len(text) {
 				if text[at] == '\t' { fill(inout b, TAB, ' ') } else { strings.write_byte(inout b, text[at]) }
 			}
+			if rest < len(whole) { strings.write_string(inout b, "...") }
 			strings.write_byte(inout b, '\n')
 			prev = line
 		}
-		base := src.lines[line]
+		base := src.lines[line]+cut
 		from := clamp(span.start-base, 0, len(text))
 		to   := clamp(span.end-base, from, len(text))
 		bar(inout b, color, gutter, "| ")
-		fill(inout b, visual_width(text[:from]), ' ')
+		fill(inout b, visual_width(text[:from]) + (3 if cut > 0 else 0), ' ')
 		paint(inout b, color, .Error if primary else .Blue)
 		fill(inout b, max(1, visual_width(text[from:to])), '^' if primary else '-')
 		if len(labels[i].text) > 0 { fmt.sbprintf(inout b, " %s", labels[i].text) }
@@ -272,9 +277,29 @@ render_lines :: proc(inout b: strings.Builder, src: Source, labels: []Label, ord
 	}
 }
 
+// Which part of a line to show for a label at `at`: all of it, unless it is one that nobody wrote by hand.
+@(private)
+window :: proc(line: string, at: int) -> (from, to: int) {
+	LONG :: 1000
+	if len(line) <= LONG { return 0, len(line) }
+	from = clamp(at-LONG/4, 0, len(line))
+	to = min(from+LONG, len(line))
+	// Not into the middle of a character.
+	for from > 0 && line[from]&0xc0 == 0x80 && at-from < LONG { from -= 1 }
+	for to < len(line) && to > from && line[to]&0xc0 == 0x80 { to -= 1 }
+	return from, to
+}
+
+@(private)
+MAX_SHOWN :: 1000
+
 render_all :: proc(s: Sink) -> String {
 	b: strings.Builder
-	for d in s.items {
+	for d, i in s.items {
+		if i == MAX_SHOWN {
+			fmt.sbprintf(inout b, "... and %d more\n\n", len(s.items)-i)
+			break
+		}
 		strings.write_string(inout b, render(s, d))
 		strings.write_byte(inout b, '\n')
 	}

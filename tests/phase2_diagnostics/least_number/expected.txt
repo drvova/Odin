@@ -1,0 +1,8 @@
+    Checking least_number
+error[E0308]: constant -170141183460469231731687303715884105728 does not fit in `int`
+ --> tests/phase2_diagnostics/least_number/main.odin:3:23
+  |
+3 | main :: proc() { x := ~170141183460469231731687303715884105727 }
+  |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ out of range
+
+error: aborting due to 1 previous error

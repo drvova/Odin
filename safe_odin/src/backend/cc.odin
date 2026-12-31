@@ -96,7 +96,7 @@ library_flags :: proc(c: Checker, p: Program) -> [dynamic]String {
 // Whether the compiler can build a program that does nothing with these flags.
 @(private)
 can_build :: proc(dir: string, base: []string, std, sanitizers: string) -> bool {
-	source, output := fmt.aprintf("%s/probe.c", dir), fmt.aprintf("%s/probe.out", dir)
+	source, output := fmt.aprintf("%s/probe%d.c", dir, os.get_pid()), fmt.aprintf("%s/probe%d.out", dir, os.get_pid())
 	if fs.write_text(source, "static_assert(true);\nint main(void) { auto p = nullptr; typeof(p) q = p; return q != nullptr; }\n") != .None { return false }
 	command: [dynamic]string
 	for word in base { append(inout command, word) }

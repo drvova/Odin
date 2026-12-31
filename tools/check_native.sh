@@ -5,6 +5,7 @@
 #   tools/check_native.sh            CC names the C compiler, HOST_ODIN the host compiler, and
 #                                    STAGE0_CC the one for the C parts of stage 0 if that has to be another
 set -u
+unset CDPATH
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT" || exit 2
 EXE=; case $(uname -s) in MINGW*|MSYS*|CYGWIN*) EXE=.exe;; esac

@@ -753,10 +753,10 @@ shift :: proc(inout c: Checker, n: Node_Id, op: Op, left, right: Expr, hint: Typ
 		out.span = span
 		by := w_int(b.int_val)
 		if op == .Shr { out.int_val = w_shr(a.int_val, min(by, 126)) } else {
-			overflows := by > 63 && !w_is_zero(a.int_val) || w_cmp(w_abs(a.int_val), wide_u64(1<<63)) > 0
+			overflows := by > 63 && !w_is_zero(a.int_val) || w_exceeds(a.int_val, wide_u64(1<<63))
 			if !overflows {
 				out.int_val = w_shl(a.int_val, min(by, 63))
-				overflows = w_cmp(w_abs(out.int_val), Wide{1, 0}) > 0
+				overflows = w_exceeds(out.int_val, Wide{1, 0})
 			}
 			if overflows {
 				err(inout c, n, "E0308", "constant shift overflows", "result is too large")
@@ -768,7 +768,7 @@ shift :: proc(inout c: Checker, n: Node_Id, op: Op, left, right: Expr, hint: Typ
 	// An untyped operand takes the type of its context; what is shifted out is lost either way.
 	if is_untyped(a.type) { a = convert(inout c, a, hint if kind_of(c, hint) == .Int else T_INT) }
 	if is_untyped(b.type) { b = convert(inout c, b, T_INT) }
-	if a.kind == .Const_Int && b.kind == .Const_Int && w_cmp(b.int_val, wide(64)) < 0 && w_cmp(w_abs(a.int_val), wide(1<<62)) <= 0 {
+	if a.kind == .Const_Int && b.kind == .Const_Int && w_cmp(b.int_val, wide(64)) < 0 && !w_exceeds(a.int_val, wide(1<<62)) {
 		by := w_int(b.int_val)
 		v := w_shl(a.int_val, by) if op == .Shl else w_shr(a.int_val, by)
 		if fits(c, v, a.type) { return Expr{kind = .Const_Int, type = a.type, span = span, int_val = v} }
@@ -824,12 +824,14 @@ fold :: proc(inout c: Checker, n: Node_Id, op: Op, a, b: Expr, t: Type_Id) -> (E
 fold_int :: proc(inout c: Checker, n: Node_Id, op: Op, x, y: Wide, t: Type_Id) -> (Expr, bool) {
 	if v, ok := compare(op, w_cmp(x, y), 0); ok { return v, true }
 	v := x
+	// Literals may be larger than anything computed from them. Past this, the sum itself might not fit.
+	too_large := is_untyped(t) && (op == .Add || op == .Sub) && (w_exceeds(x, Wide{1, 0}) || w_exceeds(y, Wide{1, 0}))
 	#partial switch op {
 	case .Add: v = w_add(x, y)
 	case .Sub: v = w_sub(x, y)
 	case .Mul:
 		limit := wide_u64(1<<63)
-		if w_cmp(w_abs(x), limit) > 0 || w_cmp(w_abs(y), limit) > 0 { return Expr{}, false }
+		if w_exceeds(x, limit) || w_exceeds(y, limit) { return Expr{}, false }
 		v = w_mul(x, y)
 	case .Quo, .Mod, .Mod_Mod:
 		if w_is_zero(y) {
@@ -847,7 +849,7 @@ fold_int :: proc(inout c: Checker, n: Node_Id, op: Op, x, y: Wide, t: Type_Id) -
 	case .And_Not: v = w_and(x, w_not(y))
 	}
 	if !is_untyped(t) && !fits(c, v, t) { return Expr{}, false }
-	if is_untyped(t) && w_cmp(w_abs(v), Wide{1, 0}) > 0 {
+	if too_large || is_untyped(t) && w_exceeds(v, Wide{1, 0}) {
 		err(inout c, n, "E0308", "constant expression overflows", "too large for any integer type")
 		return bad(c, n), true
 	}

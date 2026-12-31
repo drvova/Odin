@@ -98,8 +98,9 @@ check_call :: proc(inout c: Checker, n: Node_Id, call: tree.Call_Expr, hint: Typ
 		filled, matched := bind_arguments(inout c, n, given, e, slots[:])
 		if !matched { return bad(c, n) }
 		inst: Inst_Id
+		known := make([dynamic]Expr, len(slots))
 		if c.entities[e].generic {
-			inst = instantiate_proc(inout c, n, e, slots[:], filled[:])
+			inst = instantiate_proc(inout c, n, e, slots[:], filled[:], inout known)
 			if inst == 0 { return bad(c, n) }
 		} else {
 			resolve(inout c, e)
@@ -116,15 +117,17 @@ check_call :: proc(inout c: Checker, n: Node_Id, call: tree.Call_Expr, hint: Typ
 		// Procedures with equal signatures share one type, so names and defaults come from the declaration.
 		params: [dynamic]Param
 		file := c.entities[e].ctx.file
+		checked: [dynamic]Expr
 		for s, i in slots {
 			if s.binds != "" { continue }
+			append(inout checked, known[i])
 			p := param_of(c.types, type, len(params))
 			p.default = s.default
 			if s.node != 0 { p.span = tree.node_span(c.tree.files[file], s.node) }
 			append(inout params, p)
 			append(inout values, filled[i])
 		}
-		return finish_call(inout c, n, callee, params[:], values[:], e, env)
+		return finish_call(inout c, n, callee, params[:], values[:], checked[:], e, env)
 	}
 	callee := check_expr(inout c, call.expr)
 	if callee.kind == .Invalid { return callee }
@@ -144,11 +147,11 @@ check_call :: proc(inout c: Checker, n: Node_Id, call: tree.Call_Expr, hint: Typ
 		append(inout params, param_of(c.types, callee.type, i))
 		append(inout values, node(c, given, i))
 	}
-	return finish_call(inout c, n, callee, params[:], values[:], 0, List{})
+	return finish_call(inout c, n, callee, params[:], values[:], nil, 0, List{})
 }
 
 @(private="file")
-finish_call :: proc(inout c: Checker, n: Node_Id, callee: Expr, params: []Param, values: []Node_Id, e: Entity_Id, env: List) -> Expr {
+finish_call :: proc(inout c: Checker, n: Node_Id, callee: Expr, params: []Param, values: []Node_Id, checked: []Expr, e: Entity_Id, env: List) -> Expr {
 	args: [dynamic]Arg
 	ok := true
 	for p, i in params {
@@ -162,7 +165,7 @@ finish_call :: proc(inout c: Checker, n: Node_Id, callee: Expr, params: []Param,
 			append(inout args, Arg{expr = keep(inout c, v), mode = p.mode, span = v.span})
 		} else {
 			a := call_arg(inout c, values[i])
-			append(inout args, check_argument(inout c, p, a, e))
+			append(inout args, check_argument(inout c, p, a, e, checked[i] if i < len(checked) else Expr{}))
 		}
 		ok &&= !is_bad(c, args[i])
 	}
@@ -250,7 +253,7 @@ mode_name :: proc(m: Mode) -> string {
 
 // Matches an argument's mode and type against a parameter.
 @(private="file")
-check_argument :: proc(inout c: Checker, p: Param, given: Call_Arg, e: Entity_Id) -> Arg {
+check_argument :: proc(inout c: Checker, p: Param, given: Call_Arg, e: Entity_Id, checked := Expr{}) -> Arg {
 	wrong :: proc(inout c: Checker, p: Param, a: Call_Arg, e: Entity_Id, sink text: String, sink hint: String) -> Arg {
 		d := error(inout c.sink, "E0308", a.span, sink text, fmt.aprintf("parameter is `%s`", mode_name(p.mode)))
 		if e != 0 { label(d, inout c.sink, p.span, "parameter declared here") }
@@ -263,7 +266,9 @@ check_argument :: proc(inout c: Checker, p: Param, given: Call_Arg, e: Entity_Id
 		a.mode = .Inout
 		a.node = referred(c, a.node)
 	}
-	x := check_operand(inout c, a.node, p.type)
+	// What the type of a parameter was inferred from is not checked again, or every call around it would do so twice.
+	x := checked
+	if x.kind == .Invalid || x.type != p.type || is_untyped(x.type) { x = check_operand(inout c, a.node, p.type) }
 	if x.kind == .Invalid { return bad_arg(inout c, x) }
 	name := describe(c, x)
 	switch p.mode {
@@ -382,7 +387,7 @@ bind_type :: proc(inout env: [dynamic]Binding, name: string, t: Type_Id) {
 }
 
 @(private="file")
-instantiate_proc :: proc(inout c: Checker, n: Node_Id, e: Entity_Id, slots: []Slot, filled: []Node_Id) -> Inst_Id {
+instantiate_proc :: proc(inout c: Checker, n: Node_Id, e: Entity_Id, slots: []Slot, filled: []Node_Id, inout known: [dynamic]Expr) -> Inst_Id {
 	callee := c.entities[e]
 	home, here := callee.ctx, c.ctx
 	env: [dynamic]Binding
@@ -415,6 +420,7 @@ instantiate_proc :: proc(inout c: Checker, n: Node_Id, e: Entity_Id, slots: []Sl
 			label(error(inout c.sink, "E0308", x.span, fmt.aprintf("argument of type `%s` does not match this generic parameter", found), "no `$T` makes the types equal"), inout c.sink, pattern, "parameter type")
 			return 0
 		}
+		known[i] = x
 	}
 	types: [dynamic]Type_Id
 	names: [dynamic]string

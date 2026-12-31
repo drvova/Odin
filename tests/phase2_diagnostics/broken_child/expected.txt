@@ -1,0 +1,9 @@
+    Checking broken_child.kid
+    Checking broken_child
+error[E0425]: undeclared name `Missing`
+ --> tests/phase2_diagnostics/broken_child/src/kid/kid.odin:3:23
+  |
+3 | Rec :: struct { flag: Missing }
+  |                       ^^^^^^^ not found in this scope
+
+error: aborting due to 1 previous error

@@ -42,8 +42,10 @@ compile :: proc(command, dir: string, opt: Options) -> int {
 	c := backend.make_checker(sink sink, sink tree, !opt.release)
 	units: [dynamic]backend.Unit
 	entries := open_cache(generator.language, opt, len(c.tree.packages))
+	broken := make([dynamic]bool, len(c.tree.packages)) // has type errors, or uses a package that has
 	for i in 0..<len(c.tree.order) {
 		p := c.tree.order[i]
+		broken[p] = uses_broken(c.tree, p, broken[:])
 		path := backend.tree_path(c.tree, p)
 		key := cache_key(inout entries, c.tree, p)
 		if command == "check" {
@@ -70,7 +72,8 @@ compile :: proc(command, dir: string, opt: Options) -> int {
 		if opt.dump_symbols {
 			for inst in c.infos[p].insts { fmt.println(c.insts[inst].link_name if c.insts[inst].is_foreign else c.insts[inst].cname) }
 		}
-		if backend.error_count(c.sink) > errors { continue }
+		if backend.error_count(c.sink) > errors { broken[p] = true }
+		if broken[p] { continue } // expressions may lack a type
 		module := backend.build_module(inout c, p)
 		if backend.error_count(c.sink) > errors { continue }
 		mir := backend.dump_mir(c, module)
@@ -88,18 +91,43 @@ compile :: proc(command, dir: string, opt: Options) -> int {
 	root := c.tree.root
 	name := c.tree.packages[root].path[0]
 	build := fmt.aprintf("%s/build/%s%s", c.tree.packages[root].home, "release" if opt.release else "debug", "/test" if opt.test else "")
+	// A project that somebody else wrote may bring such links along.
+	for part in ([]string{"build", "build/release", "build/debug", "build/release/test", "build/debug/test"}) {
+		path := fmt.aprintf("%s/%s", c.tree.packages[root].home, part)
+		if fs.link_kind(path) == .Symlink { return fail(fmt.aprintf("`%s` is a link; the compiler writes only inside the package", path)) }
+	}
 	made := fs.make_directory_all(build)
 	if made != .None && made != .Exists { return fail(fmt.aprintf("cannot create `%s`", build)) }
 	output := String(opt.out) if opt.out != "" else fmt.aprintf("%s/%s%s", build, name, ".exe" if ODIN_OS == .Windows else "")
-	program := backend.Program{units = units, test = opt.test, release = opt.release, dir = build, output = output, name = name, verbose = opt.verbose, compiler = generator.compiler}
+	if opt.out == "" && fs.link_kind(output) == .Symlink { fs.remove(output) }
+	// Another process may be building or running the same program, so it gets its name when it is complete.
+	target := output[:]
+	staged := fmt.aprintf("%s.tmp%d", output, os.get_pid())
+	in_place := ODIN_OS != .Linux || fs.kind(output) != .None && fs.kind(output) != .File
+	if !in_place { target = staged }
+	program := backend.Program{units = units, test = opt.test, release = opt.release, dir = build, output = target, name = name, verbose = opt.verbose, compiler = generator.compiler}
 	err := generator.build(c, program)
-	if err != "" { return fail(err) }
+	if err != "" {
+		if !in_place { fs.remove(staged) }
+		return fail(err)
+	}
+	if !in_place && fs.rename(staged, output) != .None {
+		fs.remove(staged)
+		return fail(fmt.aprintf("cannot write `%s`", output))
+	}
 	status("Finished", output)
 	switch command {
 	case "run":  return execute(output, opt.program)
 	case "test": return run_tests(output)
 	}
 	return 0
+}
+
+// Every package comes after those it uses.
+uses_broken :: proc(t: backend.Tree, p: backend.Package_Id, broken: []bool) -> bool {
+	for c in t.packages[p].children { if broken[c.pkg] { return true } }
+	for f in t.packages[p].files { for imp in t.imports[f] { if imp.pkg != 0 && broken[imp.pkg] { return true } } }
+	return false
 }
 
 // Runs a program on this process's own terminal and returns its exit code.

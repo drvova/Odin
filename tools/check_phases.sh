@@ -165,6 +165,47 @@ phase1_packages() {
 	want "remove edits odin.toml and drops the pin" "$WORK/pkg.err" test "$(rc pkg)$(grep -c mathx "$app/odin.toml")" = 00 -a ! -e "$app/odin.lock"
 }
 
+# Branches come and go upstream.
+phase1_moving_upstream() {
+	local up="$WORK/moving-1.0" app="$WORK/uses_moving"
+	mkdir "$up" "$app"
+	( cd "$up" && $G init -q -b main . && printf 'package lib\n\nname :: proc() -> string { return "one" }\n' >lib.odin && $G add . && $G commit -qm one && $G branch rel )
+	printf '[package]\nname = "app"\nversion = "0.1.0"\n' >"$app/odin.toml"
+	printf 'package main\n\nimport "std:fmt"\nimport "lib"\n\nmain :: proc() { fmt.println(lib.name()) }\n' >"$app/main.odin"
+	( cd "$app" && "$ODIN" add "file://$up" ) >"$WORK/log" 2>&1
+	want "a source without a usable name asks for one" "$WORK/log" test $? = 1 -a "$(grep -c -- '--name' "$WORK/log")" = 1
+	( cd "$app" && "$ODIN" add "file://$up" --name lib && "$ODIN" run ) >"$WORK/log" 2>&1
+	want "and takes the one it is given" "$WORK/log" grep -qx one "$WORK/log"
+	( cd "$up" && $G checkout -q -b trunk && $G branch -q -D main && sed -i.bak 's/one/two/' lib.odin && $G commit -qam two && $G branch -q -D rel && $G checkout -q -b rel/v1 && sed -i.bak 's/two/three/' lib.odin && $G commit -qam three && $G checkout -q trunk )
+	( cd "$app" && "$ODIN" update && "$ODIN" run ) >"$WORK/log" 2>&1
+	want "update follows a default branch that was renamed" "$WORK/log" grep -qx two "$WORK/log"
+	sed -i.bak 's|^lib = .*|lib = { git = "file://'"$up"'", rev = "rel/v1" }|' "$app/odin.toml"
+	( cd "$app" && "$ODIN" run ) >"$WORK/log" 2>&1
+	want "a branch may take the place of one that its name begins with" "$WORK/log" grep -qx three "$WORK/log"
+	cp "$app/odin.lock" "$WORK/whole.lock"
+	sed '/^commit/d' "$WORK/whole.lock" >"$app/odin.lock"; run half_lock check "$app"
+	sed 's/^commit.*/& trailing/' "$WORK/whole.lock" >"$app/odin.lock"; run odd_lock check "$app"
+	want "a damaged lockfile is refused" "$WORK/half_lock.err" eval 'rejects half_lock E0002 && rejects odd_lock E0002'
+	# Whoever wrote the project cannot make the compiler write elsewhere.
+	rm "$app/odin.lock"; ln -s ../outside "$app/odin.lock"; run linked_lock check "$app"
+	want "a lockfile that is a link is replaced, not followed" "$WORK/linked_lock.err" test "$(rc linked_lock)" = 0 -a ! -e "$WORK/outside" -a ! -L "$app/odin.lock" -a -s "$app/odin.lock"
+	mkdir -p "$WORK/victim"; echo original >"$WORK/victim/c"; echo original >"$WORK/victim/exe"
+	rm -rf "$app/build"; mkdir -p "$app/build/debug"; ln -s ../../../victim/c "$app/build/debug/app.c"; ln -s ../../../victim/exe "$app/build/debug/app"
+	run linked_output run "$app"
+	want "so are links in build/" "$WORK/linked_output.err" test "$(rc linked_output) $(cat "$WORK/linked_output.out" "$WORK/victim/c" "$WORK/victim/exe" | tr '\n' ' ')" = "0 three original original "
+	rm -rf "$app/build"; ln -s ../victim "$app/build"; run linked_build build "$app"
+	want "build/ itself cannot be a link" "$WORK/linked_build.err" test "$(rc linked_build) $(ls "$WORK/victim" | wc -l | tr -d ' ')" = "1 2"
+	rm "$app/build"
+	local i j; : >"$WORK/log"
+	for i in 1 2 3 4 5; do for j in 1 2 3 4 5 6; do ( [ "$("$ODIN" run "$app" 2>"$WORK/parallel.$j")" = three ] || cat "$WORK/parallel.$j" >>"$WORK/log" ) & done; wait; done
+	want "one program can be built and run many times at once" "$WORK/log" test ! -s "$WORK/log" -a "$(ls "$app/build/debug" | wc -l | tr -d ' ')" = "$(ls "$app/build/debug" | grep -vc tmp)"
+	# Each level takes some of the compiler's stack.
+	local d="$WORK/deep"; mkdir "$d"
+	for i in $(seq 300); do printf 'package a\n\nimport "a"\n' >"$d/a.odin"; d="$d/a"; mkdir "$d"; done; printf 'package a\n' >"$d/a.odin"
+	run deep check --tree-only "$WORK/deep"
+	want "packages can only be nested so deep" "$WORK/deep.err" rejects deep E0658
+}
+
 # What the store knows about a commit cannot be overruled by an edited lock, whatever the cache holds.
 phase1_origin() {
 	local good evil name
@@ -175,6 +216,7 @@ phase1_origin() {
 		printf 'package main\n\nimport "std:fmt"\nimport "lib"\n\nmain :: proc() { fmt.println(lib.name()) }\n' >"$WORK/uses_$name/main.odin"
 		run uses_$name run "$WORK/uses_$name"
 	done
+	phase1_moving_upstream
 	want "git dependencies build and run" "$WORK/uses_evil.err" test "$(cat "$WORK/uses_good.out" "$WORK/uses_evil.out" | tr '\n' ' ')" = "good evil "
 	mkdir "$WORK/real_cache"; ln -s real_cache "$WORK/linked_cache"
 	( cd "$WORK"; ODIN_CACHE_DIR="$WORK/linked_cache" "$ODIN" check uses_good && ODIN_CACHE_DIR=real_cache "$ODIN" check --no-cache uses_good ) >"$WORK/log" 2>&1
@@ -201,7 +243,7 @@ phase2() {
 	for d in . tree/frontend tree/frontend/diag; do
 		"$HOST_ODIN" test "$WORK/unit_src/src/backend/mir/sema/$d" -collection:safe="$WORK/unit_src/std" -out:"$WORK/unit" -define:ODIN_TEST_LOG_LEVEL=warning >"$WORK/unit.log" 2>&1
 		rc=$?
-		want "unit tests: $d ($(grep -o 'Finished [0-9]* tests' "$WORK/unit.log"))" "$WORK/unit.log" test $rc = 0
+		want "unit tests: $d ($(grep -o 'Finished [0-9]* tests*' "$WORK/unit.log"))" "$WORK/unit.log" test $rc = 0
 	done
 	for d in $T/*/; do run "snap_$(basename $d)" check --no-cache $d & done; wait
 	for d in $T/*/; do
@@ -445,9 +487,13 @@ phase6() {
 	grep -rnE '(^|[^_`[:alnum:]])unsafe *\{|^import .*"(core|base|vendor):|^foreign ' safe_odin/src --include='*.odin' | grep -v '^safe_odin/src/library/' >"$WORK/log"
 	want "the compiler needs no unsafe block and nothing of core:" "$WORK/log" test ! -s "$WORK/log" -a -n "$(grep -rlE 'unsafe *\{' $L)"
 	mkdir "$T/own"; cp -R safe_odin/src safe_odin/odin.toml "$T/own/"
-	printf '\nbroken :: proc() -> int {\n\ta := make([dynamic]int, 1)\n\tb := a\n\treturn len(a) + len(b)\n}\n' >>"$T/own/src/driver.odin"
+	for n in driver backend/backend_ cache/cache pkgman/pkgman_ backend/mir/mir backend/mir/sema/types backend/mir/sema/tree/tree backend/mir/sema/tree/frontend/parser \
+		backend/mir/sema/tree/frontend/diag/diag backend/mir/sema/tree/frontend/syntax/syntax; do
+		case $n in *_) n=${n%/*}/$(ls "safe_odin/src/${n%/*}" | grep '\.odin$' | head -1); n=${n%.odin};; esac
+		printf '\nbroken :: proc() -> int {\n\ta := make([dynamic]int, 1)\n\tb := a\n\treturn len(a) + len(b)\n}\n' >>"$T/own/src/$n.odin"
+	done
 	run own_broken check --no-cache "$T/own"
-	want "a mistake in the compiler's source is noticed" "$WORK/own_broken.err" rejects own_broken E0382
+	want "a mistake in any of the compiler's packages is noticed" "$WORK/own_broken.err" test "$(rc own_broken) $(grep -c '^error\[E0382' "$WORK/own_broken.err")" = "1 10"
 	for d in $L/*/*; do grep -qF "#load(\"${d#safe_odin/src/}\", string)" safe_odin/src/library.odin || echo "$d"; done >"$WORK/log"
 	want "every source of std: travels in the compiler" "$WORK/log" test ! -s "$WORK/log"
 
@@ -484,7 +530,7 @@ phase7() {
 		[ -e "$WORK/${n}_${cc}_$mode.rc" ] || continue
 		want "$n: $cc $mode does what ftlc does" "$WORK/${n}_${cc}_$mode.err" agree "${n}_ftlc_$mode" "${n}_${cc}_$mode"
 	done; done; done
-	for cc in $ccs; do want "a compiler built by $cc with its sanitizers accepts the compiler" "$WORK/by_$cc.err" test "$(rc "own_$cc") $(rc "by_$cc") $(grep -c 'Checking' "$WORK/by_$cc.err")" = "0 0 $(awk '$1=="Checking"' "$WORK/../check.log" | wc -l | tr -d ' ')"; done
+	for cc in $ccs; do want "a compiler built by $cc with its sanitizers accepts the compiler" "$WORK/by_$cc.err" test "$(rc "own_$cc") $(rc "by_$cc") $(grep -c 'Checking' "$WORK/by_$cc.err")" = "0 0 $(awk '$1=="Checking"' "$WORK/../check.log" | wc -l | tr -d ' ')" -a "$(cat "$WORK/own_$cc.err" "$WORK/by_$cc.err" | grep -c 'runtime error\|Sanitizer')" = 0; done
 	# What the driver does when the machine is not as well equipped.
 	mkdir "$WORK/none" "$WORK/weak"
 	( PATH="$WORK/none"; unset CC FTLC; run no_ftlc build --backend=ftlc "$T/E01_tree"; run no_cc build --backend=cc "$T/E01_tree"; run no_clang build --backend=clang "$T/E01_tree" ) 2>/dev/null

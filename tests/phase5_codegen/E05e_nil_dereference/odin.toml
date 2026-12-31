@@ -1,0 +1,3 @@
+[package]
+name = "e05e_nil_dereference"
+version = "0.1.0"
