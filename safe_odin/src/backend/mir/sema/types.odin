@@ -1,0 +1,250 @@
+// Type checker for Safe Odin: AST in, typed HIR out. Packages are checked bottom-up; a package can
+// only see its children, so sibling subtrees never influence each other.
+package sema
+
+import "core:fmt"
+import "core:odin/ast"
+import "core:strings"
+
+Type_Kind :: enum {
+	Invalid, Void, Bool, Int, Float, Rune, String, Cstring, Rawptr,
+	Untyped_Int, Untyped_Float, Untyped_Rune, Untyped_Nil, Untyped_Zero,
+	Pointer, Multi_Pointer, Array, Slice, Dynamic, Struct, Enum, Union, Proc, Thread, Tuple,
+	Ref, // borrow; exists only in MIR
+}
+
+Field :: struct {
+	name: string,
+	type: ^Type,
+	span: Span,
+}
+
+Enum_Member :: struct {
+	name:  string,
+	value: i128,
+}
+
+Param :: struct {
+	name:    string,
+	type:    ^Type,
+	mode:    Mode,
+	default: ^ast.Expr,
+	span:    Span,
+}
+
+// Types are interned by `cname`, so pointer equality is type equality.
+Type :: struct {
+	kind:     Type_Kind,
+	name:     string, // for diagnostics
+	cname:    string,
+	bits:     int,
+	signed:   bool,
+	elem:     ^Type,
+	count:    i64,
+	fields:   []Field,       // Struct, Tuple
+	variants: []^Type,       // Union
+	no_nil:   bool,
+	members:  []Enum_Member, // Enum
+	params:   []Param,       // Proc
+	result:   ^Type,         // Proc; Void, a type or a Tuple
+	entity:   ^Entity,       // the declaration of a named type
+	args:     []^Type,       // of a parametric struct
+	mut:      bool,          // Ref
+
+	drop_known, drop_result:     bool,
+	borrow_known, borrow_result: bool,
+}
+
+// The universe. Written once by `init_universe`.
+t_invalid, t_void, t_bool, t_int, t_uint, t_u8, t_i32, t_i64, t_f32, t_f64, t_rune, t_string, t_cstring, t_rawptr: ^Type
+t_untyped_int, t_untyped_float, t_untyped_rune, t_untyped_nil, t_untyped_zero, t_thread, t_os: ^Type
+@(private) interned: map[string]^Type
+@(private) builtin_types: map[string]^Type
+@(private) c_types: map[string]^Type
+
+@(private)
+init_universe :: proc() {
+	if t_int != nil { return }
+	basic :: proc(kind: Type_Kind, name: string, bits := 0, signed := false) -> ^Type {
+		t := new_clone(Type{kind = kind, name = name, cname = name, bits = bits, signed = signed})
+		interned[name] = t
+		return t
+	}
+	t_invalid = basic(.Invalid, "<invalid>")
+	t_void    = basic(.Void, "void")
+	t_bool    = basic(.Bool, "bool")
+	t_int     = basic(.Int, "int", 64, true)
+	t_uint    = basic(.Int, "uint", 64, false)
+	t_u8      = basic(.Int, "u8", 8, false)
+	t_i32     = basic(.Int, "i32", 32, true)
+	t_i64     = basic(.Int, "i64", 64, true)
+	t_f32     = basic(.Float, "f32", 32)
+	t_f64     = basic(.Float, "f64", 64)
+	t_rune    = basic(.Rune, "rune", 32, true)
+	t_string  = basic(.String, "string")
+	t_cstring = basic(.Cstring, "cstring")
+	t_rawptr  = basic(.Rawptr, "rawptr")
+	t_untyped_int   = basic(.Untyped_Int, "untyped integer")
+	t_untyped_float = basic(.Untyped_Float, "untyped float")
+	t_untyped_rune  = basic(.Untyped_Rune, "untyped rune")
+	t_untyped_nil   = basic(.Untyped_Nil, "untyped nil")
+	t_untyped_zero  = basic(.Untyped_Zero, "untyped {}")
+	t_thread        = basic(.Thread, "Thread")
+	for t in ([]^Type{t_bool, t_int, t_uint, t_u8, t_i32, t_i64, t_f32, t_f64, t_rune, t_string, t_cstring, t_rawptr}) {
+		builtin_types[t.name] = t
+	}
+	builtin_types["byte"] = t_u8
+	builtin_types["i8"]  = basic(.Int, "i8", 8, true)
+	builtin_types["i16"] = basic(.Int, "i16", 16, true)
+	builtin_types["u16"] = basic(.Int, "u16", 16, false)
+	builtin_types["u32"] = basic(.Int, "u32", 32, false)
+	builtin_types["u64"] = basic(.Int, "u64", 64, false)
+	builtin_types["uintptr"] = basic(.Int, "uintptr", 64, false)
+
+	c_types["int"], c_types["uint"], c_types["short"], c_types["ushort"] = t_i32, builtin_types["u32"], builtin_types["i16"], builtin_types["u16"]
+	c_types["longlong"], c_types["ulonglong"], c_types["size_t"], c_types["ssize_t"] = t_i64, builtin_types["u64"], t_uint, t_int
+	c_types["long"]  = t_i32 if ODIN_OS == .Windows else t_i64
+	c_types["ulong"] = builtin_types["u32"] if ODIN_OS == .Windows else builtin_types["u64"]
+	c_types["schar"], c_types["uchar"], c_types["float"], c_types["double"], c_types["bool"] = builtin_types["i8"], t_u8, t_f32, t_f64, t_bool
+
+	t_os = basic(.Enum, "Odin_OS_Type", 64, true)
+	names := [?]string{"Unknown", "Windows", "Darwin", "Linux"}
+	t_os.members = make([]Enum_Member, len(names))
+	for n, i in names { t_os.members[i] = {n, i128(i)} }
+}
+
+@(private)
+intern :: proc(t: Type) -> ^Type {
+	if old, ok := interned[t.cname]; ok { return old }
+	n := new_clone(t)
+	interned[t.cname] = n
+	return n
+}
+
+pointer_to :: proc(elem: ^Type) -> ^Type {
+	return intern({kind = .Pointer, name = fmt.aprintf("^%s", elem.name), cname = bracket("odin_ptr", elem), elem = elem})
+}
+multi_pointer_to :: proc(elem: ^Type) -> ^Type {
+	return intern({kind = .Multi_Pointer, name = fmt.aprintf("[^]%s", elem.name), cname = bracket("odin_mptr", elem), elem = elem})
+}
+slice_of :: proc(elem: ^Type) -> ^Type {
+	return intern({kind = .Slice, name = fmt.aprintf("[]%s", elem.name), cname = bracket("odin_slice", elem), elem = elem})
+}
+dynamic_of :: proc(elem: ^Type) -> ^Type {
+	return intern({kind = .Dynamic, name = fmt.aprintf("[dynamic]%s", elem.name), cname = bracket("odin_dyn", elem), elem = elem})
+}
+array_of :: proc(elem: ^Type, count: i64) -> ^Type {
+	return intern({kind = .Array, name = fmt.aprintf("[%d]%s", count, elem.name), cname = bracket(fmt.tprintf("odin_arr%d", count), elem), elem = elem, count = count})
+}
+ref_to :: proc(elem: ^Type, mut: bool) -> ^Type {
+	return intern({kind = .Ref, name = fmt.aprintf("%s %s", "inout" if mut else "in", elem.name), cname = bracket("odin_mut" if mut else "odin_ref", elem), elem = elem, mut = mut})
+}
+tuple_of :: proc(types: []^Type, names: []string = nil) -> ^Type {
+	fields := make([]Field, len(types))
+	parts := make([]string, len(types))
+	for t, i in types {
+		fields[i] = {name = names[i] if names != nil else fmt.aprintf("%d", i), type = t}
+		parts[i] = t.name
+	}
+	return intern({kind = .Tuple, name = fmt.aprintf("(%s)", strings.join(parts, ", ")), cname = bracket("odin_tuple", ..types), fields = fields})
+}
+proc_type :: proc(params: []Param, result: ^Type) -> ^Type {
+	b, c := strings.builder_make(), strings.builder_make()
+	strings.write_string(&b, "proc(")
+	strings.write_string(&c, "odin_proc__of")
+	for p, i in params {
+		if i > 0 { strings.write_string(&b, ", ") }
+		switch p.mode {
+		case .None, .In: fmt.sbprintf(&c, "__%s__and", p.type.cname)
+		case .Inout:     strings.write_string(&b, "inout "); fmt.sbprintf(&c, "__inout__%s__and", p.type.cname)
+		case .Sink:      strings.write_string(&b, "sink ");  fmt.sbprintf(&c, "__sink__%s__and", p.type.cname)
+		}
+		strings.write_string(&b, p.type.name)
+	}
+	strings.write_string(&b, ")")
+	if result.kind != .Void { fmt.sbprintf(&b, " -> %s", result.name) }
+	fmt.sbprintf(&c, "__ret__%s__end", result.cname)
+	return intern({kind = .Proc, name = strings.to_string(b), cname = strings.to_string(c), params = params, result = result})
+}
+
+is_integer :: proc(t: ^Type) -> bool { return t.kind == .Int || t.kind == .Untyped_Int }
+is_untyped :: proc(t: ^Type) -> bool { return t.kind >= .Untyped_Int && t.kind <= .Untyped_Zero }
+is_numeric :: proc(t: ^Type) -> bool {
+	#partial switch t.kind {
+	case .Int, .Float, .Rune, .Untyped_Int, .Untyped_Float, .Untyped_Rune: return true
+	}
+	return false
+}
+is_raw :: proc(t: ^Type) -> bool {
+	#partial switch t.kind {
+	case .Pointer, .Multi_Pointer, .Rawptr, .Cstring: return true
+	}
+	return false
+}
+
+// Passed in registers: an `in` parameter of such a type is a copy, not a pointer to the caller's place.
+is_scalar :: proc(t: ^Type) -> bool {
+	#partial switch t.kind {
+	case .Array, .Dynamic, .Struct, .Union, .Thread, .Tuple: return false
+	}
+	return true
+}
+
+// Whether any component of `t`, seen through owned storage, satisfies `test`. The visited list
+// makes this a least fixpoint for types that contain themselves through a dynamic array.
+@(private)
+any_component :: proc(t: ^Type, test: proc(t: ^Type) -> bool, visited: ^[dynamic]^Type) -> bool {
+	if test(t) { return true }
+	for v in visited { if v == t { return false } }
+	append(visited, t)
+	#partial switch t.kind {
+	case .Array, .Dynamic: return any_component(t.elem, test, visited)
+	case .Struct, .Tuple:
+		for f in t.fields { if any_component(f.type, test, visited) { return true } }
+	case .Union:
+		for v in t.variants { if any_component(v, test, visited) { return true } }
+	}
+	return false
+}
+
+// Owned values: they have exactly one owner and are dropped when it goes out of scope.
+needs_drop :: proc(t: ^Type) -> bool {
+	if !t.drop_known {
+		visited: [dynamic]^Type
+		t.drop_result = any_component(t, proc(t: ^Type) -> bool { return t.kind == .Dynamic || t.kind == .Thread }, &visited)
+		t.drop_known = true
+	}
+	return t.drop_result
+}
+
+// Values that can hold a borrow, and so must not outlive what they were made from.
+has_borrow :: proc(t: ^Type) -> bool {
+	if !t.borrow_known {
+		visited: [dynamic]^Type
+		t.borrow_result = any_component(t, proc(t: ^Type) -> bool { return t.kind == .Slice || t.kind == .Ref }, &visited)
+		t.borrow_known = true
+	}
+	return t.borrow_result
+}
+
+// `Send`: may move to another thread. Borrows would escape their owner's thread; raw pointers carry no guarantee.
+is_send :: proc(t: ^Type) -> bool {
+	visited: [dynamic]^Type
+	return !any_component(t, proc(t: ^Type) -> bool { return t.kind == .Slice || t.kind == .Ref || is_raw(t) }, &visited)
+}
+
+// Whether `t` contains `target` by value, which would give it infinite size.
+@(private)
+contains_by_value :: proc(t, target: ^Type, visited: ^[dynamic]^Type) -> bool {
+	inner :: proc(t, target: ^Type, visited: ^[dynamic]^Type) -> bool { return t == target || contains_by_value(t, target, visited) }
+	for v in visited { if v == t { return false } }
+	append(visited, t)
+	#partial switch t.kind {
+	case .Array: return inner(t.elem, target, visited)
+	case .Struct, .Tuple:
+		for f in t.fields { if inner(f.type, target, visited) { return true } }
+	case .Union:
+		for v in t.variants { if inner(v, target, visited) { return true } }
+	}
+	return false
+}

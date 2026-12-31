@@ -16,3 +16,6 @@ Dependency   :: mir.Dependency
 load_tree    :: mir.load_tree
 tree_path    :: mir.tree_path
 normalize    :: mir.normalize
+Checker       :: mir.Checker
+make_checker  :: mir.make_checker
+check_package :: mir.check_package

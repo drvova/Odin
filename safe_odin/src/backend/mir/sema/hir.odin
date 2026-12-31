@@ -1,0 +1,129 @@
+package sema
+
+import "core:odin/ast"
+import "core:odin/tokenizer"
+
+Op :: tokenizer.Token_Kind
+
+Expr_Kind :: enum {
+	Invalid,
+	Const_Int, Const_Float, Const_Bool, Const_String,
+	Zero,          // the zero value of `type`
+	Local, Global, Proc,
+	Field,         // a.fields[index]
+	Index,         // a[b]
+	Slice,         // a[b:c]
+	Deref,         // a^
+	Address,       // &a, unsafe only
+	Unary, Binary, // op, a, b; `&&` and `||` short-circuit
+	Cast, Transmute,
+	Call,          // direct when a.kind == .Proc
+	Builtin,
+	Aggregate,     // struct, tuple, array, slice and dynamic array literals; nil list entries are zero
+	Wrap,          // value a as variant `index` of a union
+	Assert,        // a.(variants[index]) as (T, bool)
+	Unwrap,        // a.?, panics on nil
+	Ternary,       // b if a else c
+	Or_Else,       // a yields (T, bool)
+}
+
+Builtin :: enum {
+	None, Len, Cap, Append, Pop, Clear, Clone, Make, New, Delete, Free, Raw_Data,
+	Print, Assert, Panic, Exit, Spawn, Join, Min, Max, Abs,
+}
+
+Arg :: struct {
+	expr: ^Expr,
+	mode: Mode, // how the callee receives it; .None means `in` was left implicit
+	span: Span,
+}
+
+Expr :: struct {
+	kind:    Expr_Kind,
+	type:    ^Type,
+	span:    Span,
+	a, b, c: ^Expr,
+	list:    []^Expr,
+	args:    []Arg,
+	op:      Op,
+	index:   int,
+	int_val: i128,
+	flt_val: f64,
+	str_val: string,
+	flag:    bool, // Const_Bool: value; Print: stderr; Slice: exclusive
+	spaced:  bool, // Print: separate the arguments with spaces
+	local:   ^Local,
+	global:  ^Entity,
+	inst:    ^Proc_Inst,
+	builtin: Builtin,
+}
+
+Ref_Kind :: enum { None, Shared, Mut }
+
+Local :: struct {
+	name:    string,
+	type:    ^Type,
+	span:    Span,
+	ref:     Ref_Kind, // the local is a borrow of a place of this type
+	mutable: bool,
+	why_not: string,   // why it is immutable
+	mode:    Mode,     // of a parameter
+}
+
+Stmt_Kind :: enum {
+	Expr, Let, Assign, Op_Assign, Block, If, For, For_Range, For_Each, Switch, Type_Switch, Return, Break, Continue, Defer,
+}
+
+Case :: struct {
+	span:       Span,
+	values:     []Case_Value,
+	variants:   []int, // type switch; -1 is nil
+	binding:    ^Local,
+	is_default: bool,
+	body:       []^Stmt,
+}
+
+Case_Value :: struct {
+	lo, hi:    ^Expr, // hi is nil for a single value
+	inclusive: bool,
+}
+
+Stmt :: struct {
+	kind:     Stmt_Kind,
+	span:     Span,
+	end:      Span,     // closing brace, where the scope's owners are dropped
+	local:    ^Local,   // Let, loop element
+	index:    ^Local,   // loop index
+	x, y:     ^Expr,
+	lhs, rhs: []^Expr,
+	op:       Op,
+	init:     []^Stmt,
+	post:     []^Stmt,
+	body:     []^Stmt,
+	els:      []^Stmt,
+	cases:    []Case,
+	target:   ^Stmt,    // Break, Continue
+	exhaustive: bool,
+	inclusive:  bool,   // For_Range
+}
+
+Proc_Inst :: struct {
+	entity:     ^Entity,
+	pkg:        ^Package,
+	name:       string,
+	cname:      string,
+	type:       ^Type,
+	env:        map[string]^Type,
+	lit:        ^ast.Proc_Lit,
+	outer:      ^Ctx,
+	params:     []^Local,
+	results:    []^Local, // named results
+	body:       []^Stmt,
+	span:       Span,
+	end:        Span,
+	is_foreign: bool,
+	link_name:  string,
+	generic:    bool,
+	checked:    bool,
+	deps:       [dynamic]^Proc_Inst, // generic instances the body uses
+}

@@ -26,6 +26,7 @@ Commands:
 Options:
   --release             optimized build without debug instrumentation
   --dump-mir            check: print the verified, drop-elaborated MIR
+  --dump-symbols        check: print the mangled name of every procedure
   --emit-c              build: keep the generated C23 next to the executable
   --tree-only           check: stop after the strict package tree is verified
   --no-cache            ignore and do not write cached outputs
@@ -34,7 +35,7 @@ Options:
 `
 
 Options :: struct {
-	release, dump_mir, emit_c, tree_only, no_cache, verbose, test: bool,
+	release, dump_mir, dump_symbols, emit_c, tree_only, no_cache, verbose, test: bool,
 	out:         string,
 	name:        string,
 	collections: map[string]string,
@@ -78,6 +79,7 @@ run :: proc(argv: []string) -> int {
 			i = len(argv)
 		case a == "--release":   opt.release = true
 		case a == "--dump-mir":  opt.dump_mir = true
+		case a == "--dump-symbols": opt.dump_symbols = true
 		case a == "--emit-c":    opt.emit_c = true
 		case a == "--tree-only": opt.tree_only = true
 		case a == "--no-cache":  opt.no_cache = true

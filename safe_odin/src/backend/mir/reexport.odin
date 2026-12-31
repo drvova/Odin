@@ -20,3 +20,6 @@ Dependency   :: sema.Dependency
 load_tree    :: sema.load_tree
 tree_path    :: sema.tree_path
 normalize    :: sema.normalize
+Checker       :: sema.Checker
+make_checker  :: sema.make_checker
+check_package :: sema.check_package

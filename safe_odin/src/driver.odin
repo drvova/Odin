@@ -44,6 +44,17 @@ compile :: proc(command, dir: string, opt: Options) -> int {
 	if len(s.packages.used) > 0 || len(s.packages.lock) > 0 {
 		if !pkgman.save_lock(dir, s.packages.used[:]) { return fail("cannot write odin.lock") }
 	}
-	for p in tree.order { status("Resolved", backend.tree_path(p)) }
+	if opt.tree_only {
+		for p in tree.order { status("Resolved", backend.tree_path(p)) }
+		return finish(s)
+	}
+	checker := backend.make_checker(s.sink, !opt.release)
+	for p in tree.order {
+		status("Checking", backend.tree_path(p))
+		info := backend.check_package(checker, p)
+		if opt.dump_symbols {
+			for i in info.insts { fmt.println(i.link_name if i.is_foreign else i.cname) }
+		}
+	}
 	return finish(s)
 }

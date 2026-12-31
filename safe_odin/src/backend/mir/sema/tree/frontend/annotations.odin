@@ -22,6 +22,7 @@ Annotation :: struct {
 Annotations :: struct {
 	modes:         map[int]Annotation, // keyed by the offset of the annotated token
 	unsafe_blocks: map[int]Span,       // keyed by the offset of the block's `{`
+	arguments:     map[int]bool,       // offsets the type checker has accepted as call arguments
 }
 
 lift_annotations :: proc(path, src: string) -> (out: Annotations, blanked: string) {
@@ -87,7 +88,7 @@ lift_annotations :: proc(path, src: string) -> (out: Annotations, blanked: strin
 @(private)
 mode_applies :: proc(prev, next: tokenizer.Token_Kind) -> bool {
 	#partial switch prev {
-	case .Open_Paren, .Comma, .Eq, .Return, .Open_Brace, .Colon:
+	case .Open_Paren, .Comma, .Eq, .Return, .Open_Brace, .Colon, .Switch, .For:
 	case:
 		return false
 	}

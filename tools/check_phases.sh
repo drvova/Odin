@@ -85,3 +85,30 @@ phase2() {
 		want "snapshot $n" "$WORK/snap.diff" test $? = 0 -a "$(rc snap_$n)" = 1
 	done
 }
+
+# Checks every tests/<dir>/fail/<case> against the code on its first line, and every pass/<case>.
+type_cases() {
+	local T=$1 d n want
+	for d in $T/fail/*/ $T/pass/*/; do n=$(basename $d); run "t_$n" check --no-cache $d & done; wait
+	for d in $T/fail/*/; do
+		n=$(basename $d) want=$(sed -n '1s,^// expect: ,,p' $d/main.odin)
+		want "$n $want" "$WORK/t_$n.err" rejects "t_$n" "$want"
+	done
+	for d in $T/pass/*/; do n=$(basename $d); want "$n passes" "$WORK/t_$n.err" passes "t_$n"; done
+}
+
+phase3() {
+	local T=tests/phase3_types
+	type_cases $T
+	run mangle check --no-cache --dump-symbols $T/mangling/app
+	want "mangling fixture passes" "$WORK/mangle.err" passes mangle
+	local s
+	for s in odin__app__main odin__app__a__parse odin__app__b__parse odin__app__a__json__parse odin__app__b__json__parse \
+		odin__app__a__id__of__int__end odin__app__a__id__of__string__end; do
+		want "symbol $s" "$WORK/mangle.out" grep -qx "$s" "$WORK/mangle.out"
+	done
+	# A generic instance belongs to its declaration but is emitted by its user: ignore exact repeats, reject clashes.
+	want "all 10 procedures have distinct symbols" "$WORK/mangle.out" test "$(sort -u "$WORK/mangle.out" | wc -l)" = 10
+	want "siblings are checked bottom-up" "$WORK/mangle.err" test "$(awk '$1=="Checking"{printf "%s ",$2}' "$WORK/mangle.err")" = \
+		"app.a.json app.a app.b.json app.b app.a__b app "
+}
