@@ -552,10 +552,11 @@ emit_builtin :: proc(e: ^Emitter, s: Stmt) {
 		fmt.sbprintf(b, "\t%s = (%s)%s.data;\n", d, ctype(place_type(e.body, s.place)), borrowed(e, s.args[0]))
 	case .Min, .Max:
 		x, y := operand(e, s.args[0]), operand(e, s.args[1])
-		fmt.sbprintf(b, "\t%s = %s %s %s ? %s : %s;\n", d, x, "<" if s.builtin == .Min else ">", y, x, y)
+		fmt.sbprintf(b, "\t%s = %s;\n", d, pick(s.args[0].type, x, y, s.builtin == .Min))
 	case .Clamp:
 		x, lo, hi := operand(e, s.args[0]), operand(e, s.args[1]), operand(e, s.args[2])
-		fmt.sbprintf(b, "\t{{ %s least = %s < %s ? %s : %s; %s = least > %s ? least : %s; }}\n", ctype(s.args[0].type), hi, x, hi, x, d, lo, lo)
+		t := s.args[0].type
+		fmt.sbprintf(b, "\t{{ %s floor = %s; %s = %s; }}\n", ctype(t), pick(t, x, lo, false), d, pick(t, "floor", hi, true))
 	case .Abs:
 		x, t := operand(e, s.args[0]), s.args[0].type
 		if t.kind == .Float { fmt.sbprintf(b, "\t%s = %s <= 0 ? 0 - %s : %s;\n", d, x, x, x) } else { fmt.sbprintf(b, "\t%s = %s < 0 ? (%s)(0 - (uint64_t)%s) : %s;\n", d, x, ctype(t), x, x) }
@@ -600,6 +601,13 @@ emit_builtin :: proc(e: ^Emitter, s: Stmt) {
 		case: fmt.sbprintf(b, " odin_show(&t, %s); }}\n", "stderr" if s.expr.flag else "stdout")
 		}
 	}
+}
+
+// The smaller or larger of two numbers; a number rather than NaN.
+@(private)
+pick :: proc(t: ^Type, x, y: string, smaller: bool) -> string {
+	number := fmt.aprintf(" || %s != %s", y, y) if t.kind == .Float else ""
+	return fmt.aprintf("%s %s %s%s ? %s : %s", x, "<" if smaller else ">", y, number, x, y)
 }
 
 @(private)
@@ -707,7 +715,7 @@ show :: proc(e: ^Emitter, t: ^Type, x: string, nested: bool) -> string {
 			seen[m.value] = true
 			fmt.sbprintf(&b, "\tcase %s: odin_puts(&t, \"%s\"); break;\n", integer(m.value), quoted(m.name))
 		}
-		fmt.sbprintf(&b, "\tdefault: odin_put_%s*p);\n\t}}\n", "int(&t, (int64_t)" if t.signed else "uint(&t, (uint64_t)")
+		fmt.sbprintf(&b, "\tdefault: odin_puts(&t, \"%%!(BAD ENUM VALUE=\"); odin_put_%s*p); odin_puts(&t, \")\");\n\t}}\n", "int(&t, (int64_t)" if t.signed else "uint(&t, (uint64_t)")
 	}
 	strings.write_string(&b, "\t*text = t;\n}\n")
 	add(e, .Func, name, strings.to_string(b))

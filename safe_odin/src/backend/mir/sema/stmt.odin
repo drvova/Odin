@@ -241,7 +241,10 @@ check_local_decl :: proc(ctx: ^Ctx, n: Node_Id, d: tree.Value_Decl, out: ^[dynam
 			if old, dup := ctx.scope.names[name]; dup { label(error(ctx.c.sink, "E0428", e.span, fmt.aprintf("the name `%s` is declared twice", name), "declared again here"), old.span, "first declared here") }
 			ctx.scope.names[name] = e
 			resolve(ctx.c, e)
-			if e.kind == .Proc && !e.generic && e.inst != nil && !e.inst.checked { use_inst(ctx, e.inst) }
+			if e.kind == .Proc && !e.generic && e.inst != nil {
+				if !e.inst.checked { use_inst(ctx, e.inst) }
+				check_defaults(e)
+			}
 		}
 		return
 	}

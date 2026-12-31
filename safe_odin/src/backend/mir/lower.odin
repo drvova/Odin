@@ -254,9 +254,9 @@ place :: proc(b: ^Builder, e: ^Expr) -> Place {
 		return p if e.local.ref == .None else extend(p, {kind = .Deref})
 	case .Global: return Place{local = GLOBAL, global = e.global}
 	case .Field:  return extend(place(b, e.a), {kind = .Field, index = e.index})
-	case .Deref:  return extend(place_of(b.held[e]), {kind = .Deref})
+	case .Deref:  return extend(place_of(held(b, e)), {kind = .Deref})
 	case .Index:
-		base, i := place(b, e.a), b.held[e]
+		base, i := place(b, e.a), held(b, e)
 		if e.a.type.kind != .Multi_Pointer {
 			args := make([]Operand, 1)
 			args[0] = copy_of(b, place_of(i), e.b.span)
@@ -265,7 +265,14 @@ place :: proc(b: ^Builder, e: ^Expr) -> Place {
 		}
 		return extend(base, {kind = .Index, local = i})
 	}
-	return place_of(b.held[e])
+	return place_of(held(b, e))
+}
+
+@(private)
+held :: proc(b: ^Builder, e: ^Expr) -> Local_Id {
+	id, ok := b.held[e]
+	assert(ok, "a place is used before it is prepared")
+	return id
 }
 
 // Evaluates `e` now. Values read from places are copied or moved into temporaries, so later side
@@ -477,7 +484,7 @@ lower_args :: proc(b: ^Builder, args: []sema.Arg, params: []Param) -> (ops: []Op
 	keep = make([dynamic]Local_Id)
 	slices := make([]Rvalue, len(args))
 	for arg, i in args {
-		if params[i].mode != .Inout { ops[i] = lower_argument(b, arg, params[i].mode, &keep) } else if arg.expr.kind == .Slice {
+		if params[i].mode != .Inout { ops[i] = lower_argument(b, arg, params[i].mode, &keep) } else if cuts(arg.expr) {
 			slices[i] = prepare_slice(b, arg.expr)
 		} else { prepare(b, arg.expr) }
 	}
@@ -485,7 +492,7 @@ lower_args :: proc(b: ^Builder, args: []sema.Arg, params: []Param) -> (ops: []Op
 		if params[i].mode != .Inout { continue }
 		e := arg.expr
 		p: Place
-		if e.kind == .Slice && e.type.kind == .Slice {
+		if cuts(e) {
 			t := temp(b, e.type, e.span)
 			cut(b, place_of(t), e, slices[i])
 			p = place_of(t)
@@ -498,6 +505,10 @@ lower_args :: proc(b: ^Builder, args: []sema.Arg, params: []Param) -> (ops: []Op
 	}
 	return
 }
+
+// `inout xs[a:b]` lends the elements; the slice itself is made for the call.
+@(private)
+cuts :: proc(e: ^Expr) -> bool { return e.kind == .Slice && e.type.kind == .Slice }
 
 @(private)
 lower_argument :: proc(b: ^Builder, arg: sema.Arg, mode: Mode, keep: ^[dynamic]Local_Id) -> Operand {

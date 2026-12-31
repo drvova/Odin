@@ -21,6 +21,10 @@ Wide :: enum u64 { A }
 base :: proc() -> int { return 4 }
 twice :: proc(a: int = base(), b := base()) -> int { return a+b }
 
+tail :: proc(inout s: string = "hello"[1:]) -> string { old := s; return old }
+tailed :: proc(n: int) -> int { t := tail(); say(t); return n }
+count :: proc(n: int, visit: proc(n: int) = proc(n: int) { say(n); if n > 0 { count(n-1) } }) { visit(n) }
+
 N :: clamp(9, 1, 4)
 @(rodata) limit := clamp(5, 1, 3)
 
@@ -65,4 +69,9 @@ main :: proc() {
 	unsafe { x := 5; q: rawptr = &x; say(q == &x, &x != q) }
 	say(twice(), twice(1), twice(b = 2))
 	say(strings.repeat("ab", 2))
+	say(tailed(3))
+	count(2)
+	say(min(1, nan), max(nan, 1), clamp(1.5, nan, 2))
+	say(5.9604644775390625e-08)
+	say([]string{"\xff\x1b\xc3", "\u0085", "\xed\xa0\x80"})
 }

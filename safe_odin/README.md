@@ -63,6 +63,12 @@ Calls, raw pointers (`^T`, `[^]T`, `rawptr`, `cstring`) and `raw_data` need `uns
 The sources travel inside the compiler. They are unpacked into the cache and compared with the embedded copy before each use. The packages are the bottom of
 the tree: any package may import them, and they cannot import one another. `core:x` is accepted as a spelling of `std:x`.
 
+Printing follows Odin, with four differences: `%c` and `%v` of a rune respect a width, enum names inside other values have no quotes, invisible
+characters above U+009F are not escaped, and what has no counterpart here is an E0658. Arguments are evaluated from left to right, the
+place an `inout` argument names among them.
+
+What `os.read_line` has read ahead from a pipe or a terminal is not there for a program started afterwards; a file is wound back.
+
 A `string` is a plain value without an owner, so text made at run time stays until the program ends. Use a `Builder` for what is temporary.
 
 ## Pipeline
@@ -114,7 +120,7 @@ src/                    commands; wires the three subtrees below
 ## Limits
 
 Unsupported Odin is rejected with E0658, never ignored: `map`, `bit_set`, `matrix`, `using`, `or_return`/`or_break`/`or_continue`, `in` tests,
-variadic parameters, spreading, procedure groups, `context`, compile-time value parameters, `where` clauses, explicit struct layout, iterating over runes, `distinct` types that are
+variadic parameters, spreading, procedure groups, `context`, default values of results, compile-time value parameters, `where` clauses, explicit struct layout, iterating over runes, `distinct` types that are
 not numbers. Structs cannot declare lifetimes; a struct that holds a slice is checked as borrowing what the slice borrows.
 
 - The borrow checker rejects some correct programs. The result of a procedure given a `[][]T` counts as borrowing the outer slice too, as does what
@@ -131,21 +137,23 @@ not numbers. Structs cannot declare lifetimes; a struct that holds a slice is ch
 ## Towards self-hosting
 
 The compiler is not self-hosting: a stock `odin` builds it. `safe_odin/build/odin check safe_odin` accepts its package tree and then reports
-@@N@@ errors. `tools/selfhost.txt` records that number by category, and gate 6 fails if it rises; `UPDATE_SELFHOST=1 tools/check.sh 6` records a lower one.
+5,239 errors. `tools/selfhost.txt` records that number by category, and gate 6 fails if it rises or if a package was left out;
+`UPDATE_SELFHOST=1 tools/check.sh 6` records a lower number, never a higher one.
 
 | | Errors |
 |---|---|
 | First version | 5,068 |
 | Before the flat syntax tree, with the C interface and the other backends added | 5,697 |
 | After it | 5,154 |
-| With `std:` | @@N@@ |
+| With `std:` | 5,319 |
+| With statements as values that name each other by syntax node | 5,239 |
 
-The last step went up because more of the compiler is now checked, not less: names in `std:fmt` and `std:strings` that did not exist hid the errors in
-the arguments of about 670 calls. Undeclared names fell from 813 to @@U@@.
+`std:` made it go up because more of the compiler is now checked, not less: names in `std:fmt` and `std:strings` that did not exist hid the errors in
+the arguments of about 670 calls. Undeclared names fell from 813 to 128 in that step.
 
 What is left, largest first:
 
-1. **Raw pointers** (E0133, about 3,400, and most of the 1,000 E0282, which follow from them). The syntax tree is indices now; types, entities, HIR, MIR and the checker's
+1. **Raw pointers** (E0133, about 3,300, and most of the 1,000 E0282, which follow from them). The syntax tree and statements are free of them; types, entities, HIR, MIR and the checker's
    context are still pointers. *Next wave:* the same treatment, first for `Type` and `Expr`, then `Entity`, `Local` and `Ctx`, in tables that one `Checker` owns.
 2. **Modes.** Procedures that change what they are given take `^T`, because the stock compiler has no `inout`. The sources need a form that both compilers
    accept, or one bootstrap build from a tagged version; from then on the compiler can be written in the language it compiles.

@@ -418,7 +418,7 @@ phase6() {
 	run many check --no-cache tests/phase5_codegen/E16_files
 	local r k; : >"$WORK/crowd"
 	for r in $(seq 25); do
-		for k in 1 2 3 4; do ODIN_CACHE_DIR="$T/crowd/$r" "$ODIN" check --no-cache tests/phase5_codegen/E16_files >/dev/null 2>"$WORK/crowd.$k" || cat "$WORK/crowd.$k" >>"$WORK/crowd" & done; wait
+		for k in 1 2 3 4; do ODIN_CACHE_DIR="$T/crowd/$r" "$ODIN" check --no-cache tests/phase5_codegen/E16_files >/dev/null 2>"$WORK/crowd.$k" || { echo "exit code $?"; cat "$WORK/crowd.$k"; } >>"$WORK/crowd" & done; wait
 	done
 	want "100 first uses of std:, four at a time" "$WORK/crowd" test "$(rc many)" = 0 -a ! -s "$WORK/crowd"
 	# No name of a program's own can meet the symbols of std:.
@@ -437,10 +437,13 @@ phase6() {
 	# The ratchet: what stands between the compiler and compiling itself may only become less.
 	# UPDATE_SELFHOST=1 lowers the mark to what is left now, and never raises it.
 	selfhost_count "$WORK/own.err" >"$WORK/own.count"
+	complete "$(rc own)" "$(rc own_tree)" "$WORK/own.err" "$WORK/own.count" "$WORK/own.missed" || : >"$WORK/own.count"
 	local now mark; now=$(total "$WORK/own.count") mark=$(total tools/selfhost.txt)
-	if [ -n "${UPDATE_SELFHOST:-}" ] && [ ! -s "$WORK/own.missed" ] && ratchet "$now" "$mark"; then cp "$WORK/own.count" tools/selfhost.txt; mark=$now; fi
+	if [ -n "${UPDATE_SELFHOST:-}" ] && ratchet "$now" "$mark"; then cp "$WORK/own.count" tools/selfhost.txt; mark=$now; fi
 	diff tools/selfhost.txt "$WORK/own.count" >"$WORK/log"
 	want "self-host errors: $now, not above the mark of $mark" "$WORK/log" ratchet "$now" "$mark"
+	head -n 3000 "$WORK/own.err" >"$WORK/cut.err"; selfhost_count "$WORK/cut.err" >"$WORK/cut.count"
+	want "nor does half a run count" /dev/null test "$(complete 139 0 "$WORK/own.err" "$WORK/own.count" /dev/null; echo $?) $(complete 1 0 "$WORK/cut.err" "$WORK/cut.count" /dev/null; echo $?) $(complete 1 0 "$WORK/own.err" "$WORK/own.count" /dev/null; echo $?)" = "1 1 0"
 	want "a ratchet that is off by one says so" /dev/null test "$(ratchet 5 5; echo $?) $(ratchet 6 5; echo $?) $(ratchet '' 5; echo $?) $(ratchet 0 5; echo $?)" = "0 1 1 0"
 	[ "${now:-0}" -ge "${mark:-0}" ] || echo "  note  fewer self-host errors than the mark: run UPDATE_SELFHOST=1 tools/check.sh 6"
 
@@ -455,6 +458,8 @@ selfhost_count() {
 	echo "total $(grep -c '^error\[E[0-9]*\]' "$1")"
 	grep -o '^error\[E[0-9]*\]' "$1" | tr -d '[]' | sed 's/^error//' | sort | uniq -c | sort -k1,1nr -k2 | awk '{print $2, $1}'
 }
+# Whether a count is that of a whole run: the compiler ended by itself, saw every package, and counted the same.
+complete() { [ "$1 $2" = "1 0" ] && [ ! -s "$5" ] && [ "$(grep -c '^ *Checking odin' "$3")" -ge 10 ] && grep -q "^error: aborting due to $(total "$4") previous errors$" "$3"; }
 total() { awk '$1=="total"{print $2}' "$1"; }
 ratchet() { [ -n "$1" ] && [ -n "$2" ] && [ "$1" -le "$2" ]; }
 

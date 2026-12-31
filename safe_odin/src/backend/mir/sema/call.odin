@@ -132,7 +132,22 @@ default_value :: proc(outer: ^Defaulting, user, of: ^Proc_Inst, home: ^Ctx, env:
 		if n == MAX_DEFAULTS+1 { err(ctx, p.default, "E0275", fmt.aprintf("one call leads to more than %d default values", MAX_DEFAULTS), "needs yet another one") }
 		return bad(ctx, p.default)
 	}
-	return convert(ctx, check_expr(ctx, p.default, p.type), p.type)
+	x := convert(ctx, check_expr(ctx, p.default, p.type), p.type)
+	return x if p.mode != .Inout || can_lend(ctx, p.default, x) else bad(ctx, p.default)
+}
+
+// Whether a default value may be written to: a value made for the call may, others as if they were passed.
+@(private)
+can_lend :: proc(ctx: ^Ctx, n: Node_Id, x: ^Expr) -> bool {
+	if x.kind == .Invalid || x.kind == .Zero { return true }
+	if x.type.kind != .Slice { return !is_place(x) || require_mutable(ctx, n, x, "E0596", "borrow as `inout`") }
+	if x.kind == .Slice && x.a.type.kind != .Slice {
+		if !require_mutable(ctx, n, x.a, "E0596", "borrow as `inout`") { return false }
+		x.flag = true
+		return true
+	}
+	err(ctx, n, "E0596", "cannot lend a shared slice as `inout`", "a slice is a shared borrow of its elements")
+	return false
 }
 
 // Checks the default values of a procedure that is not generic, whether or not a call uses them.
@@ -619,7 +634,7 @@ check_builtin :: proc(ctx: ^Ctx, n: Node_Id, given: []Node_Id, e: ^Entity, hint:
 		if x.kind == lo.kind && lo.kind == hi.kind && (x.kind == .Const_Int || x.kind == .Const_Float) {
 			out := new_clone(x^)
 			out.type, out.span = t, span
-			out.int_val, out.flt_val = max(min(x.int_val, hi.int_val), lo.int_val), max(min(x.flt_val, hi.flt_val), lo.flt_val)
+			out.int_val, out.flt_val = min(max(x.int_val, lo.int_val), hi.int_val), min(max(x.flt_val, lo.flt_val), hi.flt_val)
 			return out
 		}
 		t = default_type(t)

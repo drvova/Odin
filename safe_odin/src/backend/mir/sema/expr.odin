@@ -106,11 +106,14 @@ check_operand_value :: proc(ctx: ^Ctx, n: Node_Id, hint: ^Type) -> ^Expr {
 		cname := local_cname(ctx, fmt.aprintf("lit%d_%s", span.start, ctx.file.name))
 		inst, known := ctx.c.instances[cname] // an argument can be looked at twice: to infer `$T`, then to check it
 		if !known {
-			e := new_clone(Entity{kind = .Proc, name = "literal", cname = cname, pkg = ctx.info.pkg, ctx = new_clone(ctx^), lit = x, span = span})
+			home := new_clone(ctx^)
+			home.defaulting = nil // its body runs later, so what it calls there is no part of a default value
+			e := new_clone(Entity{kind = .Proc, name = "literal", cname = cname, pkg = ctx.info.pkg, ctx = home, lit = x, span = span})
 			resolve(ctx.c, e)
 			inst = e.inst
 			ctx.c.instances[cname] = inst
 			use_inst(ctx, inst)
+			check_defaults(e)
 		}
 		return new_clone(Expr{kind = .Proc, type = inst.type, span = span, inst = inst})
 	case tree.Undef:
@@ -638,7 +641,7 @@ binary :: proc(ctx: ^Ctx, n: Node_Id, op: Op, a, b: ^Expr, hint: ^Type = nil) ->
 	}
 	if !ok { return reject(ctx, n, op, t) }
 	if a.kind == .Const_Int && b.kind == .Const_Int || a.kind == .Const_Float && b.kind == .Const_Float || a.kind == .Const_Bool && b.kind == .Const_Bool || a.kind == .Const_String && b.kind == .Const_String {
-		if v := fold(ctx, n, op, a, b, t); v != nil {
+		if v := fold(ctx, n, op, a^, b^, t); v != nil {
 			v.span = span
 			return v
 		}
@@ -652,7 +655,7 @@ binary :: proc(ctx: ^Ctx, n: Node_Id, op: Op, a, b: ^Expr, hint: ^Type = nil) ->
 
 // Folds constants. Returns nil to leave typed overflow and division by zero to the run-time semantics.
 @(private)
-fold :: proc(ctx: ^Ctx, n: Node_Id, op: Op, a, b: ^Expr, t: ^Type) -> ^Expr {
+fold :: proc(ctx: ^Ctx, n: Node_Id, op: Op, a, b: Expr, t: ^Type) -> ^Expr {
 	boolean :: proc(v: bool) -> ^Expr { return new_clone(Expr{kind = .Const_Bool, type = t_bool, flag = v}) }
 	compare :: proc(op: Op, a, b: $T) -> ^Expr {
 		#partial switch op {

@@ -226,9 +226,22 @@ static void odin_put_float(odin_text *t, double v, bool single) {
 	for (; digits <= 17; digits++) {
 		snprintf(b, sizeof b, "%.*e", digits - 1, v);
 		if (single ? strtof(b, nullptr) == (float)v : strtod(b, nullptr) == v) break;
+		// Below a power of two numbers lie closer together, so the next text up can be the one that fits.
+		uint64_t bits;
+		memcpy(&bits, &v, sizeof bits);
+		if (v == 0 || bits << 12 != 0) continue;
+		uint64_t all = 0;
+		for (const char *c = b; *c != 'e'; c++) if (*c >= '0' && *c <= '9') all = all * 10 + (uint64_t)(*c - '0');
+		char up[32], other[64];
+		snprintf(up, sizeof up, "%" PRIu64, all + 1);
+		if ((int)strlen(up) != digits) continue;
+		snprintf(other, sizeof other, "%s%c%s%s%s", v < 0 ? "-" : "", up[0], digits > 1 ? "." : "", up + 1, strchr(b, 'e'));
+		if (single ? strtof(other, nullptr) != (float)v : strtod(other, nullptr) != v) continue;
+		memcpy(b, other, sizeof b);
+		break;
 	}
 	exponent = atoi(strchr(b, 'e') + 1);
-	if (exponent >= -4 && exponent < 6) snprintf(b, sizeof b, "%.*f", digits - 1 > exponent ? digits - 1 - exponent : 0, v);
+	if (exponent >= -4 && exponent < 6) snprintf(b, sizeof b, "%.*f", digits - 1 > exponent ? digits - 1 - exponent : 0, strtod(b, nullptr));
 	odin_puts(t, b);
 }
 static void odin_put_fixed(odin_text *t, double v, int digits) {
@@ -286,8 +299,21 @@ static void odin_put_quoted(odin_text *t, odin_string s) {
 		char b[8];
 		if (c == '"' || c == '\\') snprintf(b, sizeof b, "\\%c", c);
 		else if (c >= 7 && c <= 13) snprintf(b, sizeof b, "\\%c", names[c-7]);
+		else if (c == 27) snprintf(b, sizeof b, "\\e");
 		else if (c < 32 || c == 127) snprintf(b, sizeof b, "\\x%02x", c);
-		else { odin_put(t, &s.data[i], 1); continue; }
+		else if (c < 128) { odin_put(t, &s.data[i], 1); continue; }
+		else {
+			// Whole characters stay as they are, everything else is shown byte by byte.
+			int64_t n = c < 0xc2 ? 1 : c < 0xe0 ? 2 : c < 0xf0 ? 3 : c < 0xf5 ? 4 : 1;
+			uint32_t r = n == 2 ? c & 31u : n == 3 ? c & 15u : c & 7u;
+			bool whole = n > 1 && i + n <= s.len;
+			for (int64_t k = 1; whole && k < n; k++) { whole = (s.data[i+k] & 0xc0) == 0x80; r = r << 6 | (s.data[i+k] & 63u); }
+			if (whole && (n < 3 || r >= 0x800) && (n < 4 || (r >= 0x10000 && r <= 0x10ffff)) && (r < 0xd800 || r > 0xdfff)) {
+				if (r >= 0xa0) { odin_put(t, &s.data[i], (size_t)n); i += n - 1; continue; }
+				snprintf(b, sizeof b, "\\u%04x", (unsigned)r);
+				i += n - 1;
+			} else snprintf(b, sizeof b, "\\x%02x", c);
+		}
 		odin_puts(t, b);
 	}
 	odin_puts(t, "\"");
