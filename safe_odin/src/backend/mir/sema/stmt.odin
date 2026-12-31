@@ -1,15 +1,13 @@
 package sema
 
 import "core:fmt"
-import "core:odin/ast"
-import "core:odin/tokenizer"
 import "core:strings"
 import "tree"
 
 @(private)
 check_body :: proc(c: ^Checker, inst: ^Proc_Inst) {
 	inst.checked = true
-	if inst.lit.body == nil {
+	if inst.lit.body == 0 {
 		error(c.sink, "E0308", inst.span, fmt.aprintf("procedure `%s` has no body", inst.name), "only foreign procedures may omit it")
 		return
 	}
@@ -18,18 +16,17 @@ check_body :: proc(c: ^Checker, inst: ^Proc_Inst) {
 	ctx.inst = inst
 	ctx.unsafe, ctx.loops, ctx.in_defer, ctx.foreign_sig = 0, nil, false, false
 	ctx.scope = new_clone(Scope{parent = inst.outer.scope, boundary = true})
-	if inst.lit.type.calling_convention != nil {
-		if cc, ok := inst.lit.type.calling_convention.(string); ok { err(ctx, inst.lit.type, "E0658", fmt.aprintf("calling convention %s: not supported by Safe Odin yet", cc), "") }
-	}
+	sig := signature(ctx, inst.lit)
+	if sig.convention != "" { err(ctx, inst.lit.type, "E0658", fmt.aprintf("calling convention %s: not supported by Safe Odin yet", sig.convention), "") }
 	params := make([]^Local, len(inst.type.params))
-	names := slots_of(inst.lit.type)
+	names := slots_of(ctx, sig)
 	next := 0
 	for s in names {
 		if s.binds != "" { continue }
 		p := inst.type.params[next]
 		l := new_clone(Local{name = s.name, type = p.type, span = p.span, mode = p.mode, why_not = "`in` parameters are read-only"})
 		// Interned procedure types may carry another declaration's spans.
-		if span, ok := param_span(ctx, inst.lit.type, next); ok { l.span = span }
+		if span, ok := param_span(ctx, sig, next); ok { l.span = span }
 		switch p.mode {
 		case .None, .In: l.ref = .None if is_scalar(p.type) else .Shared
 		case .Inout:     l.ref = .Mut
@@ -40,16 +37,16 @@ check_body :: proc(c: ^Checker, inst: ^Proc_Inst) {
 		bind(ctx, l)
 	}
 	inst.params = params
-	if r := inst.lit.type.results; r != nil {
+	if sig.results.count > 0 {
 		results: [dynamic]^Local
 		index := 0
 		named := false
-		for f in r.list { for name in f.names { named ||= !is_blank(name) } }
-		for f in r.list {
-			for name in f.names {
-				if id, ok := name.derived.(^ast.Ident); ok && named {
+		for f in nodes(ctx, sig.results) { for name in nodes(ctx, data(ctx, f).(tree.Field).names) { named ||= !is_blank(ctx, name) } }
+		for f in nodes(ctx, sig.results) {
+			for at in nodes(ctx, data(ctx, f).(tree.Field).names) {
+				if name := name_of(ctx, at); name != "" && named {
 					t := inst.type.result.fields[index].type if inst.type.result.kind == .Tuple else inst.type.result
-					l := new_clone(Local{name = id.name, type = t, span = tree.node_span(ctx.file, name), mutable = true})
+					l := new_clone(Local{name = name, type = t, span = span_of(ctx, at), mutable = true})
 					append(&results, l)
 					bind(ctx, l)
 				}
@@ -58,19 +55,18 @@ check_body :: proc(c: ^Checker, inst: ^Proc_Inst) {
 		}
 		if len(results) == index { inst.results = results[:] }
 	}
-	block, ok := inst.lit.body.derived.(^ast.Block_Stmt)
-	if !ok { return }
-	inst.end = closing(ctx, block)
-	inst.body = check_block(ctx, block)
+	inst.end = closing(ctx, inst.lit.body)
+	inst.body = check_block(ctx, inst.lit.body)
 }
 
 @(private)
-param_span :: proc(ctx: ^Ctx, t: ^ast.Proc_Type, index: int) -> (Span, bool) {
+param_span :: proc(ctx: ^Ctx, sig: tree.Proc_Type, index: int) -> (Span, bool) {
 	i := 0
-	for f in t.params.list {
-		if poly_name_only(f) { continue }
-		for n in f.names {
-			if i == index { return tree.node_span(ctx.file, n), true }
+	for id in nodes(ctx, sig.params) {
+		f := data(ctx, id).(tree.Field)
+		if poly_name_only(ctx, f) { continue }
+		for n in nodes(ctx, f.names) {
+			if i == index { return span_of(ctx, n), true }
 			i += 1
 		}
 	}
@@ -94,44 +90,38 @@ push_scope :: proc(ctx: ^Ctx) -> ^Scope {
 }
 
 @(private)
-closing :: proc(ctx: ^Ctx, n: ^ast.Node) -> Span {
-	s := tree.node_span(ctx.file, n)
-	if block, ok := n.derived.(^ast.Block_Stmt); ok && !block.uses_do {
-		return {s.file, block.close.offset, block.close.offset+1}
+closing :: proc(ctx: ^Ctx, n: Node_Id) -> Span {
+	s := span_of(ctx, n)
+	if block, ok := data(ctx, n).(tree.Block_Stmt); ok && !block.uses_do {
+		return {s.file, block.close, block.close+1}
 	}
 	return {s.file, max(s.start, s.end-1), s.end}
 }
 
 @(private)
-check_block :: proc(ctx: ^Ctx, n: ^ast.Stmt) -> []^Stmt {
+check_block :: proc(ctx: ^Ctx, n: Node_Id) -> []^Stmt {
 	if !enter(ctx, n) { return nil }
 	defer leave(ctx)
 	old := push_scope(ctx)
 	defer ctx.scope = old
-	if block, ok := n.derived.(^ast.Block_Stmt); ok { return check_stmts(ctx, block.stmts) }
+	if block, ok := data(ctx, n).(tree.Block_Stmt); ok { return check_stmts(ctx, nodes(ctx, block.stmts)) }
 	return check_stmts(ctx, {n})
 }
 
 @(private)
-check_stmts :: proc(ctx: ^Ctx, list: []^ast.Stmt) -> []^Stmt {
+check_stmts :: proc(ctx: ^Ctx, list: []Node_Id) -> []^Stmt {
 	out: [dynamic]^Stmt
 	for s in list { check_stmt(ctx, s, &out) }
 	return out[:]
 }
 
 @(private)
-label_name :: proc(n: ^ast.Expr) -> string {
-	if n == nil { return "" }
-	id, ok := n.derived.(^ast.Ident)
-	return id.name if ok else ""
-}
-
-@(private)
-check_stmt :: proc(ctx: ^Ctx, n: ^ast.Stmt, out: ^[dynamic]^Stmt) {
-	span := tree.node_span(ctx.file, n)
-	#partial switch x in n.derived_stmt {
-	case ^ast.Empty_Stmt, ^ast.Bad_Stmt:
-	case ^ast.Expr_Stmt:
+check_stmt :: proc(ctx: ^Ctx, n: Node_Id, out: ^[dynamic]^Stmt) {
+	span := span_of(ctx, n)
+	#partial switch x in data(ctx, n) {
+	case tree.Empty_Stmt:
+	case tree.Bad_Expr: err(ctx, n, "E0001", "expected a statement", "incomplete")
+	case tree.Expr_Stmt:
 		e := check_expr(ctx, x.expr)
 		if e.kind == .Invalid { return }
 		if e.kind != .Call && e.kind != .Builtin {
@@ -139,65 +129,57 @@ check_stmt :: proc(ctx: ^Ctx, n: ^ast.Stmt, out: ^[dynamic]^Stmt) {
 			return
 		}
 		append(out, new_clone(Stmt{kind = .Expr, span = span, x = e}))
-	case ^ast.Value_Decl:  check_local_decl(ctx, x, out)
-	case ^ast.Assign_Stmt: check_assign(ctx, x, out)
-	case ^ast.Block_Stmt:
+	case tree.Value_Decl:  check_local_decl(ctx, n, x, out)
+	case tree.Assign_Stmt: check_assign(ctx, n, x, out)
+	case tree.Block_Stmt:
 		s := new_clone(Stmt{kind = .Block, span = span, end = closing(ctx, n)})
-		_, is_unsafe := ctx.file.annotations.unsafe_blocks[x.open.offset]
+		_, is_unsafe := ctx.file.annotations.unsafe_blocks[x.open]
 		if is_unsafe { ctx.unsafe += 1 }
-		append(&ctx.loops, Loop{label_name(x.label), s, false})
-		if x.label == nil { ctx.loops[len(ctx.loops)-1].stmt = nil } // only a labelled block can be left with `break`
+		append(&ctx.loops, Loop{name_of(ctx, x.label), s, false})
+		if x.label == 0 { ctx.loops[len(ctx.loops)-1].stmt = nil } // only a labelled block can be left with `break`
 		s.body = check_block(ctx, n)
 		pop(&ctx.loops)
 		if is_unsafe { ctx.unsafe -= 1 }
 		append(out, s)
-	case ^ast.If_Stmt:
+	case tree.If_Stmt:
 		old := push_scope(ctx)
 		defer ctx.scope = old
 		s := new_clone(Stmt{kind = .If, span = span, end = closing(ctx, x.body)})
-		append(&ctx.loops, Loop{label_name(x.label), s if x.label != nil else nil, false})
+		append(&ctx.loops, Loop{name_of(ctx, x.label), s if x.label != 0 else nil, false})
 		defer pop(&ctx.loops)
-		if x.init != nil { s.init = check_stmts(ctx, {x.init}) }
+		if x.init != 0 { s.init = check_stmts(ctx, {x.init}) }
 		s.x = check_condition(ctx, x.cond)
 		s.body = check_block(ctx, x.body)
-		if x.else_stmt != nil { s.els = check_block(ctx, x.else_stmt) }
+		if x.else_stmt != 0 { s.els = check_block(ctx, x.else_stmt) }
 		append(out, s)
-	case ^ast.When_Stmt:
-		if taken := when_branch(ctx, x); taken != nil {
-			if block, ok := taken.derived.(^ast.Block_Stmt); ok {
-				for y in block.stmts { check_stmt(ctx, y, out) }
+	case tree.When_Stmt:
+		if taken := when_branch(ctx, x); taken != 0 {
+			if block, ok := data(ctx, taken).(tree.Block_Stmt); ok {
+				for y in nodes(ctx, block.stmts) { check_stmt(ctx, y, out) }
 			} else { check_stmt(ctx, taken, out) }
 		}
-	case ^ast.For_Stmt:
-		if len(x.unroll_args) > 0 { unsupported(ctx, n, "`#unroll`") }
+	case tree.For_Stmt:
 		old := push_scope(ctx)
 		defer ctx.scope = old
 		s := new_clone(Stmt{kind = .For, span = span, end = closing(ctx, x.body)})
-		if x.init != nil { s.init = check_stmts(ctx, {x.init}) }
-		if x.cond != nil { s.x = check_condition(ctx, x.cond) }
-		if x.post != nil { s.post = check_stmts(ctx, {x.post}) }
-		append(&ctx.loops, Loop{label_name(x.label), s, true})
+		if x.init != 0 { s.init = check_stmts(ctx, {x.init}) }
+		if x.cond != 0 { s.x = check_condition(ctx, x.cond) }
+		if x.post != 0 { s.post = check_stmts(ctx, {x.post}) }
+		append(&ctx.loops, Loop{name_of(ctx, x.label), s, true})
 		s.body = check_block(ctx, x.body)
 		pop(&ctx.loops)
 		append(out, s)
-	case ^ast.Range_Stmt:       check_range(ctx, x, out)
-	case ^ast.Switch_Stmt:      check_switch(ctx, x, out)
-	case ^ast.Type_Switch_Stmt: check_type_switch(ctx, x, out)
-	case ^ast.Return_Stmt:      check_return(ctx, x, out)
-	case ^ast.Branch_Stmt:
-		s := new_clone(Stmt{span = span})
-		#partial switch x.tok.kind {
-		case .Break:    s.kind = .Break
-		case .Continue: s.kind = .Continue
-		case:
-			unsupported(ctx, n, "`fallthrough`")
-			return
-		}
+	case tree.Range_Stmt:       check_range(ctx, n, x, out)
+	case tree.Switch_Stmt:      check_switch(ctx, n, x, out)
+	case tree.Type_Switch_Stmt: check_type_switch(ctx, n, x, out)
+	case tree.Return_Stmt:      check_return(ctx, n, x, out)
+	case tree.Branch_Stmt:
+		s := new_clone(Stmt{kind = .Break if x.is_break else .Continue, span = span})
 		if ctx.in_defer && len(ctx.loops) == 0 {
 			err(ctx, n, "E0308", "cannot leave a `defer` statement", "")
 			return
 		}
-		want := x.label.name if x.label != nil else ""
+		want := name_of(ctx, x.label)
 		#reverse for l in ctx.loops {
 			if l.stmt == nil || want != "" && l.label != want { continue }
 			if s.kind == .Continue && !l.is_loop || want == "" && (l.stmt.kind == .Block || l.stmt.kind == .If) { continue }
@@ -205,36 +187,35 @@ check_stmt :: proc(ctx: ^Ctx, n: ^ast.Stmt, out: ^[dynamic]^Stmt) {
 			break
 		}
 		if s.target == nil {
-			err(ctx, n, "E0268", fmt.aprintf("no enclosing loop%s to `%s`", fmt.tprintf(" labelled `%s`", want) if want != "" else "", x.tok.text), "outside of a loop")
+			err(ctx, n, "E0268", fmt.aprintf("no enclosing loop%s to `%s`", fmt.tprintf(" labelled `%s`", want) if want != "" else "", "break" if x.is_break else "continue"), "outside of a loop")
 			return
 		}
 		append(out, s)
-	case ^ast.Defer_Stmt:
+	case tree.Defer_Stmt:
 		saved, loops := ctx.in_defer, ctx.loops
 		ctx.in_defer, ctx.loops = true, nil
 		s := new_clone(Stmt{kind = .Defer, span = span, end = span})
 		is_unsafe := false
-		if block, ok := x.stmt.derived.(^ast.Block_Stmt); ok { _, is_unsafe = ctx.file.annotations.unsafe_blocks[block.open.offset] }
+		if block, ok := data(ctx, x.stmt).(tree.Block_Stmt); ok { _, is_unsafe = ctx.file.annotations.unsafe_blocks[block.open] }
 		if is_unsafe { ctx.unsafe += 1 }
 		s.body = check_block(ctx, x.stmt)
 		if is_unsafe { ctx.unsafe -= 1 }
 		ctx.in_defer, ctx.loops = saved, loops
 		append(out, s)
-	case ^ast.Tag_Stmt:   unsupported(ctx, n, fmt.aprintf("directive `#%s`", x.name))
-	case ^ast.Using_Stmt: unsupported(ctx, n, "`using`")
-	case ^ast.Import_Decl, ^ast.Foreign_Import_Decl, ^ast.Foreign_Block_Decl: err(ctx, n, "E0308", "only allowed at package level", "")
+	case tree.Unsupported: unsupported(ctx, n, x.what)
+	case tree.Import_Decl, tree.Foreign_Import_Decl, tree.Foreign_Block_Decl: err(ctx, n, "E0308", "only allowed at package level", "")
 	case: unsupported(ctx, n, "this statement")
 	}
 }
 
 @(private)
-new_local :: proc(ctx: ^Ctx, n: ^ast.Expr, t: ^Type) -> ^Local {
-	id, ok := n.derived.(^ast.Ident)
-	if !ok {
+new_local :: proc(ctx: ^Ctx, n: Node_Id, t: ^Type) -> ^Local {
+	name := name_of(ctx, n)
+	if name == "" {
 		err(ctx, n, "E0308", "expected a name", "")
 		return nil
 	}
-	return new_clone(Local{name = id.name, type = t, span = tree.node_span(ctx.file, n), mutable = true})
+	return new_clone(Local{name = name, type = t, span = span_of(ctx, n), mutable = true})
 }
 
 @(private)
@@ -243,29 +224,30 @@ let :: proc(out: ^[dynamic]^Stmt, l: ^Local, value: ^Expr, span: Span) {
 }
 
 @(private)
-check_local_decl :: proc(ctx: ^Ctx, d: ^ast.Value_Decl, out: ^[dynamic]^Stmt) {
-	span := tree.node_span(ctx.file, d)
-	if len(d.attributes) > 0 { unsupported(ctx, d, "attributes on local declarations") }
+check_local_decl :: proc(ctx: ^Ctx, n: Node_Id, d: tree.Value_Decl, out: ^[dynamic]^Stmt) {
+	span := span_of(ctx, n)
+	names, given := nodes(ctx, d.names), nodes(ctx, d.values)
+	if d.attributes.count > 0 { unsupported(ctx, n, "attributes on local declarations") }
 	if !d.is_mutable {
-		for name, i in d.names {
-			id, ok := name.derived.(^ast.Ident)
-			if !ok || i >= len(d.values) { continue }
-			e := new_clone(Entity{name = id.name, span = tree.node_span(ctx.file, name), pkg = ctx.info.pkg, expr = d.values[i], type_expr = d.type})
-			e.cname = local_cname(ctx, fmt.aprintf("%s_at%d", id.name, name.pos.offset))
+		for at, i in names {
+			name := name_of(ctx, at)
+			if name == "" || i >= len(given) { continue }
+			e := new_clone(Entity{name = name, span = span_of(ctx, at), pkg = ctx.info.pkg, expr = given[i], type_expr = d.type})
+			e.cname = local_cname(ctx, fmt.aprintf("%s_at%d", name, e.span.start))
 			ectx := new_clone(ctx^)
 			ectx.loops = nil
 			e.ctx = ectx
 			classify(e, ctx)
-			if old, dup := ctx.scope.names[id.name]; dup { label(error(ctx.c.sink, "E0428", e.span, fmt.aprintf("the name `%s` is declared twice", id.name), "declared again here"), old.span, "first declared here") }
-			ctx.scope.names[id.name] = e
+			if old, dup := ctx.scope.names[name]; dup { label(error(ctx.c.sink, "E0428", e.span, fmt.aprintf("the name `%s` is declared twice", name), "declared again here"), old.span, "first declared here") }
+			ctx.scope.names[name] = e
 			resolve(ctx.c, e)
 			if e.kind == .Proc && !e.generic && e.inst != nil && !e.inst.checked { use_inst(ctx, e.inst) }
 		}
 		return
 	}
-	t := resolve_type(ctx, d.type) if d.type != nil else nil
-	if len(d.values) == 0 {
-		for name in d.names {
+	t := resolve_type(ctx, d.type) if d.type != 0 else nil
+	if len(given) == 0 {
+		for name in names {
 			if l := new_local(ctx, name, t); l != nil {
 				let(out, l, new_clone(Expr{kind = .Zero, type = t, span = l.span}), span)
 				bind(ctx, l)
@@ -274,23 +256,23 @@ check_local_decl :: proc(ctx: ^Ctx, d: ^ast.Value_Decl, out: ^[dynamic]^Stmt) {
 		return
 	}
 	values: [dynamic]^Expr
-	if len(d.values) == 1 && len(d.names) > 1 {
-		if !unpack(ctx, d.values[0], len(d.names), &values, out, span) {
+	if len(given) == 1 && len(names) > 1 {
+		if !unpack(ctx, given[0], len(names), &values, out, span) {
 			// Bind the names anyway: one mistake should not cascade into undeclared names.
-			for _ in d.names { append(&values, bad(ctx, d)) }
+			for _ in names { append(&values, bad(ctx, n)) }
 		}
-	} else if len(d.values) != len(d.names) {
-		err(ctx, d, "E0308", fmt.aprintf("%d names, but %d values", len(d.names), len(d.values)), "")
+	} else if len(given) != len(names) {
+		err(ctx, n, "E0308", fmt.aprintf("%d names, but %d values", len(names), len(given)), "")
 		return
 	} else {
-		for v in d.values { append(&values, check_expr(ctx, v, t)) }
+		for v in given { append(&values, check_expr(ctx, v, t)) }
 	}
 	locals: [dynamic]^Local
-	for name, i in d.names {
+	for name, i in names {
 		v := convert(ctx, values[i], t if t != nil else default_type(values[i].type))
 		if v.kind != .Invalid && (v.type.kind == .Void || v.type.kind == .Tuple) {
-			err(ctx, d, "E0308", fmt.aprintf("cannot store `%s` in one variable", v.type.name), "expected a single value")
-			v = bad(ctx, d)
+			err(ctx, n, "E0308", fmt.aprintf("cannot store `%s` in one variable", v.type.name), "expected a single value")
+			v = bad(ctx, n)
 		}
 		l := new_local(ctx, name, v.type)
 		if l == nil { continue }
@@ -302,9 +284,9 @@ check_local_decl :: proc(ctx: ^Ctx, d: ^ast.Value_Decl, out: ^[dynamic]^Stmt) {
 
 // Spreads a multi-valued expression over `count` targets through a hidden tuple variable.
 @(private)
-unpack :: proc(ctx: ^Ctx, n: ^ast.Expr, count: int, values: ^[dynamic]^Expr, out: ^[dynamic]^Stmt, span: Span) -> bool {
-	inner := ast.unparen_expr(n)
-	_, is_assertion := inner.derived.(^ast.Type_Assertion)
+unpack :: proc(ctx: ^Ctx, n: Node_Id, count: int, values: ^[dynamic]^Expr, out: ^[dynamic]^Stmt, span: Span) -> bool {
+	inner := unparen(ctx, n)
+	_, is_assertion := data(ctx, inner).(tree.Type_Assertion)
 	e := check_pair(ctx, n) if is_assertion && count == 2 else check_expr(ctx, n)
 	if e.kind == .Invalid { return false }
 	if e.type.kind != .Tuple || len(e.type.fields) != count {
@@ -322,16 +304,14 @@ unpack :: proc(ctx: ^Ctx, n: ^ast.Expr, count: int, values: ^[dynamic]^Expr, out
 }
 
 @(private)
-is_blank :: proc(n: ^ast.Expr) -> bool {
-	id, ok := n.derived.(^ast.Ident)
-	return ok && id.name == "_"
-}
+is_blank :: proc(ctx: ^Ctx, n: Node_Id) -> bool { return name_of(ctx, n) == "_" }
 
 @(private)
-check_assign :: proc(ctx: ^Ctx, n: ^ast.Assign_Stmt, out: ^[dynamic]^Stmt) {
-	span := tree.node_span(ctx.file, n)
-	target :: proc(ctx: ^Ctx, n: ^ast.Expr) -> ^Expr {
-		if is_blank(n) { return nil }
+check_assign :: proc(ctx: ^Ctx, n: Node_Id, x: tree.Assign_Stmt, out: ^[dynamic]^Stmt) {
+	span := span_of(ctx, n)
+	left, right := nodes(ctx, x.lhs), nodes(ctx, x.rhs)
+	target :: proc(ctx: ^Ctx, n: Node_Id) -> ^Expr {
+		if is_blank(ctx, n) { return nil }
 		e := check_expr(ctx, n)
 		if e.kind == .Invalid { return e }
 		if !require_mutable(ctx, n, e, "E0594", "assign to") { return bad(ctx, n) }
@@ -341,45 +321,27 @@ check_assign :: proc(ctx: ^Ctx, n: ^ast.Assign_Stmt, out: ^[dynamic]^Stmt) {
 		}
 		return e
 	}
-	if n.op.kind != .Eq {
-		op: Op
-		#partial switch n.op.kind {
-		case .Add_Eq: op = .Add
-		case .Sub_Eq: op = .Sub
-		case .Mul_Eq: op = .Mul
-		case .Quo_Eq: op = .Quo
-		case .Mod_Eq: op = .Mod
-		case .Mod_Mod_Eq: op = .Mod_Mod
-		case .And_Eq: op = .And
-		case .Or_Eq:  op = .Or
-		case .Xor_Eq: op = .Xor
-		case .And_Not_Eq: op = .And_Not
-		case .Shl_Eq: op = .Shl
-		case .Shr_Eq: op = .Shr
-		case .Cmp_And_Eq: op = .Cmp_And
-		case .Cmp_Or_Eq:  op = .Cmp_Or
-		case: unsupported(ctx, n, "this assignment"); return
-		}
-		if len(n.lhs) != 1 || len(n.rhs) != 1 { err(ctx, n, "E0308", "compound assignment takes one target and one value", ""); return }
-		a := target(ctx, n.lhs[0])
-		if a == nil { err(ctx, n.lhs[0], "E0308", "`_` has no value to update", ""); return }
-		b := check_expr(ctx, n.rhs[0], a.type if a.kind != .Invalid else nil)
-		e := binary(ctx, n, op, tokenizer.tokens[op], a, b)
+	if x.op != .None {
+		if len(left) != 1 || len(right) != 1 { err(ctx, n, "E0308", "compound assignment takes one target and one value", ""); return }
+		a := target(ctx, left[0])
+		if a == nil { err(ctx, left[0], "E0308", "`_` has no value to update", ""); return }
+		b := check_expr(ctx, right[0], a.type if a.kind != .Invalid else nil)
+		e := binary(ctx, n, x.op, a, b)
 		if e.kind == .Invalid { return }
-		append(out, new_clone(Stmt{kind = .Op_Assign, span = span, x = a, y = e.b, op = op}))
+		append(out, new_clone(Stmt{kind = .Op_Assign, span = span, x = a, y = e.b, op = x.op}))
 		return
 	}
-	lhs := make([]^Expr, len(n.lhs))
-	for l, i in n.lhs { lhs[i] = target(ctx, l) }
+	lhs := make([]^Expr, len(left))
+	for l, i in left { lhs[i] = target(ctx, l) }
 	values: [dynamic]^Expr
 	first: [dynamic]^Stmt
-	if len(n.rhs) == 1 && len(n.lhs) > 1 {
-		if !unpack(ctx, n.rhs[0], len(n.lhs), &values, &first, span) { return }
-	} else if len(n.rhs) != len(n.lhs) {
-		err(ctx, n, "E0308", fmt.aprintf("%d targets, but %d values", len(n.lhs), len(n.rhs)), "")
+	if len(right) == 1 && len(left) > 1 {
+		if !unpack(ctx, right[0], len(left), &values, &first, span) { return }
+	} else if len(right) != len(left) {
+		err(ctx, n, "E0308", fmt.aprintf("%d targets, but %d values", len(left), len(right)), "")
 		return
 	} else {
-		for r, i in n.rhs { append(&values, check_expr(ctx, r, lhs[i].type if lhs[i] != nil && lhs[i].kind != .Invalid else nil)) }
+		for r, i in right { append(&values, check_expr(ctx, r, lhs[i].type if lhs[i] != nil && lhs[i].kind != .Invalid else nil)) }
 	}
 	for &v, i in values {
 		v = convert(ctx, v, lhs[i].type if lhs[i] != nil else default_type(v.type))
@@ -389,11 +351,11 @@ check_assign :: proc(ctx: ^Ctx, n: ^ast.Assign_Stmt, out: ^[dynamic]^Stmt) {
 }
 
 @(private)
-range_bounds :: proc(ctx: ^Ctx, n: ^ast.Expr, hint: ^Type) -> (lo, hi: ^Expr, inclusive, ok: bool) {
-	b := ast.unparen_expr(n).derived.(^ast.Binary_Expr) or_return
-	#partial switch b.op.kind {
+range_bounds :: proc(ctx: ^Ctx, n: Node_Id, hint: ^Type) -> (lo, hi: ^Expr, inclusive, ok: bool) {
+	b := data(ctx, unparen(ctx, n)).(tree.Binary_Expr) or_return
+	#partial switch b.op {
 	case .Range_Half:
-	case .Range_Full, .Ellipsis: inclusive = true
+	case .Range_Full: inclusive = true
 	case: return
 	}
 	lo = check_expr(ctx, b.left, hint)
@@ -407,100 +369,100 @@ range_bounds :: proc(ctx: ^Ctx, n: ^ast.Expr, hint: ^Type) -> (lo, hi: ^Expr, in
 }
 
 @(private)
-loop_name :: proc(ctx: ^Ctx, vals: []^ast.Expr, i: int) -> (n: ^ast.Expr, mode: Mode) {
-	if i >= len(vals) { return nil, .None }
+loop_name :: proc(ctx: ^Ctx, vals: []Node_Id, i: int) -> (n: Node_Id, mode: Mode) {
+	if i >= len(vals) { return 0, .None }
 	n = vals[i]
 	if a, ok := tree.mode_at(ctx.file, n); ok { return n, a.mode }
-	if u, ok := n.derived.(^ast.Unary_Expr); ok && u.op.kind == .And { return u.expr, .Inout }
+	if u, ok := data(ctx, n).(tree.Unary_Expr); ok && u.op == .And { return u.expr, .Inout }
 	return n, .None
 }
 
 @(private)
-check_range :: proc(ctx: ^Ctx, n: ^ast.Range_Stmt, out: ^[dynamic]^Stmt) {
-	if n.unroll || n.reverse { unsupported(ctx, n, "`#unroll` and `#reverse`") }
-	span := tree.node_span(ctx.file, n)
+check_range :: proc(ctx: ^Ctx, n: Node_Id, x: tree.Range_Stmt, out: ^[dynamic]^Stmt) {
+	vals := nodes(ctx, x.vals)
+	span := span_of(ctx, n)
 	old := push_scope(ctx)
 	defer ctx.scope = old
-	s := new_clone(Stmt{kind = .For_Range, span = span, end = closing(ctx, n.body)})
-	if n.init != nil { s.init = check_stmts(ctx, {n.init}) }
-	name, mode := loop_name(ctx, n.vals, 0)
-	index_name, index_mode := loop_name(ctx, n.vals, 1)
-	if len(n.vals) > 2 || index_mode != .None { err(ctx, n, "E0308", "a loop binds an element and an index", ""); return }
+	s := new_clone(Stmt{kind = .For_Range, span = span, end = closing(ctx, x.body)})
+	if x.init != 0 { s.init = check_stmts(ctx, {x.init}) }
+	name, mode := loop_name(ctx, vals, 0)
+	index_name, index_mode := loop_name(ctx, vals, 1)
+	if len(vals) > 2 || index_mode != .None { err(ctx, n, "E0308", "a loop binds an element and an index", ""); return }
 	fixed :: proc(l: ^Local) { if l != nil { l.mutable, l.why_not = false, "loop variables are read-only" } }
 
-	if lo, hi, inclusive, ok := range_bounds(ctx, n.expr, nil); ok {
+	if lo, hi, inclusive, ok := range_bounds(ctx, x.expr, nil); ok {
 		s.x, s.y, s.inclusive = lo, hi, inclusive
 		t := lo.type
 		if lo.kind != .Invalid && hi.kind != .Invalid && t.kind != .Int && t.kind != .Rune {
-			err(ctx, n.expr, "E0308", fmt.aprintf("cannot iterate over a range of `%s`", t.name), "expected integers")
+			err(ctx, x.expr, "E0308", fmt.aprintf("cannot iterate over a range of `%s`", t.name), "expected integers")
 			t = t_invalid
 		}
-		if name != nil { s.local = new_local(ctx, name, t) } else { s.local = new_clone(Local{name = "", type = t, span = span}) }
-		if index_name != nil { s.index = new_local(ctx, index_name, t_int) }
+		if name != 0 { s.local = new_local(ctx, name, t) } else { s.local = new_clone(Local{name = "", type = t, span = span}) }
+		if index_name != 0 { s.index = new_local(ctx, index_name, t_int) }
 	} else {
 		s.kind = .For_Each
-		s.x = check_expr(ctx, n.expr)
+		s.x = check_expr(ctx, x.expr)
 		t := s.x.type
 		#partial switch t.kind {
 		case .Array, .Slice, .Dynamic: t = t.elem
 		case .Invalid:
 		case:
-			if t.kind == .String { unsupported(ctx, n.expr, "iterating over the runes of a string") } else { err(ctx, n.expr, "E0308", fmt.aprintf("cannot iterate over `%s`", t.name), "expected an array, a slice or a range") }
+			if t.kind == .String { unsupported(ctx, x.expr, "iterating over the runes of a string") } else { err(ctx, x.expr, "E0308", fmt.aprintf("cannot iterate over `%s`", t.name), "expected an array, a slice or a range") }
 			t = t_invalid
 		}
-		s.local = new_local(ctx, name, t) if name != nil else new_clone(Local{name = "", type = t, span = span})
+		s.local = new_local(ctx, name, t) if name != 0 else new_clone(Local{name = "", type = t, span = span})
 		if s.local != nil {
 			if mode == .Inout {
-				writable := is_exclusive_slice(s.x) if s.x.type.kind == .Slice else require_mutable(ctx, n.expr, s.x, "E0596", "borrow as `inout`")
-				if s.x.type.kind == .Slice && !writable { err(ctx, n.expr, "E0596", "cannot iterate over a shared slice by `inout`", "a slice is a shared borrow of its elements") }
+				writable := is_exclusive_slice(s.x) if s.x.type.kind == .Slice else require_mutable(ctx, x.expr, s.x, "E0596", "borrow as `inout`")
+				if s.x.type.kind == .Slice && !writable { err(ctx, x.expr, "E0596", "cannot iterate over a shared slice by `inout`", "a slice is a shared borrow of its elements") }
 				s.local.ref = .Mut
 			} else if t.kind != .Invalid && !is_scalar(t) {
 				s.local.ref = .Shared
 			}
 		}
-		if index_name != nil { s.index = new_local(ctx, index_name, t_int) }
+		if index_name != 0 { s.index = new_local(ctx, index_name, t_int) }
 	}
 	if s.local == nil { return }
 	if s.local.ref != .Mut { fixed(s.local) }
 	fixed(s.index)
 	bind(ctx, s.local)
 	if s.index != nil { bind(ctx, s.index) }
-	append(&ctx.loops, Loop{label_name(n.label), s, true})
-	s.body = check_block(ctx, n.body)
+	append(&ctx.loops, Loop{name_of(ctx, x.label), s, true})
+	s.body = check_block(ctx, x.body)
 	pop(&ctx.loops)
 	append(out, s)
 }
 
 @(private)
-check_switch :: proc(ctx: ^Ctx, n: ^ast.Switch_Stmt, out: ^[dynamic]^Stmt) {
+check_switch :: proc(ctx: ^Ctx, n: Node_Id, x: tree.Switch_Stmt, out: ^[dynamic]^Stmt) {
 	old := push_scope(ctx)
 	defer ctx.scope = old
-	s := new_clone(Stmt{kind = .Switch, span = tree.node_span(ctx.file, n), end = closing(ctx, n.body)})
-	if n.init != nil { s.init = check_stmts(ctx, {n.init}) }
-	s.x = check_expr(ctx, n.cond) if n.cond != nil else new_clone(Expr{kind = .Const_Bool, type = t_bool, flag = true, span = s.span})
+	s := new_clone(Stmt{kind = .Switch, span = span_of(ctx, n), end = closing(ctx, x.body)})
+	if x.init != 0 { s.init = check_stmts(ctx, {x.init}) }
+	s.x = check_expr(ctx, x.cond) if x.cond != 0 else new_clone(Expr{kind = .Const_Bool, type = t_bool, flag = true, span = s.span})
 	s.x = convert(ctx, s.x, default_type(s.x.type))
 	t := s.x.type
 	if t.kind == .Union {
-		help(err(ctx, n.cond, "E0308", fmt.aprintf("cannot compare the union `%s` against values", t.name), "a tagged union"), "switch on its variants with `switch v in x { case T: ... }`")
+		help(err(ctx, x.cond, "E0308", fmt.aprintf("cannot compare the union `%s` against values", t.name), "a tagged union"), "switch on its variants with `switch v in x { case T: ... }`")
 		return
 	}
 	#partial switch t.kind {
 	case .Bool, .Int, .Float, .Rune, .String, .Enum, .Invalid:
-	case: err(ctx, n.cond, "E0308", fmt.aprintf("cannot switch on `%s`", t.name), "")
+	case: err(ctx, x.cond, "E0308", fmt.aprintf("cannot switch on `%s`", t.name), "")
 	}
-	append(&ctx.loops, Loop{label_name(n.label), s, false})
+	append(&ctx.loops, Loop{name_of(ctx, x.label), s, false})
 	defer pop(&ctx.loops)
 	cases: [dynamic]Case
 	covered: map[i128]Span
 	has_default := false
 	valid := t.kind != .Invalid
-	for c in n.body.derived.(^ast.Block_Stmt).stmts {
-		clause, ok := c.derived.(^ast.Case_Clause)
+	for c in nodes(ctx, data(ctx, x.body).(tree.Block_Stmt).stmts) {
+		clause, ok := data(ctx, c).(tree.Case_Clause)
 		if !ok { continue }
-		k := Case{span = tree.node_span(ctx.file, clause), is_default = len(clause.list) == 0}
+		k := Case{span = span_of(ctx, c), is_default = clause.list.count == 0}
 		has_default ||= k.is_default
 		values: [dynamic]Case_Value
-		for v in clause.list {
+		for v in nodes(ctx, clause.list) {
 			cv: Case_Value
 			if lo, hi, inclusive, is_range := range_bounds(ctx, v, t); is_range {
 				cv = {convert(ctx, lo, t), convert(ctx, hi, t), inclusive}
@@ -522,22 +484,22 @@ check_switch :: proc(ctx: ^Ctx, n: ^ast.Switch_Stmt, out: ^[dynamic]^Stmt) {
 		}
 		k.values = values[:]
 		inner := push_scope(ctx)
-		k.body = check_stmts(ctx, clause.body)
+		k.body = check_stmts(ctx, nodes(ctx, clause.body))
 		ctx.scope = inner
 		append(&cases, k)
 	}
 	s.cases = cases[:]
-	if t.kind == .Enum && !has_default && !n.partial && valid {
+	if t.kind == .Enum && !has_default && !x.partial && valid {
 		missing: [dynamic]string
 		for m in t.members { if m.value not_in covered { append(&missing, fmt.aprintf("`.%s`", m.name)) } }
-		if len(missing) > 0 { report_missing(ctx, n.cond, "enum", t, missing[:]) }
+		if len(missing) > 0 { report_missing(ctx, x.cond, "enum", t, missing[:]) }
 		s.exhaustive = true
 	}
 	append(out, s)
 }
 
 @(private)
-report_missing :: proc(ctx: ^Ctx, n: ^ast.Node, what: string, t: ^Type, missing: []string) {
+report_missing :: proc(ctx: ^Ctx, n: Node_Id, what: string, t: ^Type, missing: []string) {
 	list := strings.join(missing, ", ")
 	d := err(ctx, n, "E0004", fmt.aprintf("non-exhaustive switch on %s `%s`: %s not handled", what, t.name, list), fmt.aprintf("not covered: %s", list))
 	if t.entity != nil { label(d, t.entity.span, fmt.aprintf("%s declared here", what)) }
@@ -545,33 +507,34 @@ report_missing :: proc(ctx: ^Ctx, n: ^ast.Node, what: string, t: ^Type, missing:
 }
 
 @(private)
-check_type_switch :: proc(ctx: ^Ctx, n: ^ast.Type_Switch_Stmt, out: ^[dynamic]^Stmt) {
-	s := new_clone(Stmt{kind = .Type_Switch, span = tree.node_span(ctx.file, n), end = closing(ctx, n.body)})
-	tag, ok := n.tag.derived.(^ast.Assign_Stmt)
-	if !ok || len(tag.rhs) != 1 { unsupported(ctx, n, "this form of type switch"); return }
-	name, mode := loop_name(ctx, tag.lhs, 0)
-	s.x = check_expr(ctx, tag.rhs[0])
+check_type_switch :: proc(ctx: ^Ctx, n: Node_Id, x: tree.Type_Switch_Stmt, out: ^[dynamic]^Stmt) {
+	s := new_clone(Stmt{kind = .Type_Switch, span = span_of(ctx, n), end = closing(ctx, x.body)})
+	tag, ok := data(ctx, x.tag).(tree.Assign_Stmt)
+	if !ok || tag.rhs.count != 1 { unsupported(ctx, n, "this form of type switch"); return }
+	name, mode := loop_name(ctx, nodes(ctx, tag.lhs), 0)
+	value := nodes(ctx, tag.rhs)[0]
+	s.x = check_expr(ctx, value)
 	t := s.x.type
 	if t.kind == .Invalid { return }
 	if t.kind != .Union {
-		err(ctx, tag.rhs[0], "E0308", fmt.aprintf("cannot switch on the variants of `%s`", t.name), "not a union")
+		err(ctx, value, "E0308", fmt.aprintf("cannot switch on the variants of `%s`", t.name), "not a union")
 		return
 	}
-	if mode == .Inout && !require_mutable(ctx, tag.rhs[0], s.x, "E0596", "borrow as `inout`") { return }
-	append(&ctx.loops, Loop{label_name(n.label), s, false})
+	if mode == .Inout && !require_mutable(ctx, value, s.x, "E0596", "borrow as `inout`") { return }
+	append(&ctx.loops, Loop{name_of(ctx, x.label), s, false})
 	defer pop(&ctx.loops)
 	cases: [dynamic]Case
 	covered: map[int]Span
 	has_default, valid := false, true
-	for c in n.body.derived.(^ast.Block_Stmt).stmts {
-		clause, is_clause := c.derived.(^ast.Case_Clause)
+	for c in nodes(ctx, data(ctx, x.body).(tree.Block_Stmt).stmts) {
+		clause, is_clause := data(ctx, c).(tree.Case_Clause)
 		if !is_clause { continue }
-		k := Case{span = tree.node_span(ctx.file, clause), is_default = len(clause.list) == 0}
+		k := Case{span = span_of(ctx, c), is_default = clause.list.count == 0}
 		has_default ||= k.is_default
 		variants: [dynamic]int
-		for v in clause.list {
+		for v in nodes(ctx, clause.list) {
 			index := -2
-			if id, is_ident := v.derived.(^ast.Ident); is_ident && id.name == "nil" {
+			if name_of(ctx, v) == "nil" {
 				index = -1
 				if t.no_nil {
 					err(ctx, v, "E0308", fmt.aprintf("`%s` is a `#no_nil` union", t.name), "can never match")
@@ -588,12 +551,12 @@ check_type_switch :: proc(ctx: ^Ctx, n: ^ast.Type_Switch_Stmt, out: ^[dynamic]^S
 					continue
 				}
 			}
-			if first, dup := covered[index]; dup { label(err(ctx, v, "E0428", "duplicate case", "already handled"), first, "first handled here") } else { covered[index] = tree.node_span(ctx.file, v) }
+			if first, dup := covered[index]; dup { label(err(ctx, v, "E0428", "duplicate case", "already handled"), first, "first handled here") } else { covered[index] = span_of(ctx, v) }
 			append(&variants, index)
 		}
 		k.variants = variants[:]
 		inner := push_scope(ctx)
-		if name != nil && !is_blank(name) {
+		if name != 0 && !is_blank(ctx, name) {
 			// One variant binds its payload; several, or the default, bind the whole union.
 			bt := t.variants[variants[0]] if len(variants) == 1 && variants[0] >= 0 else t
 			if l := new_local(ctx, name, bt); l != nil {
@@ -603,28 +566,29 @@ check_type_switch :: proc(ctx: ^Ctx, n: ^ast.Type_Switch_Stmt, out: ^[dynamic]^S
 				bind(ctx, l)
 			}
 		}
-		k.body = check_stmts(ctx, clause.body)
+		k.body = check_stmts(ctx, nodes(ctx, clause.body))
 		ctx.scope = inner
 		append(&cases, k)
 	}
 	s.cases = cases[:]
-	if !has_default && !n.partial && valid {
+	if !has_default && !x.partial && valid {
 		missing: [dynamic]string
 		for v, i in t.variants { if i not_in covered { append(&missing, fmt.aprintf("`%s`", v.name)) } }
-		if len(missing) > 0 { report_missing(ctx, tag.rhs[0], "tagged union", t, missing[:]) }
+		if len(missing) > 0 { report_missing(ctx, value, "tagged union", t, missing[:]) }
 	}
 	s.exhaustive = !has_default && len(covered) == len(t.variants) + (0 if t.no_nil else 1)
 	append(out, s)
 }
 
 @(private)
-check_return :: proc(ctx: ^Ctx, n: ^ast.Return_Stmt, out: ^[dynamic]^Stmt) {
-	span := tree.node_span(ctx.file, n)
+check_return :: proc(ctx: ^Ctx, n: Node_Id, x: tree.Return_Stmt, out: ^[dynamic]^Stmt) {
+	span := span_of(ctx, n)
 	if ctx.in_defer { err(ctx, n, "E0308", "cannot return from a `defer` statement", ""); return }
 	s := new_clone(Stmt{kind = .Return, span = span})
 	want := ctx.inst.type.result
 	defer append(out, s)
-	if len(n.results) == 0 {
+	results := nodes(ctx, x.results)
+	if len(results) == 0 {
 		if want.kind == .Void { return }
 		if ctx.inst.results == nil {
 			err(ctx, n, "E0308", fmt.aprintf("missing return value of type `%s`", want.name), "returns nothing")
@@ -636,19 +600,19 @@ check_return :: proc(ctx: ^Ctx, n: ^ast.Return_Stmt, out: ^[dynamic]^Stmt) {
 		return
 	}
 	count := 0 if want.kind == .Void else len(want.fields) if want.kind == .Tuple else 1
-	if len(n.results) == 1 && count > 1 {
-		e := check_expr(ctx, n.results[0])
+	if len(results) == 1 && count > 1 {
+		e := check_expr(ctx, results[0])
 		if e.kind == .Invalid { return }
 		if e.type != want { mismatch(ctx, e, want); return }
 		s.x = e
 		return
 	}
-	if len(n.results) != count {
-		err(ctx, n, "E0308", fmt.aprintf("expected %d return value%s, found %d", count, "" if count == 1 else "s", len(n.results)), fmt.aprintf("procedure returns `%s`", want.name))
+	if len(results) != count {
+		err(ctx, n, "E0308", fmt.aprintf("expected %d return value%s, found %d", count, "" if count == 1 else "s", len(results)), fmt.aprintf("procedure returns `%s`", want.name))
 		return
 	}
 	list := make([]^Expr, count)
-	for r, i in n.results {
+	for r, i in results {
 		t := want.fields[i].type if want.kind == .Tuple else want
 		list[i] = convert(ctx, check_expr(ctx, r, t), t)
 	}

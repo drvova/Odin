@@ -4,7 +4,6 @@ package sema
 
 import "base:runtime"
 import "core:fmt"
-import "core:odin/ast"
 import "core:strings"
 
 Type_Kind :: enum {
@@ -29,7 +28,7 @@ Param :: struct {
 	name:    string,
 	type:    ^Type,
 	mode:    Mode,
-	default: ^ast.Expr,
+	default: Node_Id,
 	span:    Span,
 }
 

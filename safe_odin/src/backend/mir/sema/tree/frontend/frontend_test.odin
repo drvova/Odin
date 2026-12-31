@@ -1,6 +1,5 @@
 package frontend
 
-import "core:odin/ast"
 import "core:testing"
 
 @(private="file")
@@ -56,9 +55,12 @@ parses_annotated_source_with_the_stock_parser :: proc(t: ^testing.T) {
 	src := "package p\nconsume :: proc(sink buf: [dynamic]int) {\n\tunsafe { delete(buf) }\n}\nmain :: proc() {\n\tb: [dynamic]int\n\tconsume(sink b)\n}\n"
 	f, ok := parse_file(&sink, "t.odin", "t.odin", "t.odin", src)
 	testing.expect(t, ok)
-	testing.expect_value(t, len(f.ast.decls), 2)
-	lit := f.ast.decls[0].derived.(^ast.Value_Decl).values[0].derived.(^ast.Proc_Lit)
-	m, found := mode_at(f, lit.type.params.list[0].names[0])
+	decls := nodes(f, f.syntax.decls)
+	testing.expect_value(t, len(decls), 2)
+	value := nodes(f, data(f, decls[0]).(Value_Decl).values)[0]
+	type := data(f, data(f, value).(Proc_Lit).type).(Proc_Type)
+	param := data(f, nodes(f, type.params)[0]).(Field)
+	m, found := mode_at(f, nodes(f, param.names)[0])
 	testing.expect(t, found && m.mode == .Sink)
 	testing.expect_value(t, src[m.span.start:m.span.end], "sink")
 }

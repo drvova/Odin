@@ -2,15 +2,14 @@ package sema
 
 import "core:fmt"
 import "core:math"
-import "core:odin/ast"
 import "core:strings"
 import "tree"
 
-check_expr :: proc(ctx: ^Ctx, n: ^ast.Expr, hint: ^Type = nil) -> ^Expr {
-	if a, ok := tree.mode_at(ctx.file, n); ok && !ctx.file.annotations.arguments[n.pos.offset] {
+check_expr :: proc(ctx: ^Ctx, n: Node_Id, hint: ^Type = nil) -> ^Expr {
+	if a, ok := tree.mode_at(ctx.file, n); ok && !ctx.file.annotations.arguments[span_of(ctx, n).start] {
 		is_name := false
-		#partial switch _ in n.derived {
-		case ^ast.Ident, ^ast.Selector_Expr: is_name = true
+		#partial switch _ in data(ctx, n) {
+		case tree.Ident, tree.Selector_Expr: is_name = true
 		}
 		if !(a.mode == .Sink && is_name) {
 			error(ctx.c.sink, "E0308", a.span, "a borrow mode is only allowed on a procedure argument", "borrows cannot be stored or combined")
@@ -22,7 +21,7 @@ check_expr :: proc(ctx: ^Ctx, n: ^ast.Expr, hint: ^Type = nil) -> ^Expr {
 // For call arguments, whose mode the caller has already looked at. An expression whose type is
 // already known to be wrong counts as invalid itself, so that nobody complains about it again.
 @(private)
-check_operand :: proc(ctx: ^Ctx, n: ^ast.Expr, hint: ^Type) -> ^Expr {
+check_operand :: proc(ctx: ^Ctx, n: Node_Id, hint: ^Type) -> ^Expr {
 	if !enter(ctx, n) { return bad(ctx, n) }
 	defer leave(ctx)
 	e := check_operand_value(ctx, n, hint)
@@ -30,26 +29,26 @@ check_operand :: proc(ctx: ^Ctx, n: ^ast.Expr, hint: ^Type) -> ^Expr {
 }
 
 @(private)
-check_operand_value :: proc(ctx: ^Ctx, n: ^ast.Expr, hint: ^Type) -> ^Expr {
-	span := tree.node_span(ctx.file, n)
-	#partial switch x in n.derived {
-	case ^ast.Paren_Expr:    return check_expr(ctx, x.expr, hint)
-	case ^ast.Basic_Lit:     return check_literal(ctx, x)
-	case ^ast.Ident:         return check_ident(ctx, x)
-	case ^ast.Selector_Expr: return check_selector(ctx, x)
-	case ^ast.Implicit_Selector_Expr:
+check_operand_value :: proc(ctx: ^Ctx, n: Node_Id, hint: ^Type) -> ^Expr {
+	span := span_of(ctx, n)
+	#partial switch x in data(ctx, n) {
+	case tree.Paren_Expr:    return check_expr(ctx, x.expr, hint)
+	case tree.Basic_Lit:     return check_literal(ctx, n, x)
+	case tree.Ident:         return check_ident(ctx, n, x)
+	case tree.Selector_Expr: return check_selector(ctx, n, x)
+	case tree.Implicit_Selector_Expr:
 		if hint == nil || hint.kind != .Enum {
-			err(ctx, n, "E0282", fmt.aprintf("cannot tell which enum `.%s` belongs to", x.field.name), "write the enum's name")
+			err(ctx, n, "E0282", fmt.aprintf("cannot tell which enum `.%s` belongs to", name_of(ctx, x.field)), "write the enum's name")
 			return bad(ctx, n)
 		}
 		return enum_member(ctx, hint, x.field)
-	case ^ast.Unary_Expr:    return check_unary(ctx, x, hint)
-	case ^ast.Binary_Expr:   return check_binary(ctx, x, hint)
-	case ^ast.Call_Expr:     return check_call(ctx, x, hint)
-	case ^ast.Comp_Lit:      return check_literal_value(ctx, x, hint)
-	case ^ast.Index_Expr:    return check_index(ctx, x)
-	case ^ast.Slice_Expr:    return check_slice(ctx, x)
-	case ^ast.Deref_Expr:
+	case tree.Unary_Expr:    return check_unary(ctx, n, x, hint)
+	case tree.Binary_Expr:   return check_binary(ctx, n, x, hint)
+	case tree.Call_Expr:     return check_call(ctx, n, x, hint)
+	case tree.Comp_Lit:      return check_literal_value(ctx, n, x, hint)
+	case tree.Index_Expr:    return check_index(ctx, n, x)
+	case tree.Slice_Expr:    return check_slice(ctx, n, x)
+	case tree.Deref_Expr:
 		a := check_expr(ctx, x.expr)
 		if a.kind == .Invalid { return a }
 		if a.type.kind != .Pointer {
@@ -58,13 +57,12 @@ check_operand_value :: proc(ctx: ^Ctx, n: ^ast.Expr, hint: ^Type) -> ^Expr {
 		}
 		if !need_unsafe(ctx, n, "dereference of a raw pointer", "the borrow checker cannot prove this pointer valid") { return bad(ctx, n) }
 		return new_clone(Expr{kind = .Deref, type = a.type.elem, span = span, a = a})
-	case ^ast.Type_Cast:
-		is_transmute := x.tok.kind == .Transmute
-		if is_transmute && !need_unsafe(ctx, n, "`transmute`", "reinterprets the bits of a value") { return bad(ctx, n) }
+	case tree.Type_Cast:
+		if x.is_transmute && !need_unsafe(ctx, n, "`transmute`", "reinterprets the bits of a value") { return bad(ctx, n) }
 		t := resolve_type(ctx, x.type)
 		a := check_expr(ctx, x.expr, t)
 		if a.kind == .Invalid || t.kind == .Invalid { return bad(ctx, n) }
-		if !is_transmute { return check_cast(ctx, n, a, t) }
+		if !x.is_transmute { return check_cast(ctx, n, a, t) }
 		a = convert(ctx, a, default_type(a.type))
 		if needs_drop(a.type) || needs_drop(t) || has_borrow(t) {
 			err(ctx, n, "E0308", "`transmute` cannot create or consume owned values or borrows", "")
@@ -77,7 +75,7 @@ check_operand_value :: proc(ctx: ^Ctx, n: ^ast.Expr, hint: ^Type) -> ^Expr {
 			return bad(ctx, n)
 		}
 		return new_clone(Expr{kind = .Transmute, type = t, span = span, a = a})
-	case ^ast.Ternary_If_Expr:
+	case tree.Ternary_If_Expr:
 		cond := check_condition(ctx, x.cond)
 		a := check_expr(ctx, x.x, hint)
 		b := check_expr(ctx, x.y, hint if hint != nil else a.type)
@@ -88,24 +86,24 @@ check_operand_value :: proc(ctx: ^Ctx, n: ^ast.Expr, hint: ^Type) -> ^Expr {
 			a, b = convert(ctx, a, t), convert(ctx, b, t)
 		}
 		return new_clone(Expr{kind = .Ternary, type = t, span = span, a = a, b = cond, c = b})
-	case ^ast.Ternary_When_Expr:
+	case tree.Ternary_When_Expr:
 		cond := check_expr(ctx, x.cond, t_bool)
 		if cond.kind != .Const_Bool {
 			if cond.kind != .Invalid { err(ctx, x.cond, "E0308", "`when` needs a constant condition", "not a constant boolean") }
 			return bad(ctx, n)
 		}
 		return check_expr(ctx, x.x if cond.flag else x.y, hint)
-	case ^ast.Or_Else_Expr:
+	case tree.Or_Else_Expr:
 		a := check_pair(ctx, x.x)
 		if a.kind == .Invalid { return a }
 		t := a.type.fields[0].type
 		b := convert(ctx, check_expr(ctx, x.y, t), t)
 		if b.kind == .Invalid { return b }
 		return new_clone(Expr{kind = .Or_Else, type = t, span = span, a = a, b = b})
-	case ^ast.Type_Assertion: return check_assertion(ctx, x, false)
-	case ^ast.Proc_Lit:
-		if is_generic(x.type) { unsupported(ctx, n, "generic procedure literals"); return bad(ctx, n) }
-		cname := local_cname(ctx, fmt.aprintf("lit%d_%s", n.pos.offset, ctx.file.name))
+	case tree.Type_Assertion: return check_assertion(ctx, n, x, false)
+	case tree.Proc_Lit:
+		if is_generic(ctx, signature(ctx, x)) { unsupported(ctx, n, "generic procedure literals"); return bad(ctx, n) }
+		cname := local_cname(ctx, fmt.aprintf("lit%d_%s", span.start, ctx.file.name))
 		inst, known := ctx.c.instances[cname] // an argument can be looked at twice: to infer `$T`, then to check it
 		if !known {
 			e := new_clone(Entity{kind = .Proc, name = "literal", cname = cname, pkg = ctx.info.pkg, ctx = new_clone(ctx^), lit = x, span = span})
@@ -115,17 +113,11 @@ check_operand_value :: proc(ctx: ^Ctx, n: ^ast.Expr, hint: ^Type) -> ^Expr {
 			use_inst(ctx, inst)
 		}
 		return new_clone(Expr{kind = .Proc, type = inst.type, span = span, inst = inst})
-	case ^ast.Undef:
+	case tree.Undef:
 		err(ctx, n, "E0381", "uninitialized values are not allowed", "`---` leaves memory uninitialized")
 		return bad(ctx, n)
-	case ^ast.Or_Return_Expr:  unsupported(ctx, n, "`or_return`")
-	case ^ast.Or_Branch_Expr:  unsupported(ctx, n, "`or_break` and `or_continue`")
-	case ^ast.Auto_Cast:       unsupported(ctx, n, "`auto_cast`")
-	case ^ast.Basic_Directive: unsupported(ctx, n, "this directive")
-	case ^ast.Tag_Expr:        unsupported(ctx, n, "this directive")
-	case ^ast.Implicit:        unsupported(ctx, n, "`context`")
-	case ^ast.Proc_Group:      unsupported(ctx, n, "procedure groups")
-	case ^ast.Bad_Expr:
+	case tree.Unsupported: unsupported(ctx, n, x.what)
+	case tree.Bad_Expr: err(ctx, n, "E0001", "expected an expression", "incomplete") // the parser let it through
 	case:
 		if is_type(ctx, n) { err(ctx, n, "E0423", "expected a value, found a type", "a type cannot be used as a value") } else { unsupported(ctx, n, "this expression") }
 	}
@@ -133,7 +125,7 @@ check_operand_value :: proc(ctx: ^Ctx, n: ^ast.Expr, hint: ^Type) -> ^Expr {
 }
 
 @(private)
-check_condition :: proc(ctx: ^Ctx, n: ^ast.Expr) -> ^Expr {
+check_condition :: proc(ctx: ^Ctx, n: Node_Id) -> ^Expr {
 	return convert(ctx, check_expr(ctx, n, t_bool), t_bool)
 }
 
@@ -149,23 +141,23 @@ use_inst :: proc(ctx: ^Ctx, inst: ^Proc_Inst) {
 }
 
 @(private)
-check_ident :: proc(ctx: ^Ctx, n: ^ast.Ident) -> ^Expr {
-	if t, ok := ctx.env[n.name]; ok {
+check_ident :: proc(ctx: ^Ctx, n: Node_Id, x: tree.Ident) -> ^Expr {
+	if t, ok := ctx.env[x.name]; ok {
 		err(ctx, n, "E0423", fmt.aprintf("expected a value, found type `%s`", t.name), "a type cannot be used as a value")
 		return bad(ctx, n)
 	}
 	before := error_count(ctx.c.sink)
 	e := entity_of(ctx, n)
 	if e == nil {
-		if error_count(ctx.c.sink) == before { undeclared(ctx, n, n.name) }
+		if error_count(ctx.c.sink) == before { undeclared(ctx, n, x.name) }
 		return bad(ctx, n)
 	}
 	return entity_value(ctx, n, e)
 }
 
 @(private)
-entity_value :: proc(ctx: ^Ctx, n: ^ast.Expr, e: ^Entity) -> ^Expr {
-	span := tree.node_span(ctx.file, n)
+entity_value :: proc(ctx: ^Ctx, n: Node_Id, e: ^Entity) -> ^Expr {
+	span := span_of(ctx, n)
 	resolve(ctx.c, e)
 	switch e.kind {
 	case .Local: return new_clone(Expr{kind = .Local, type = e.local.type, span = span, local = e.local})
@@ -196,30 +188,32 @@ entity_value :: proc(ctx: ^Ctx, n: ^ast.Expr, e: ^Entity) -> ^Expr {
 }
 
 @(private)
-enum_member :: proc(ctx: ^Ctx, t: ^Type, field: ^ast.Ident) -> ^Expr {
+enum_member :: proc(ctx: ^Ctx, t: ^Type, field: Node_Id) -> ^Expr {
+	name := name_of(ctx, field)
 	for m in t.members {
-		if m.name == field.name { return new_clone(Expr{kind = .Const_Int, type = t, span = tree.node_span(ctx.file, field), int_val = m.value}) }
+		if m.name == name { return new_clone(Expr{kind = .Const_Int, type = t, span = span_of(ctx, field), int_val = m.value}) }
 	}
-	err(ctx, field, "E0599", fmt.aprintf("enum `%s` has no member `%s`", t.name, field.name), "unknown member")
+	err(ctx, field, "E0599", fmt.aprintf("enum `%s` has no member `%s`", t.name, name), "unknown member")
 	return bad(ctx, field)
 }
 
 @(private)
-check_selector :: proc(ctx: ^Ctx, n: ^ast.Selector_Expr) -> ^Expr {
-	if id, ok := n.expr.derived.(^ast.Ident); ok {
-		if base := lookup(ctx, id.name, id); base != nil && (base.kind == .Import || base.kind == .Bottom) {
+check_selector :: proc(ctx: ^Ctx, n: Node_Id, x: tree.Selector_Expr) -> ^Expr {
+	if name := name_of(ctx, x.expr); name != "" {
+		if base := lookup(ctx, name, x.expr); base != nil && (base.kind == .Import || base.kind == .Bottom) {
 			e := entity_of(ctx, n)
 			return entity_value(ctx, n, e) if e != nil else bad(ctx, n)
 		}
 	}
-	if is_type(ctx, n.expr) {
-		t := resolve_type(ctx, n.expr)
-		if t.kind == .Enum { return enum_member(ctx, t, n.field) }
+	if is_type(ctx, x.expr) {
+		t := resolve_type(ctx, x.expr)
+		if t.kind == .Enum { return enum_member(ctx, t, x.field) }
 		if t.kind != .Invalid { err(ctx, n, "E0423", fmt.aprintf("type `%s` has no members", t.name), "not an enum") }
 		return bad(ctx, n)
 	}
-	a := check_expr(ctx, n.expr)
+	a := check_expr(ctx, x.expr)
 	if a.kind == .Invalid { return a }
+	field := name_of(ctx, x.field)
 	base := a
 	if a.type.kind == .Pointer {
 		if !need_unsafe(ctx, n, "field access through a raw pointer", "the borrow checker cannot prove this pointer valid") { return bad(ctx, n) }
@@ -227,14 +221,14 @@ check_selector :: proc(ctx: ^Ctx, n: ^ast.Selector_Expr) -> ^Expr {
 	}
 	if base.type.kind == .Struct {
 		for f, i in base.type.fields {
-			if f.name != n.field.name { continue }
+			if f.name != field { continue }
 			// Safe code may hold and pass on what C filled in, but not look at the pointers inside.
 			if base.type.entity.ctx.foreign_sig && has_raw(f.type) &&
 			   !need_unsafe(ctx, n, fmt.aprintf("access to raw pointer field `%s`", f.name), "raw pointers are not tracked by the borrow checker") { return bad(ctx, n) }
-			return new_clone(Expr{kind = .Field, type = f.type, span = tree.node_span(ctx.file, n), a = base, index = i})
+			return new_clone(Expr{kind = .Field, type = f.type, span = span_of(ctx, n), a = base, index = i})
 		}
 	}
-	err(ctx, n.field, "E0609", fmt.aprintf("type `%s` has no field `%s`", base.type.name, n.field.name), "unknown field")
+	err(ctx, x.field, "E0609", fmt.aprintf("type `%s` has no field `%s`", base.type.name, field), "unknown field")
 	return bad(ctx, n)
 }
 
@@ -306,7 +300,7 @@ root_local :: proc(e: ^Expr) -> ^Local {
 }
 
 @(private)
-require_mutable :: proc(ctx: ^Ctx, n: ^ast.Expr, e: ^Expr, code, action: string) -> bool {
+require_mutable :: proc(ctx: ^Ctx, n: Node_Id, e: ^Expr, code, action: string) -> bool {
 	if e.kind == .Invalid { return false }
 	if !is_place(e) {
 		err(ctx, n, code, fmt.aprintf("cannot %s a temporary value", action), "not a variable")
@@ -404,13 +398,13 @@ convert :: proc(ctx: ^Ctx, e: ^Expr, t: ^Type) -> ^Expr {
 }
 
 @(private)
-check_cast :: proc(ctx: ^Ctx, n: ^ast.Expr, a: ^Expr, t: ^Type) -> ^Expr {
+check_cast :: proc(ctx: ^Ctx, n: Node_Id, a: ^Expr, t: ^Type) -> ^Expr {
 	if a.kind == .Invalid || t.kind == .Invalid { return bad(ctx, n) }
 	if a.type == t { return a }
 	if a.kind == .Const_Int && (t.kind == .Int || t.kind == .Rune) && is_untyped(a.type) || is_untyped(a.type) && t.kind == .Float { return convert(ctx, a, t) }
 	from := default_type(a.type)
 	if v := cast_constant(a, t); v != nil {
-		v.span = tree.node_span(ctx.file, n)
+		v.span = span_of(ctx, n)
 		return v
 	}
 	number := proc(t: ^Type) -> bool { return is_numeric(t) || t.kind == .Enum || t.kind == .Bool }
@@ -427,7 +421,7 @@ check_cast :: proc(ctx: ^Ctx, n: ^ast.Expr, a: ^Expr, t: ^Type) -> ^Expr {
 	}
 	b := a if !is_untyped(a.type) else convert(ctx, a, from)
 	if b.kind == .Invalid { return b }
-	return new_clone(Expr{kind = .Cast, type = t, span = tree.node_span(ctx.file, n), a = b})
+	return new_clone(Expr{kind = .Cast, type = t, span = span_of(ctx, n), a = b})
 }
 
 // The value of a conversion between numbers, if it is known and representable.
@@ -464,7 +458,7 @@ float_constant :: proc(e: ^Expr, t: ^Type) -> (v: f64, ok: bool) {
 // Operators.
 
 @(private)
-unify_operands :: proc(ctx: ^Ctx, n: ^ast.Node, a, b: ^^Expr) -> ^Type {
+unify_operands :: proc(ctx: ^Ctx, n: Node_Id, a, b: ^^Expr) -> ^Type {
 	x, y := a^, b^
 	if x.kind == .Invalid || y.kind == .Invalid { return t_invalid }
 	if x.type == y.type { return x.type }
@@ -495,10 +489,10 @@ unify_operands :: proc(ctx: ^Ctx, n: ^ast.Node, a, b: ^^Expr) -> ^Type {
 }
 
 @(private)
-check_unary :: proc(ctx: ^Ctx, n: ^ast.Unary_Expr, hint: ^Type) -> ^Expr {
-	span := tree.node_span(ctx.file, n)
-	if n.op.kind == .And {
-		a := check_expr(ctx, n.expr)
+check_unary :: proc(ctx: ^Ctx, n: Node_Id, x: tree.Unary_Expr, hint: ^Type) -> ^Expr {
+	span := span_of(ctx, n)
+	if x.op == .And {
+		a := check_expr(ctx, x.expr)
 		if a.kind == .Invalid { return a }
 		if ctx.unsafe == 0 {
 			help(err(ctx, n, "E0133", "taking a raw address requires an `unsafe` block", "creates an untracked pointer"), fmt.aprintf("pass `in %s` or `inout %s` to lend it to a procedure", describe(a), describe(a)))
@@ -510,40 +504,40 @@ check_unary :: proc(ctx: ^Ctx, n: ^ast.Unary_Expr, hint: ^Type) -> ^Expr {
 		}
 		return new_clone(Expr{kind = .Address, type = pointer_to(a.type), span = span, a = a})
 	}
-	if n.expr == nil { // the parser lets a lone operator through
-		err(ctx, n, "E0001", fmt.aprintf("expected an operand after `%s`", n.op.text), "")
+	if x.expr == 0 { // the parser lets a lone operator through
+		err(ctx, n, "E0001", fmt.aprintf("expected an operand after `%s`", tree.op_text(x.op)), "")
 		return bad(ctx, n)
 	}
-	a := check_expr(ctx, n.expr, hint)
+	a := check_expr(ctx, x.expr, hint)
 	if a.kind == .Invalid { return a }
 	ok := false
-	#partial switch n.op.kind {
+	#partial switch x.op {
 	case .Add, .Sub: ok = is_numeric(a.type) && a.type.kind != .Rune
 	case .Xor: ok = is_integer(a.type)
 	case .Not: ok = a.type.kind == .Bool
 	}
 	if !ok {
-		err(ctx, n, "E0600", fmt.aprintf("operator `%s` cannot be applied to `%s`", n.op.text, a.type.name), "invalid operand")
+		err(ctx, n, "E0600", fmt.aprintf("operator `%s` cannot be applied to `%s`", tree.op_text(x.op), a.type.name), "invalid operand")
 		return bad(ctx, n)
 	}
-	if n.op.kind == .Add { return a }
+	if x.op == .Add { return a }
 	out := new_clone(a^)
 	out.span = span
 	#partial switch a.kind {
 	case .Const_Bool:  out.flag = !a.flag; return out
 	case .Const_Float: out.flt_val = -a.flt_val; return out
 	case .Const_Int:
-		out.int_val = -a.int_val if n.op.kind == .Sub else ~a.int_val
+		out.int_val = -a.int_val if x.op == .Sub else ~a.int_val
 		if is_untyped(a.type) || fits(out.int_val, a.type) { return out }
 	}
-	return new_clone(Expr{kind = .Unary, type = a.type, span = span, a = a, op = n.op.kind})
+	return new_clone(Expr{kind = .Unary, type = a.type, span = span, a = a, op = x.op})
 }
 
 @(private)
-check_binary :: proc(ctx: ^Ctx, n: ^ast.Binary_Expr, hint: ^Type) -> ^Expr {
-	op := n.op.kind
+check_binary :: proc(ctx: ^Ctx, n: Node_Id, x: tree.Binary_Expr, hint: ^Type) -> ^Expr {
+	op := x.op
 	#partial switch op {
-	case .Range_Half, .Range_Full, .Ellipsis:
+	case .Range_Half, .Range_Full:
 		err(ctx, n, "E0308", "a range is only allowed in `for` and `case`", "not a value")
 		return bad(ctx, n)
 	case .In, .Not_In:
@@ -553,30 +547,30 @@ check_binary :: proc(ctx: ^Ctx, n: ^ast.Binary_Expr, hint: ^Type) -> ^Expr {
 	compares := op == .Cmp_Eq || op == .Not_Eq || op == .Lt || op == .Gt || op == .Lt_Eq || op == .Gt_Eq
 	inner := nil if compares else hint
 	a, b: ^Expr
-	if shift, ok := ast.unparen_expr(n.left).derived.(^ast.Binary_Expr); ok && (shift.op.kind == .Shl || shift.op.kind == .Shr) && op != .Shl && op != .Shr {
+	if shift, ok := data(ctx, unparen(ctx, x.left)).(tree.Binary_Expr); ok && (shift.op == .Shl || shift.op == .Shr) && op != .Shl && op != .Shr {
 		// `1 << n & mask`: a constant that is shifted takes its type from the other operand.
-		b = check_expr(ctx, n.right, inner)
-		a = check_expr(ctx, n.left, b.type if b.kind != .Invalid && !is_untyped(b.type) else inner)
-		return binary(ctx, n, op, n.op.text, a, b, inner)
+		b = check_expr(ctx, x.right, inner)
+		a = check_expr(ctx, x.left, b.type if b.kind != .Invalid && !is_untyped(b.type) else inner)
+		return binary(ctx, n, op, a, b, inner)
 	}
-	a = check_expr(ctx, n.left, inner)
-	if _, implicit := n.left.derived.(^ast.Implicit_Selector_Expr); implicit && a.kind == .Invalid { return a }
-	b = check_expr(ctx, n.right, a.type if a.kind != .Invalid && !is_untyped(a.type) else inner)
-	return binary(ctx, n, op, n.op.text, a, b, inner)
+	a = check_expr(ctx, x.left, inner)
+	if _, implicit := data(ctx, x.left).(tree.Implicit_Selector_Expr); implicit && a.kind == .Invalid { return a }
+	b = check_expr(ctx, x.right, a.type if a.kind != .Invalid && !is_untyped(a.type) else inner)
+	return binary(ctx, n, op, a, b, inner)
 }
 
 @(private)
-binary :: proc(ctx: ^Ctx, n: ^ast.Node, op: Op, text: string, a, b: ^Expr, hint: ^Type = nil) -> ^Expr {
+binary :: proc(ctx: ^Ctx, n: Node_Id, op: Op, a, b: ^Expr, hint: ^Type = nil) -> ^Expr {
 	a, b := a, b
 	if a.kind == .Invalid || b.kind == .Invalid { return bad(ctx, n) }
-	span := tree.node_span(ctx.file, n)
-	reject :: proc(ctx: ^Ctx, n: ^ast.Node, text: string, t: ^Type) -> ^Expr {
-		err(ctx, n, "E0369", fmt.aprintf("operator `%s` cannot be applied to `%s`", text, t.name), "invalid operands")
+	span := span_of(ctx, n)
+	reject :: proc(ctx: ^Ctx, n: Node_Id, op: Op, t: ^Type) -> ^Expr {
+		err(ctx, n, "E0369", fmt.aprintf("operator `%s` cannot be applied to `%s`", tree.op_text(op), t.name), "invalid operands")
 		return bad(ctx, n)
 	}
 	if op == .Shl || op == .Shr {
-		if !is_integer(a.type) { return reject(ctx, n, text, a.type) }
-		if !is_integer(b.type) { return reject(ctx, n, text, b.type) }
+		if !is_integer(a.type) { return reject(ctx, n, op, a.type) }
+		if !is_integer(b.type) { return reject(ctx, n, op, b.type) }
 		if b.kind == .Const_Int && b.int_val < 0 {
 			err(ctx, n, "E0308", "negative shift count", "always panics")
 			return bad(ctx, n)
@@ -626,7 +620,7 @@ binary :: proc(ctx: ^Ctx, n: ^ast.Node, op: Op, text: string, a, b: ^Expr, hint:
 	case .Add, .Sub, .Mul, .Quo: ok = is_numeric(t)
 	case .Mod, .Mod_Mod, .And, .Or, .Xor, .And_Not: ok = is_integer(t)
 	}
-	if !ok { return reject(ctx, n, text, t) }
+	if !ok { return reject(ctx, n, op, t) }
 	if a.kind == .Const_Int && b.kind == .Const_Int || a.kind == .Const_Float && b.kind == .Const_Float || a.kind == .Const_Bool && b.kind == .Const_Bool || a.kind == .Const_String && b.kind == .Const_String {
 		if v := fold(ctx, n, op, a, b, t); v != nil {
 			v.span = span
@@ -642,7 +636,7 @@ binary :: proc(ctx: ^Ctx, n: ^ast.Node, op: Op, text: string, a, b: ^Expr, hint:
 
 // Folds constants. Returns nil to leave typed overflow and division by zero to the run-time semantics.
 @(private)
-fold :: proc(ctx: ^Ctx, n: ^ast.Node, op: Op, a, b: ^Expr, t: ^Type) -> ^Expr {
+fold :: proc(ctx: ^Ctx, n: Node_Id, op: Op, a, b: ^Expr, t: ^Type) -> ^Expr {
 	boolean :: proc(v: bool) -> ^Expr { return new_clone(Expr{kind = .Const_Bool, type = t_bool, flag = v}) }
 	compare :: proc(op: Op, a, b: $T) -> ^Expr {
 		#partial switch op {
@@ -715,7 +709,7 @@ fold :: proc(ctx: ^Ctx, n: ^ast.Node, op: Op, a, b: ^Expr, t: ^Type) -> ^Expr {
 }
 
 @(private)
-check_index_value :: proc(ctx: ^Ctx, n: ^ast.Expr) -> ^Expr {
+check_index_value :: proc(ctx: ^Ctx, n: Node_Id) -> ^Expr {
 	i := check_expr(ctx, n, t_int)
 	if i.kind == .Invalid { return i }
 	if is_untyped(i.type) { return convert(ctx, i, t_int) }
@@ -724,9 +718,9 @@ check_index_value :: proc(ctx: ^Ctx, n: ^ast.Expr) -> ^Expr {
 }
 
 @(private)
-check_index :: proc(ctx: ^Ctx, n: ^ast.Index_Expr) -> ^Expr {
-	a := check_expr(ctx, n.expr)
-	i := check_index_value(ctx, n.index)
+check_index :: proc(ctx: ^Ctx, n: Node_Id, x: tree.Index_Expr) -> ^Expr {
+	a := check_expr(ctx, x.expr)
+	i := check_index_value(ctx, x.index)
 	if a.kind == .Invalid || i.kind == .Invalid { return bad(ctx, n) }
 	t: ^Type
 	#partial switch a.type.kind {
@@ -745,14 +739,14 @@ check_index :: proc(ctx: ^Ctx, n: ^ast.Index_Expr) -> ^Expr {
 		err(ctx, n, "E0608", fmt.aprintf("cannot index into `%s`", a.type.name), "not indexable")
 		return bad(ctx, n)
 	}
-	return new_clone(Expr{kind = .Index, type = t, span = tree.node_span(ctx.file, n), a = a, b = i})
+	return new_clone(Expr{kind = .Index, type = t, span = span_of(ctx, n), a = a, b = i})
 }
 
 @(private)
-check_slice :: proc(ctx: ^Ctx, n: ^ast.Slice_Expr) -> ^Expr {
-	a := check_expr(ctx, n.expr)
-	lo := check_index_value(ctx, n.low) if n.low != nil else nil
-	hi := check_index_value(ctx, n.high) if n.high != nil else nil
+check_slice :: proc(ctx: ^Ctx, n: Node_Id, x: tree.Slice_Expr) -> ^Expr {
+	a := check_expr(ctx, x.expr)
+	lo := check_index_value(ctx, x.low) if x.low != 0 else nil
+	hi := check_index_value(ctx, x.high) if x.high != 0 else nil
 	if a.kind == .Invalid || lo != nil && lo.kind == .Invalid || hi != nil && hi.kind == .Invalid { return bad(ctx, n) }
 	t: ^Type
 	#partial switch a.type.kind {
@@ -769,42 +763,43 @@ check_slice :: proc(ctx: ^Ctx, n: ^ast.Slice_Expr) -> ^Expr {
 		err(ctx, n, "E0608", fmt.aprintf("cannot slice `%s`", a.type.name), "not sliceable")
 		return bad(ctx, n)
 	}
-	return new_clone(Expr{kind = .Slice, type = t, span = tree.node_span(ctx.file, n), a = a, b = lo, c = hi})
+	return new_clone(Expr{kind = .Slice, type = t, span = span_of(ctx, n), a = a, b = lo, c = hi})
 }
 
 @(private)
-check_literal_value :: proc(ctx: ^Ctx, n: ^ast.Comp_Lit, hint: ^Type) -> ^Expr {
-	span := tree.node_span(ctx.file, n)
+check_literal_value :: proc(ctx: ^Ctx, n: Node_Id, x: tree.Comp_Lit, hint: ^Type) -> ^Expr {
+	span := span_of(ctx, n)
+	elems := nodes(ctx, x.elems)
 	t := hint
-	if n.type != nil {
-		if at, ok := n.type.derived.(^ast.Array_Type); ok && at.len != nil {
-			if u, is_unary := at.len.derived.(^ast.Unary_Expr); is_unary && u.op.kind == .Question {
+	if x.type != 0 {
+		if at, ok := data(ctx, x.type).(tree.Array_Type); ok && at.len != 0 {
+			if u, is_unary := data(ctx, at.len).(tree.Unary_Expr); is_unary && u.op == .Question {
 				elem := resolve_type(ctx, at.elem)
-				t = array_of(elem, i64(len(n.elems))) if elem.kind != .Invalid else t_invalid
-			} else { t = resolve_type(ctx, n.type) }
-		} else { t = resolve_type(ctx, n.type) }
+				t = array_of(elem, i64(len(elems))) if elem.kind != .Invalid else t_invalid
+			} else { t = resolve_type(ctx, x.type) }
+		} else { t = resolve_type(ctx, x.type) }
 	}
 	if t == nil {
-		if len(n.elems) == 0 { return new_clone(Expr{kind = .Zero, type = t_untyped_zero, span = span}) }
+		if len(elems) == 0 { return new_clone(Expr{kind = .Zero, type = t_untyped_zero, span = span}) }
 		err(ctx, n, "E0282", "cannot infer the type of this literal", "write the type before `{`")
 		return bad(ctx, n)
 	}
 	if t.kind == .Invalid { return bad(ctx, n) }
-	if len(n.elems) == 0 { return new_clone(Expr{kind = .Zero, type = t, span = span}) }
+	if len(elems) == 0 { return new_clone(Expr{kind = .Zero, type = t, span = span}) }
 	#partial switch t.kind {
 	case .Struct:
 		list := make([]^Expr, len(t.fields))
-		_, named := n.elems[0].derived.(^ast.Field_Value)
+		_, named := data(ctx, elems[0]).(tree.Field_Value)
 		ok := true
-		for elem, i in n.elems {
+		for elem, i in elems {
 			index, value := i, elem
-			if fv, is_named := elem.derived.(^ast.Field_Value); is_named != named {
+			if fv, is_named := data(ctx, elem).(tree.Field_Value); is_named != named {
 				err(ctx, elem, "E0308", "cannot mix named and positional fields", "")
 				return bad(ctx, n)
 			} else if is_named {
 				index, value = -1, fv.value
-				id, is_ident := fv.field.derived.(^ast.Ident)
-				for f, j in t.fields { if is_ident && f.name == id.name { index = j } }
+				name := name_of(ctx, fv.field)
+				for f, j in t.fields { if f.name == name { index = j } }
 				if index < 0 {
 					err(ctx, fv.field, "E0560", fmt.aprintf("struct `%s` has no such field", t.name), "unknown field")
 					ok = false
@@ -819,20 +814,20 @@ check_literal_value :: proc(ctx: ^Ctx, n: ^ast.Comp_Lit, hint: ^Type) -> ^Expr {
 			list[index] = convert(ctx, check_expr(ctx, value, t.fields[index].type), t.fields[index].type)
 			ok &&= list[index].kind != .Invalid
 		}
-		if !named && len(n.elems) != len(t.fields) {
-			err(ctx, n, "E0308", fmt.aprintf("struct `%s` has %d fields, but %d values were given", t.name, len(t.fields), len(n.elems)), "name the fields to leave some out")
+		if !named && len(elems) != len(t.fields) {
+			err(ctx, n, "E0308", fmt.aprintf("struct `%s` has %d fields, but %d values were given", t.name, len(t.fields), len(elems)), "name the fields to leave some out")
 			ok = false
 		}
 		return new_clone(Expr{kind = .Aggregate, type = t, span = span, list = list}) if ok else bad(ctx, n)
 	case .Array, .Slice, .Dynamic:
-		if t.kind == .Array && i64(len(n.elems)) != t.count {
-			err(ctx, n, "E0308", fmt.aprintf("`%s` needs %d elements, found %d", t.name, t.count, len(n.elems)), "wrong number of elements")
+		if t.kind == .Array && i64(len(elems)) != t.count {
+			err(ctx, n, "E0308", fmt.aprintf("`%s` needs %d elements, found %d", t.name, t.count, len(elems)), "wrong number of elements")
 			return bad(ctx, n)
 		}
-		list := make([]^Expr, len(n.elems))
+		list := make([]^Expr, len(elems))
 		ok := true
-		for elem, i in n.elems {
-			if _, keyed := elem.derived.(^ast.Field_Value); keyed { unsupported(ctx, elem, "indexed array elements"); return bad(ctx, n) }
+		for elem, i in elems {
+			if _, keyed := data(ctx, elem).(tree.Field_Value); keyed { unsupported(ctx, elem, "indexed array elements"); return bad(ctx, n) }
 			list[i] = convert(ctx, check_expr(ctx, elem, t.elem), t.elem)
 			ok &&= list[i].kind != .Invalid
 		}
@@ -845,28 +840,28 @@ check_literal_value :: proc(ctx: ^Ctx, n: ^ast.Comp_Lit, hint: ^Type) -> ^Expr {
 // `x.(T)` and `x.?`. The two-value form is always safe; the one-value form of `.(T)` would read one
 // variant while ignoring the others, so it is rejected, and `.?` carries a run-time nil check.
 @(private)
-check_assertion :: proc(ctx: ^Ctx, n: ^ast.Type_Assertion, pair: bool) -> ^Expr {
-	a := check_expr(ctx, n.expr)
+check_assertion :: proc(ctx: ^Ctx, n: Node_Id, x: tree.Type_Assertion, pair: bool) -> ^Expr {
+	a := check_expr(ctx, x.expr)
 	if a.kind == .Invalid { return a }
 	if a.type.kind != .Union {
 		err(ctx, n, "E0308", fmt.aprintf("type assertion on `%s`, which is not a union", a.type.name), "expected a union")
 		return bad(ctx, n)
 	}
-	span := tree.node_span(ctx.file, n)
+	span := span_of(ctx, n)
 	index := -1
 	is_question := false
-	if u, ok := n.type.derived.(^ast.Unary_Expr); ok && u.op.kind == .Question {
+	if u, ok := data(ctx, x.type).(tree.Unary_Expr); ok && u.op == .Question {
 		is_question = true
 		if len(a.type.variants) == 1 { index = 0 } else {
 			err(ctx, n, "E0308", fmt.aprintf("`.?` needs a union with exactly one variant; `%s` has %d", a.type.name, len(a.type.variants)), "")
 			return bad(ctx, n)
 		}
 	} else {
-		t := resolve_type(ctx, n.type)
+		t := resolve_type(ctx, x.type)
 		if t.kind == .Invalid { return bad(ctx, n) }
 		for v, i in a.type.variants { if v == t { index = i } }
 		if index < 0 {
-			err(ctx, n.type, "E0308", fmt.aprintf("`%s` is not a variant of `%s`", t.name, a.type.name), "not a variant")
+			err(ctx, x.type, "E0308", fmt.aprintf("`%s` is not a variant of `%s`", t.name, a.type.name), "not a variant")
 			return bad(ctx, n)
 		}
 	}
@@ -888,9 +883,9 @@ check_assertion :: proc(ctx: ^Ctx, n: ^ast.Type_Assertion, pair: bool) -> ^Expr 
 
 // An expression used where a (value, bool) pair is wanted.
 @(private)
-check_pair :: proc(ctx: ^Ctx, n: ^ast.Expr) -> ^Expr {
-	inner := ast.unparen_expr(n)
-	if ta, ok := inner.derived.(^ast.Type_Assertion); ok { return check_assertion(ctx, ta, true) }
+check_pair :: proc(ctx: ^Ctx, n: Node_Id) -> ^Expr {
+	inner := unparen(ctx, n)
+	if ta, ok := data(ctx, inner).(tree.Type_Assertion); ok { return check_assertion(ctx, inner, ta, true) }
 	e := check_expr(ctx, n)
 	if e.kind == .Invalid { return e }
 	if e.type.kind != .Tuple || len(e.type.fields) != 2 || e.type.fields[1].type != t_bool {

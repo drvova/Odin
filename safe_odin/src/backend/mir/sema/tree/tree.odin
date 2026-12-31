@@ -8,7 +8,6 @@ package tree
 import "core:crypto/hash"
 import "core:encoding/hex"
 import "core:fmt"
-import "core:odin/ast"
 import "core:os"
 import "core:slice"
 import "core:strings"
@@ -49,7 +48,6 @@ Import :: struct {
 	name:   string,   // name bound in the importing file
 	pkg:    ^Package, // nil for the bottom layer
 	bottom: string,   // e.g. "std:fmt"
-	decl:   ^ast.Import_Decl,
 	span:   Span,
 }
 
@@ -303,7 +301,7 @@ load_files :: proc(l: ^Loader, p: ^Package) -> bool {
 		if !parsed {
 			ok = false
 			// Keep the imports that did parse: tree violations are worth reporting either way.
-		} else if !frontend.matches_host(file) {
+		} else if !file.for_host {
 			continue
 		}
 		append(&p.files, file)
@@ -470,17 +468,17 @@ path_dependency :: proc(l: ^Loader, p: ^Package, dep: Dependency) -> (dir: strin
 resolve_imports :: proc(l: ^Loader, p: ^Package, file: ^File) {
 	list: [dynamic]Import
 	names: map[string]Span
-	for decl in file.ast.imports {
-		span := token_span(file, decl.relpath)
-		raw := decl.relpath.text
+	for n in nodes(file, file.syntax.imports) {
+		decl := data(file, n).(Import_Decl)
+		raw := decl.path
+		span := Span{file.path, decl.path_start, decl.path_start+max(1, len(raw))}
 		if len(raw) < 2 { continue }
 		text := raw[1:len(raw)-1]
 		imp, ok := resolve_import(l, p, text, span)
 		if !ok { continue }
-		imp.decl = decl
 		imp.span = span
-		if decl.name.text != "" {
-			imp.name = decl.name.text
+		if decl.name != "" {
+			imp.name = decl.name
 		}
 		if previous, dup := names[imp.name]; dup && imp.name != "_" {
 			label(error(l.sink, "E0428", span, fmt.aprintf("the name `%s` is imported twice in this file", imp.name), "imported again here"),
@@ -490,8 +488,8 @@ resolve_imports :: proc(l: ^Loader, p: ^Package, file: ^File) {
 		names[imp.name] = span
 		append(&list, imp)
 	}
-	for decl in file.ast.decls {
-		if fi, is_foreign := decl.derived.(^ast.Foreign_Import_Decl); is_foreign {
+	for decl in nodes(file, file.syntax.decls) {
+		if fi, is_foreign := data(file, decl).(Foreign_Import_Decl); is_foreign {
 			resolve_foreign(l, p, file, fi)
 		}
 		reject_conditional_foreign(l, file, decl, false)
@@ -501,14 +499,13 @@ resolve_imports :: proc(l: ^Loader, p: ^Package, file: ^File) {
 
 // The tree is settled before any constant is evaluated, so what to link cannot depend on one.
 @(private)
-reject_conditional_foreign :: proc(l: ^Loader, file: ^File, s: ^ast.Stmt, inside: bool) {
-	if s == nil { return }
-	#partial switch x in s.derived_stmt {
-	case ^ast.When_Stmt:
+reject_conditional_foreign :: proc(l: ^Loader, file: ^File, s: Node_Id, inside: bool) {
+	#partial switch x in data(file, s) {
+	case When_Stmt:
 		reject_conditional_foreign(l, file, x.body, true)
 		reject_conditional_foreign(l, file, x.else_stmt, true)
-	case ^ast.Block_Stmt: if inside { for y in x.stmts { reject_conditional_foreign(l, file, y, true) } }
-	case ^ast.Foreign_Import_Decl:
+	case Block_Stmt: if inside { for y in nodes(file, x.stmts) { reject_conditional_foreign(l, file, y, true) } }
+	case Foreign_Import_Decl:
 		if inside {
 			help(error(l.sink, "E0658", node_span(file, s), "`foreign import` inside `when`: not supported by Safe Odin yet", "unsupported"),
 				"move it into a file of its own with a suffix such as `_linux.odin` or `_windows.odin`")
@@ -733,15 +730,15 @@ report_upward :: proc(l: ^Loader, p: ^Package, text: string, parts: []string, sp
 }
 
 @(private)
-resolve_foreign :: proc(l: ^Loader, p: ^Package, file: ^File, fi: ^ast.Foreign_Import_Decl) {
-	for expr in fi.fullpaths {
-		lit, is_lit := expr.derived.(^ast.Basic_Lit)
+resolve_foreign :: proc(l: ^Loader, p: ^Package, file: ^File, fi: Foreign_Import_Decl) {
+	for expr in nodes(file, fi.paths) {
+		lit, is_lit := data(file, expr).(Basic_Lit)
 		span := node_span(file, expr)
-		if !is_lit || len(lit.tok.text) < 2 {
+		if !is_lit || len(lit.text) < 2 {
 			help(error(l.sink, "E0658", span, "the path of a `foreign import` has to be a string literal", "not supported by Safe Odin yet"), "write the path out")
 			continue
 		}
-		text := lit.tok.text[1:len(lit.tok.text)-1]
+		text := lit.text[1:len(lit.text)-1]
 		if strings.has_prefix(text, "system:") {
 			name := text[len("system:"):]
 			ok := name != ""

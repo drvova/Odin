@@ -192,11 +192,12 @@ phase1_origin() {
 }
 
 phase2() {
-	local T=tests/phase2_diagnostics d n
+	local T=tests/phase2_diagnostics d n rc
 	# Unit tests of the frontend and the diagnostic renderer, run by the host toolchain.
 	for d in frontend frontend/diag; do
 		"$HOST_ODIN" test safe_odin/src/backend/mir/sema/tree/$d -out:"$WORK/unit" -define:ODIN_TEST_LOG_LEVEL=warning >"$WORK/unit.log" 2>&1
-		want "unit tests: $d ($(grep -o 'Finished [0-9]* tests' "$WORK/unit.log"))" "$WORK/unit.log" test $? = 0
+		rc=$?
+		want "unit tests: $d ($(grep -o 'Finished [0-9]* tests' "$WORK/unit.log"))" "$WORK/unit.log" test $rc = 0
 	done
 	for d in $T/*/; do run "snap_$(basename $d)" check --no-cache $d & done; wait
 	for d in $T/*/; do
@@ -442,13 +443,14 @@ parity() {
 # A seeded smoke fuzz: small mutations of the programs above. The compiler must survive all of them,
 # and every one it accepts is built by Clang or GCC and run under ASan and UBSan.
 phase8() {
-	local cc count=500 seed=1 begin=$SECONDS corpus="tests/phase3_types tests/phase4_safety tests/phase5_codegen"
+	local cc rc count=500 seed=1 begin=$SECONDS corpus="tests/phase3_types tests/phase4_safety tests/phase5_codegen"
 	[ -z "$EXTENDED_FUZZ" ] || { count=$EXTENDED_FUZZ; seed=2; }
 	cc=$(command -v clang >/dev/null && echo clang || echo gcc)
 	"$HOST_ODIN" build tools/fuzz -out:"$WORK/fuzz" -vet -o:minimal >"$WORK/fuzz.log" 2>&1
 	want "the fuzzer builds" "$WORK/fuzz.log" test $? = 0
 	"$WORK/fuzz" --odin="$ODIN" --cc=$cc --work="$WORK/mutants" --seed=$seed --count=$count $corpus >"$WORK/fuzz.log" 2>&1
-	want "$(tail -1 "$WORK/fuzz.log")" "$WORK/fuzz.log" test $? = 0
+	rc=$?
+	want "$(tail -1 "$WORK/fuzz.log")" "$WORK/fuzz.log" test $rc = 0
 	want "the run is not vacuous" "$WORK/fuzz.log" test "$(sed -n 's/.*(\([0-9]*\) ran to the end.*/\1/p' "$WORK/fuzz.log")" -ge $((count/25))
 	[ -n "$EXTENDED_FUZZ" ] || want "within 30 seconds" /dev/null test $((SECONDS-begin)) -le 30
 	# It has to notice when something is wrong.

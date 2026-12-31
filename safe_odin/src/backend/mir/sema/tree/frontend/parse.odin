@@ -4,13 +4,19 @@ import "core:fmt"
 import "core:odin/ast"
 import "core:odin/parser"
 import "core:odin/tokenizer"
+import "syntax"
+
+// Something that parses, but that Safe Odin does not support.
+Refusal :: struct { span: Span, what: string }
 
 File :: struct {
 	path:        string, // canonical path; the key of the file's diagnostic source
 	name:        string, // file name inside its package
 	src:         string,
-	ast:         ^ast.File,
+	syntax:      syntax.Tree,
 	annotations: Annotations,
+	refused:     [dynamic]Refusal,
+	for_host:    bool, // its `#+build` tags select it for the machine we are on
 }
 
 @(private)
@@ -40,34 +46,34 @@ parse_file :: proc(sink: ^Sink, path, name, display, src: string) -> (file: ^Fil
 	p.err  = on_error
 	p.warn = nil
 
-	file.ast = new(ast.File)
-	file.ast.fullpath = path
-	file.ast.src = blanked
+	f := new(ast.File)
+	f.fullpath = path
+	f.src = blanked
 	before := error_count(sink)
-	parsed := parser.parse_file(&p, file.ast)
+	parsed := parser.parse_file(&p, f) && f.syntax_error_count == 0
 	if !parsed && error_count(sink) == before {
 		error(sink, "E0001", Span{path, 0, 1}, "file could not be parsed")
 	}
-	return file, parsed && file.ast.syntax_error_count == 0 && error_count(sink) == before
+	file.for_host = parser.match_build_tags(parser.parse_file_tags(f^), parser.Build_Target{ODIN_OS, ODIN_ARCH, ""})
+	if file.for_host { ingest(sink, file, f) }
+	return file, parsed && error_count(sink) == before
 }
 
-// Whether the file's `#+build` tags select it for the host target.
-matches_host :: proc(file: ^File) -> bool {
-	tags := parser.parse_file_tags(file.ast^)
-	return parser.match_build_tags(tags, parser.Build_Target{ODIN_OS, ODIN_ARCH, ""})
+data :: proc(file: ^File, n: Node_Id) -> Data { return file.syntax.nodes[n].data }
+
+nodes :: proc(file: ^File, l: List) -> []Node_Id { return file.syntax.links[l.first:][:l.count] }
+
+node_span :: proc(file: ^File, n: Node_Id) -> Span {
+	node := file.syntax.nodes[n]
+	return {file.path, node.start, node.end}
 }
 
-node_span :: proc(file: ^File, n: ^ast.Node) -> Span {
-	start := clamp(n.pos.offset, 0, len(file.src))
-	end := clamp(n.end.offset, start, len(file.src))
-	if end == start { end = min(start+1, len(file.src)) }
-	return {file.path, start, end}
+// The identifier `n`, or "" if it is something else.
+name_of :: proc(file: ^File, n: Node_Id) -> string {
+	id, _ := data(file, n).(syntax.Ident)
+	return id.name
 }
 
-token_span :: proc(file: ^File, t: tokenizer.Token) -> Span {
-	return {file.path, t.pos.offset, t.pos.offset+max(1, len(t.text))}
-}
-
-mode_at :: proc(file: ^File, n: ^ast.Node) -> (Annotation, bool) {
-	return file.annotations.modes[n.pos.offset]
+mode_at :: proc(file: ^File, n: Node_Id) -> (Annotation, bool) {
+	return file.annotations.modes[file.syntax.nodes[n].start]
 }

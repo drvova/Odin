@@ -1,15 +1,15 @@
 package sema
 
-import "core:odin/ast"
 import "core:strconv"
 import "core:strings"
 import "core:unicode/utf8"
+import "tree"
 
 @(private)
-check_literal :: proc(ctx: ^Ctx, n: ^ast.Basic_Lit) -> ^Expr {
+check_literal :: proc(ctx: ^Ctx, n: Node_Id, x: tree.Basic_Lit) -> ^Expr {
 	e := bad(ctx, n)
-	text := n.tok.text
-	#partial switch n.tok.kind {
+	text := x.text
+	switch x.kind {
 	case .Integer:
 		clean, _ := strings.remove_all(text, "_")
 		v, ok := strconv.parse_i128(clean)
@@ -52,7 +52,7 @@ check_literal :: proc(ctx: ^Ctx, n: ^ast.Basic_Lit) -> ^Expr {
 			return e
 		}
 		e.kind, e.type, e.str_val = .Const_String, t_string, s
-	case: unsupported(ctx, n, "this literal")
+	case .Imaginary: unsupported(ctx, n, "this literal")
 	}
 	return e
 }

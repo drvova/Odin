@@ -1,10 +1,11 @@
 package sema
 
 import "core:fmt"
-import "core:odin/ast"
 import "core:slice"
 import "core:strings"
 import "tree"
+
+Node_Id :: tree.Node_Id
 
 Entity_Kind :: enum { Import, Bottom, Const, Type, Proc, Global, Builtin, Local }
 State :: enum { Unresolved, Resolving, Resolved }
@@ -17,15 +18,15 @@ Entity :: struct {
 	pkg:        ^Package,
 	ctx:        ^Ctx, // where the declaration's expressions are resolved
 	state:      State,
-	expr:       ^ast.Expr, // value
-	type_expr:  ^ast.Expr,
+	expr:       Node_Id, // value
+	type_expr:  Node_Id,
 	type:       ^Type,
 	value:      ^Expr, // Const value, Global initializer
 	target:     ^Package, // Import
 	bottom:     string,   // Bottom: "std:fmt"
 	local:      ^Local,
 	builtin:    Builtin,
-	lit:        ^ast.Proc_Lit,
+	lit:        tree.Proc_Lit, // of a Proc
 	generic:    bool,
 	inst:       ^Proc_Inst,
 	insts:      map[string]^Type, // parametric struct instances
@@ -64,6 +65,7 @@ Ctx :: struct {
 	all_private: bool,   // likewise
 	loops:       [dynamic]Loop,
 	in_defer:    bool,
+	binding:     bool, // in a parameter's type, where `$T` may stand
 	owner:       string, // cname that literals inside a default argument are named after
 }
 
@@ -95,7 +97,7 @@ Checker :: struct {
 
 // Counts one more level of nesting. Every `enter` that succeeds needs a `leave`.
 @(private)
-enter :: proc(ctx: ^Ctx, n: ^ast.Node) -> bool {
+enter :: proc(ctx: ^Ctx, n: Node_Id) -> bool {
 	if ctx.c.depth >= MAX_DEPTH {
 		help(err(ctx, n, "E0658", fmt.aprintf("code nested more than %d levels deep: not supported by Safe Odin", MAX_DEPTH), "too deep"), "name intermediate results, or move the inner part into a procedure")
 		return false
@@ -156,7 +158,8 @@ declare :: proc(c: ^Checker, p: ^Package) -> ^Package_Info {
 	}
 	for file in p.files {
 		ctx := new_clone(Ctx{c = c, info = info, file = file})
-		for d in file.ast.decls { declare_stmt(ctx, d) }
+		for r in file.refused { error(c.sink, "E0658", r.span, fmt.aprintf("%s: not supported by Safe Odin yet", r.what), "unsupported") }
+		for d in tree.nodes(file, file.syntax.decls) { declare_stmt(ctx, d) }
 	}
 	return info
 }
@@ -174,26 +177,26 @@ std_package :: proc(path: string) -> string {
 }
 
 @(private)
-declare_stmt :: proc(ctx: ^Ctx, s: ^ast.Stmt) {
-	#partial switch d in s.derived_stmt {
-	case ^ast.Value_Decl: declare_values(ctx, d)
-	case ^ast.Import_Decl, ^ast.Foreign_Import_Decl, ^ast.Package_Decl, ^ast.Empty_Stmt:
-	case ^ast.Foreign_Block_Decl:
+declare_stmt :: proc(ctx: ^Ctx, s: Node_Id) {
+	#partial switch d in data(ctx, s) {
+	case tree.Value_Decl: declare_values(ctx, s, d)
+	case tree.Import_Decl, tree.Foreign_Import_Decl, tree.Empty_Stmt:
+	case tree.Foreign_Block_Decl:
 		inner := new_clone(ctx^)
 		inner.foreign_sig = true
-		inner.vendored = is_vendored(ctx.file, d.foreign_library)
-		check_attributes(ctx, d.attributes[:], {"private", "link_prefix", "default_calling_convention"})
-		_, inner.all_private = has_attribute(d.attributes[:], "private")
-		inner.link_prefix, _ = has_attribute(d.attributes[:], "link_prefix")
-		if abi, given := has_attribute(d.attributes[:], "default_calling_convention"); given && abi != "c" { unsupported(ctx, d, "calling conventions other than `c`") }
-		if block, ok := d.body.derived.(^ast.Block_Stmt); ok {
-			for x in block.stmts { declare_stmt(inner, x) }
+		inner.vendored = is_vendored(ctx, d.library)
+		check_attributes(ctx, d.attributes, {"private", "link_prefix", "default_calling_convention"})
+		_, inner.all_private = has_attribute(ctx, d.attributes, "private")
+		inner.link_prefix, _ = has_attribute(ctx, d.attributes, "link_prefix")
+		if abi, given := has_attribute(ctx, d.attributes, "default_calling_convention"); given && abi != "c" { unsupported(ctx, s, "calling conventions other than `c`") }
+		if block, ok := data(ctx, d.body).(tree.Block_Stmt); ok {
+			for x in nodes(ctx, block.stmts) { declare_stmt(inner, x) }
 		}
-	case ^ast.When_Stmt:
+	case tree.When_Stmt:
 		taken := when_branch(ctx, d)
-		if taken == nil { return }
-		if block, ok := taken.derived.(^ast.Block_Stmt); ok {
-			for x in block.stmts { declare_stmt(ctx, x) }
+		if taken == 0 { return }
+		if block, ok := data(ctx, taken).(tree.Block_Stmt); ok {
+			for x in nodes(ctx, block.stmts) { declare_stmt(ctx, x) }
 		} else {
 			declare_stmt(ctx, taken)
 		}
@@ -203,41 +206,38 @@ declare_stmt :: proc(ctx: ^Ctx, s: ^ast.Stmt) {
 
 // Whether a foreign block's library was imported from a `.c` file.
 @(private)
-is_vendored :: proc(file: ^File, library: ^ast.Expr) -> bool {
-	id, ok := library.derived.(^ast.Ident)
-	if !ok { return false }
-	for d in file.ast.decls {
-		imp := d.derived.(^ast.Foreign_Import_Decl) or_continue
-		if imp.name == nil || imp.name.name != id.name { continue }
-		for path in imp.fullpaths {
-			if lit, is_lit := path.derived.(^ast.Basic_Lit); is_lit && strings.has_suffix(strings.trim(lit.tok.text, "\"`"), ".c") { return true }
+is_vendored :: proc(ctx: ^Ctx, library: Node_Id) -> bool {
+	name := name_of(ctx, library)
+	if name == "" { return false }
+	for d in nodes(ctx, ctx.file.syntax.decls) {
+		imp := data(ctx, d).(tree.Foreign_Import_Decl) or_continue
+		if name_of(ctx, imp.name) != name { continue }
+		for path in nodes(ctx, imp.paths) {
+			if lit, is_lit := data(ctx, path).(tree.Basic_Lit); is_lit && strings.has_suffix(strings.trim(lit.text, "\"`"), ".c") { return true }
 		}
 	}
 	return false
 }
 
 @(private)
-when_branch :: proc(ctx: ^Ctx, d: ^ast.When_Stmt) -> ^ast.Stmt {
+when_branch :: proc(ctx: ^Ctx, d: tree.When_Stmt) -> Node_Id {
 	cond := check_expr(ctx, d.cond, t_bool)
 	if cond.kind != .Const_Bool {
 		if cond.kind != .Invalid { err(ctx, d.cond, "E0308", "`when` needs a constant condition", "not a constant boolean") }
-		return nil
+		return 0
 	}
 	return d.body if cond.flag else d.else_stmt
 }
 
 @(private)
-has_attribute :: proc(attributes: []^ast.Attribute, name: string) -> (value: string, found: bool) {
-	for a in attributes {
-		for e in a.elems {
-			#partial switch x in e.derived {
-			case ^ast.Ident: if x.name == name { return "", true }
-			case ^ast.Field_Value:
-				if id, ok := x.field.derived.(^ast.Ident); ok && id.name == name {
-					if lit, is_lit := x.value.derived.(^ast.Basic_Lit); is_lit { return unquote(lit.tok.text), true }
-					return "", true
-				}
-			}
+has_attribute :: proc(ctx: ^Ctx, attributes: tree.List, name: string) -> (value: string, found: bool) {
+	for e in nodes(ctx, attributes) {
+		#partial switch x in data(ctx, e) {
+		case tree.Ident: if x.name == name { return "", true }
+		case tree.Field_Value:
+			if name_of(ctx, x.field) != name { continue }
+			if lit, is_lit := data(ctx, x.value).(tree.Basic_Lit); is_lit { return unquote(lit.text), true }
+			return "", true
 		}
 	}
 	return
@@ -245,77 +245,76 @@ has_attribute :: proc(attributes: []^ast.Attribute, name: string) -> (value: str
 
 // An attribute that is not understood could change what the program means, so it is never skipped.
 @(private)
-check_attributes :: proc(ctx: ^Ctx, attributes: []^ast.Attribute, known: []string) {
-	for a in attributes {
-		for e in a.elems {
-			name := e
-			if fv, valued := e.derived.(^ast.Field_Value); valued { name = fv.field }
-			id, ok := name.derived.(^ast.Ident)
-			if ok && slice.contains(known, id.name) { continue }
-			unsupported(ctx, e, fmt.aprintf("attribute `%s` here", id.name) if ok else "this attribute")
-		}
+check_attributes :: proc(ctx: ^Ctx, attributes: tree.List, known: []string) {
+	for e in nodes(ctx, attributes) {
+		at := e
+		if fv, valued := data(ctx, e).(tree.Field_Value); valued { at = fv.field }
+		name := name_of(ctx, at)
+		if name != "" && slice.contains(known, name) { continue }
+		unsupported(ctx, e, fmt.aprintf("attribute `%s` here", name) if name != "" else "this attribute")
 	}
 }
 
 @(private)
-declare_values :: proc(ctx: ^Ctx, d: ^ast.Value_Decl) {
+declare_values :: proc(ctx: ^Ctx, n: Node_Id, d: tree.Value_Decl) {
+	names, values := nodes(ctx, d.names), nodes(ctx, d.values)
 	is_proc := false
-	if len(d.values) > 0 { _, is_proc = d.values[0].derived.(^ast.Proc_Lit) }
+	if len(values) > 0 { _, is_proc = data(ctx, values[0]).(tree.Proc_Lit) }
 	switch {
-	case ctx.foreign_sig: check_attributes(ctx, d.attributes[:], {"private", "link_name"})
-	case d.is_mutable:    check_attributes(ctx, d.attributes[:], {"private", "rodata"})
-	case is_proc:         check_attributes(ctx, d.attributes[:], {"private", "test"})
-	case:                 check_attributes(ctx, d.attributes[:], {"private"})
+	case ctx.foreign_sig: check_attributes(ctx, d.attributes, {"private", "link_name"})
+	case d.is_mutable:    check_attributes(ctx, d.attributes, {"private", "rodata"})
+	case is_proc:         check_attributes(ctx, d.attributes, {"private", "test"})
+	case:                 check_attributes(ctx, d.attributes, {"private"})
 	}
-	for name, i in d.names {
-		id, ok := name.derived.(^ast.Ident)
-		if !ok {
-			unsupported(ctx, name, "this declaration name")
+	for at, i in names {
+		name := name_of(ctx, at)
+		if name == "" {
+			unsupported(ctx, at, "this declaration name")
 			continue
 		}
 		e := new(Entity)
-		e.name = id.name
-		e.span = tree.node_span(ctx.file, name)
+		e.name = name
+		e.span = span_of(ctx, at)
 		e.pkg = ctx.info.pkg
 		e.ctx = ctx
 		e.type_expr = d.type
-		e.cname = fmt.aprintf("%s__%s", ctx.info.cname, component(id.name))
-		if len(d.values) > 0 {
-			if len(d.values) != len(d.names) {
-				err(ctx, d, "E0308", "each declared name needs its own value here", "")
+		e.cname = fmt.aprintf("%s__%s", ctx.info.cname, component(name))
+		if len(values) > 0 {
+			if len(values) != len(names) {
+				err(ctx, n, "E0308", "each declared name needs its own value here", "")
 				return
 			}
-			e.expr = d.values[i]
+			e.expr = values[i]
 		}
 		scope: string
-		scope, e.is_private = has_attribute(d.attributes[:], "private")
+		scope, e.is_private = has_attribute(ctx, d.attributes, "private")
 		e.file_only = scope == "file"
 		e.is_private ||= ctx.all_private
-		_, e.read_only  = has_attribute(d.attributes[:], "rodata")
-		_, e.is_test    = has_attribute(d.attributes[:], "test")
-		e.link_name, _  = has_attribute(d.attributes[:], "link_name")
+		_, e.read_only  = has_attribute(ctx, d.attributes, "rodata")
+		_, e.is_test    = has_attribute(ctx, d.attributes, "test")
+		e.link_name, _  = has_attribute(ctx, d.attributes, "link_name")
 		if d.is_mutable {
 			e.kind = .Global
-			if ctx.foreign_sig { unsupported(ctx, name, "foreign variables") }
+			if ctx.foreign_sig { unsupported(ctx, at, "foreign variables") }
 		} else {
 			classify(e, ctx)
 			if ctx.foreign_sig {
-				if e.kind == .Const { unsupported(ctx, name, "constants in a `foreign` block"); continue }
-				if e.generic { unsupported(ctx, name, "generic declarations in a `foreign` block"); continue }
-				if e.kind == .Proc && e.lit.body != nil {
-					help(err(ctx, name, "E0308", fmt.aprintf("foreign procedure `%s` has a body", e.name), "the C library defines it"), "end the declaration with `---`")
+				if e.kind == .Const { unsupported(ctx, at, "constants in a `foreign` block"); continue }
+				if e.generic { unsupported(ctx, at, "generic declarations in a `foreign` block"); continue }
+				if e.kind == .Proc && e.lit.body != 0 {
+					help(err(ctx, at, "E0308", fmt.aprintf("foreign procedure `%s` has a body", e.name), "the C library defines it"), "end the declaration with `---`")
 				}
 			}
 		}
-		if id.name == "_" { continue }
-		key := id.name
+		if name == "_" { continue }
+		key := name
 		if e.file_only {
 			// Known to its file only, so another file may use the same name for something else.
-			key = file_key(ctx.file, id.name)
-			e.cname = fmt.aprintf("%s__%s", ctx.info.cname, component(fmt.aprintf("%s.%s", id.name, ctx.file.name)))
+			key = file_key(ctx.file, name)
+			e.cname = fmt.aprintf("%s__%s", ctx.info.cname, component(fmt.aprintf("%s.%s", name, ctx.file.name)))
 		}
 		if old, dup := ctx.info.entities[key]; dup {
-			label(error(ctx.c.sink, "E0428", e.span, fmt.aprintf("the name `%s` is declared twice", id.name), "declared again here"), old.span, "first declared here")
+			label(error(ctx.c.sink, "E0428", e.span, fmt.aprintf("the name `%s` is declared twice", name), "declared again here"), old.span, "first declared here")
 			continue
 		}
 		ctx.info.entities[key] = e
@@ -331,72 +330,79 @@ file_key :: proc(file: ^File, name: string) -> string {
 @(private)
 classify :: proc(e: ^Entity, ctx: ^Ctx) {
 	e.kind = .Const
-	#partial switch v in e.expr.derived {
-	case ^ast.Proc_Lit:
+	#partial switch v in data(ctx, e.expr) {
+	case tree.Proc_Lit:
 		e.kind, e.lit = .Proc, v
 		e.is_foreign, e.vendored = ctx.foreign_sig, ctx.vendored
-		e.generic = is_generic(v.type)
-	case ^ast.Struct_Type:
+		e.generic = is_generic(ctx, signature(ctx, v))
+	case tree.Struct_Type:
 		e.kind = .Type
-		e.generic = v.poly_params != nil
-	case ^ast.Union_Type, ^ast.Enum_Type, ^ast.Distinct_Type, ^ast.Array_Type, ^ast.Dynamic_Array_Type, ^ast.Pointer_Type, ^ast.Multi_Pointer_Type,
-	     ^ast.Proc_Type, ^ast.Helper_Type: e.kind = .Type
+		e.generic = v.generic
+	case tree.Union_Type, tree.Enum_Type, tree.Distinct_Type, tree.Array_Type, tree.Dynamic_Array_Type, tree.Pointer_Type, tree.Multi_Pointer_Type,
+	     tree.Proc_Type, tree.Helper_Type: e.kind = .Type
 	}
 }
 
 @(private)
-is_generic :: proc(t: ^ast.Proc_Type) -> bool {
+is_generic :: proc(ctx: ^Ctx, t: tree.Proc_Type) -> bool {
 	if t.generic { return true }
-	mentions :: proc(e: ^ast.Expr) -> bool {
-		if e == nil { return false }
-		#partial switch x in e.derived {
-		case ^ast.Poly_Type: return true
-		case ^ast.Array_Type: return mentions(x.elem)
-		case ^ast.Dynamic_Array_Type: return mentions(x.elem)
-		case ^ast.Pointer_Type: return mentions(x.elem)
-		case ^ast.Multi_Pointer_Type: return mentions(x.elem)
-		case ^ast.Call_Expr: for a in x.args { if mentions(a) { return true } }
-		case ^ast.Proc_Type: return is_generic(x)
-		}
-		return false
-	}
-	if t.params != nil {
-		for f in t.params.list {
-			if mentions(f.type) { return true }
-			for n in f.names { if mentions(n) { return true } }
-		}
+	for id in nodes(ctx, t.params) {
+		f := data(ctx, id).(tree.Field)
+		if is_generic_type(ctx, f.type) { return true }
+		for n in nodes(ctx, f.names) { if is_generic_type(ctx, n) { return true } }
 	}
 	return false
+}
+
+// The signature of a procedure literal of this file.
+@(private)
+signature :: proc(ctx: ^Ctx, lit: tree.Proc_Lit) -> tree.Proc_Type { return data(ctx, lit.type).(tree.Proc_Type) }
+
+// The syntax tree of the file at hand.
+
+@(private) data    :: proc(ctx: ^Ctx, n: Node_Id) -> tree.Data { return tree.data(ctx.file, n) }
+@(private) nodes   :: proc(ctx: ^Ctx, l: tree.List) -> []Node_Id { return tree.nodes(ctx.file, l) }
+@(private) name_of :: proc(ctx: ^Ctx, n: Node_Id) -> string { return tree.name_of(ctx.file, n) }
+@(private) span_of :: proc(ctx: ^Ctx, n: Node_Id) -> Span { return tree.node_span(ctx.file, n) }
+
+@(private)
+unparen :: proc(ctx: ^Ctx, n: Node_Id) -> Node_Id {
+	n := n
+	for {
+		p := data(ctx, n).(tree.Paren_Expr) or_break
+		n = p.expr
+	}
+	return n
 }
 
 // Diagnostics.
 
 @(private)
-err :: proc(ctx: ^Ctx, n: ^ast.Node, code, message: string, label_text := "") -> ^Diagnostic {
-	return error(ctx.c.sink, code, tree.node_span(ctx.file, n), message, label_text)
+err :: proc(ctx: ^Ctx, n: Node_Id, code, message: string, label_text := "") -> ^Diagnostic {
+	return error(ctx.c.sink, code, span_of(ctx, n), message, label_text)
 }
 
 @(private)
-unsupported :: proc(ctx: ^Ctx, n: ^ast.Node, what: string) {
+unsupported :: proc(ctx: ^Ctx, n: Node_Id, what: string) {
 	err(ctx, n, "E0658", fmt.aprintf("%s: not supported by Safe Odin yet", what), "unsupported")
 }
 
 @(private)
-need_unsafe :: proc(ctx: ^Ctx, n: ^ast.Node, what, label_text: string) -> bool {
+need_unsafe :: proc(ctx: ^Ctx, n: Node_Id, what, label_text: string) -> bool {
 	if ctx.unsafe > 0 { return true }
 	help(err(ctx, n, "E0133", fmt.aprintf("%s requires an `unsafe` block", what), label_text), "wrap the operation in `unsafe { ... }` and uphold its safety requirements by hand")
 	return false
 }
 
 @(private)
-bad :: proc(ctx: ^Ctx, n: ^ast.Node) -> ^Expr {
-	return new_clone(Expr{kind = .Invalid, type = t_invalid, span = tree.node_span(ctx.file, n)})
+bad :: proc(ctx: ^Ctx, n: Node_Id) -> ^Expr {
+	return new_clone(Expr{kind = .Invalid, type = t_invalid, span = span_of(ctx, n)})
 }
 
 // Names.
 
 @(private)
-lookup :: proc(ctx: ^Ctx, name: string, at: ^ast.Node) -> ^Entity {
+lookup :: proc(ctx: ^Ctx, name: string, at: Node_Id) -> ^Entity {
 	crossed := false
 	for s := ctx.scope; s != nil; s = s.parent {
 		if e, ok := s.names[name]; ok {
@@ -422,34 +428,35 @@ lookup :: proc(ctx: ^Ctx, name: string, at: ^ast.Node) -> ^Entity {
 }
 
 @(private)
-undeclared :: proc(ctx: ^Ctx, n: ^ast.Node, name: string) {
+undeclared :: proc(ctx: ^Ctx, n: Node_Id, name: string) {
 	d := err(ctx, n, "E0425", fmt.aprintf("undeclared name `%s`", name), "not found in this scope")
 	if name == "transmute" || name == "context" { note(d, "not part of Safe Odin") }
 }
 
 // Resolves an identifier or `pkg.name` to a declaration, following aliases.
 @(private)
-entity_of :: proc(ctx: ^Ctx, n: ^ast.Expr, quiet := false) -> ^Entity {
+entity_of :: proc(ctx: ^Ctx, n: Node_Id, quiet := false) -> ^Entity {
 	e: ^Entity
-	#partial switch x in n.derived {
-	case ^ast.Paren_Expr: return entity_of(ctx, x.expr, quiet)
-	case ^ast.Ident:
+	#partial switch x in data(ctx, n) {
+	case tree.Paren_Expr: return entity_of(ctx, x.expr, quiet)
+	case tree.Ident:
 		if _, is_poly := ctx.env[x.name]; is_poly { return nil }
 		e = lookup(ctx, x.name, n)
-	case ^ast.Selector_Expr:
-		id, is_ident := x.expr.derived.(^ast.Ident)
-		if !is_ident { return nil }
-		base := lookup(ctx, id.name, id)
+	case tree.Selector_Expr:
+		package_name := name_of(ctx, x.expr)
+		if package_name == "" { return nil }
+		base := lookup(ctx, package_name, x.expr)
 		if base == nil { return nil }
 		#partial switch base.kind {
 		case .Import:
-			found, ok := declare(ctx.c, base.target).entities[x.field.name]
+			name := name_of(ctx, x.field)
+			found, ok := declare(ctx.c, base.target).entities[name]
 			if !ok {
-				if !quiet { err(ctx, x.field, "E0425", fmt.aprintf("`%s` is not declared in package `%s`", x.field.name, tree_path(base.target)), "not found in this package") }
+				if !quiet { err(ctx, x.field, "E0425", fmt.aprintf("`%s` is not declared in package `%s`", name, tree_path(base.target)), "not found in this package") }
 				return nil
 			}
 			if found.is_private {
-				if !quiet { label(err(ctx, x.field, "E0603", fmt.aprintf("`%s` is private to package `%s`", x.field.name, tree_path(base.target)), "private"), found.span, "declared private here") }
+				if !quiet { label(err(ctx, x.field, "E0603", fmt.aprintf("`%s` is private to package `%s`", name, tree_path(base.target)), "private"), found.span, "declared private here") }
 				return nil
 			}
 			e = found
@@ -463,10 +470,10 @@ entity_of :: proc(ctx: ^Ctx, n: ^ast.Expr, quiet := false) -> ^Entity {
 }
 
 @(private)
-std_member :: proc(ctx: ^Ctx, base: ^Entity, x: ^ast.Selector_Expr, quiet: bool) -> ^Entity {
+std_member :: proc(ctx: ^Ctx, base: ^Entity, x: tree.Selector_Expr, quiet: bool) -> ^Entity {
 	builtin :: proc(name: string, b: Builtin) -> ^Entity { return new_clone(Entity{kind = .Builtin, name = name, builtin = b, state = .Resolved}) }
 	type :: proc(name: string, t: ^Type) -> ^Entity { return new_clone(Entity{kind = .Type, name = name, type = t, state = .Resolved}) }
-	name := x.field.name
+	name := name_of(ctx, x.field)
 	switch std_package(base.bottom) {
 	case "fmt":
 		switch name {
@@ -511,7 +518,7 @@ resolve :: proc(c: ^Checker, e: ^Entity) {
 		if e.generic { return }
 		saved := ctx.foreign_sig
 		ctx.foreign_sig = e.is_foreign
-		e.type = resolve_signature(ctx, e.lit.type)
+		e.type = resolve_signature(ctx, e.lit.type, signature(ctx, e.lit))
 		ctx.foreign_sig = saved
 		e.inst = new_clone(Proc_Inst{entity = e, pkg = e.pkg, name = e.name, cname = e.cname, type = e.type, lit = e.lit, outer = ctx, span = e.span, is_foreign = e.is_foreign})
 		if e.is_foreign {
@@ -543,7 +550,7 @@ resolve :: proc(c: ^Checker, e: ^Entity) {
 			e.type = resolve_type(ctx, e.expr)
 			return
 		}
-		hint := resolve_type(ctx, e.type_expr) if e.type_expr != nil else nil
+		hint := resolve_type(ctx, e.type_expr) if e.type_expr != 0 else nil
 		v := check_expr(ctx, e.expr, hint)
 		if hint != nil { v = convert(ctx, v, hint) }
 		if v.kind != .Invalid && !is_constant(v) {
@@ -552,8 +559,8 @@ resolve :: proc(c: ^Checker, e: ^Entity) {
 		}
 		e.value, e.type = v, v.type
 	case .Global:
-		if e.type_expr != nil { e.type = resolve_type(ctx, e.type_expr) }
-		if e.expr != nil {
+		if e.type_expr != 0 { e.type = resolve_type(ctx, e.type_expr) }
+		if e.expr != 0 {
 			v := check_expr(ctx, e.expr, e.type)
 			v = convert(ctx, v, e.type if e.type != nil else default_type(v.type))
 			if v.kind != .Invalid && !is_static(v) { err(ctx, e.expr, "E0435", "a global's initial value must be a compile-time constant", "evaluated at run time") }
@@ -631,27 +638,27 @@ find_main :: proc(info: ^Package_Info) -> ^Entity {
 // Types.
 
 @(private)
-is_type :: proc(ctx: ^Ctx, n: ^ast.Expr) -> bool {
-	#partial switch x in n.derived {
-	case ^ast.Array_Type, ^ast.Dynamic_Array_Type, ^ast.Pointer_Type, ^ast.Multi_Pointer_Type, ^ast.Struct_Type, ^ast.Union_Type,
-	     ^ast.Enum_Type, ^ast.Proc_Type, ^ast.Distinct_Type, ^ast.Map_Type, ^ast.Bit_Set_Type, ^ast.Matrix_Type, ^ast.Typeid_Type,
-	     ^ast.Helper_Type, ^ast.Poly_Type, ^ast.Fixed_Capacity_Dynamic_Array_Type, ^ast.Bit_Field_Type: return true
-	case ^ast.Paren_Expr: return is_type(ctx, x.expr)
-	case ^ast.Ident:
+is_type :: proc(ctx: ^Ctx, n: Node_Id) -> bool {
+	#partial switch x in data(ctx, n) {
+	case tree.Array_Type, tree.Dynamic_Array_Type, tree.Pointer_Type, tree.Multi_Pointer_Type, tree.Struct_Type, tree.Union_Type,
+	     tree.Enum_Type, tree.Proc_Type, tree.Distinct_Type, tree.Typeid_Type,
+	     tree.Helper_Type, tree.Poly_Type, tree.Unsupported_Type: return true
+	case tree.Paren_Expr: return is_type(ctx, x.expr)
+	case tree.Ident:
 		if _, ok := ctx.env[x.name]; ok { return true }
 		e := entity_of(ctx, n, true)
 		return e != nil && e.kind == .Type
-	case ^ast.Selector_Expr:
+	case tree.Selector_Expr:
 		e := entity_of(ctx, n, true)
 		return e != nil && e.kind == .Type
-	case ^ast.Call_Expr:
+	case tree.Call_Expr:
 		e := entity_of(ctx, x.expr, true)
 		return e != nil && e.kind == .Type && e.generic
 	}
 	return false
 }
 
-resolve_type :: proc(ctx: ^Ctx, n: ^ast.Expr) -> ^Type {
+resolve_type :: proc(ctx: ^Ctx, n: Node_Id) -> ^Type {
 	if !enter(ctx, n) { return t_invalid }
 	defer leave(ctx)
 	return resolve_type_inner(ctx, n)
@@ -666,12 +673,12 @@ check_size :: proc(ctx: ^Ctx, span: Span, t: ^Type) -> bool {
 }
 
 @(private)
-resolve_type_inner :: proc(ctx: ^Ctx, n: ^ast.Expr) -> ^Type {
-	raw :: proc(ctx: ^Ctx, n: ^ast.Expr, name: string) { if !ctx.foreign_sig { need_unsafe(ctx, n, fmt.aprintf("raw pointer type `%s`", name), "raw pointers are not tracked by the borrow checker") } }
-	#partial switch x in n.derived {
-	case ^ast.Paren_Expr: return resolve_type(ctx, x.expr)
-	case ^ast.Ident, ^ast.Selector_Expr:
-		if id, ok := n.derived.(^ast.Ident); ok {
+resolve_type_inner :: proc(ctx: ^Ctx, n: Node_Id) -> ^Type {
+	raw :: proc(ctx: ^Ctx, n: Node_Id, name: string) { if !ctx.foreign_sig { need_unsafe(ctx, n, fmt.aprintf("raw pointer type `%s`", name), "raw pointers are not tracked by the borrow checker") } }
+	#partial switch x in data(ctx, n) {
+	case tree.Paren_Expr: return resolve_type(ctx, x.expr)
+	case tree.Ident, tree.Selector_Expr:
+		if id, ok := data(ctx, n).(tree.Ident); ok {
 			if t, bound := ctx.env[id.name]; bound { return t }
 			if e := lookup(ctx, id.name, n); e == nil {
 				undeclared(ctx, n, id.name)
@@ -695,18 +702,17 @@ resolve_type_inner :: proc(ctx: ^Ctx, n: ^ast.Expr) -> ^Type {
 		resolve(ctx.c, e)
 		if is_raw(e.type) { raw(ctx, n, e.type.name) }
 		return e.type
-	case ^ast.Pointer_Type:
+	case tree.Pointer_Type:
 		raw(ctx, n, "^T")
 		return pointer_to(resolve_type(ctx, x.elem))
-	case ^ast.Multi_Pointer_Type:
+	case tree.Multi_Pointer_Type:
 		raw(ctx, n, "[^]T")
 		return multi_pointer_to(resolve_type(ctx, x.elem))
-	case ^ast.Array_Type:
-		if x.tag != nil { unsupported(ctx, n, "tagged array types"); return t_invalid }
+	case tree.Array_Type:
 		elem := resolve_type(ctx, x.elem)
 		if elem.kind == .Invalid { return t_invalid }
-		if x.len == nil { return slice_of(elem) }
-		if u, ok := x.len.derived.(^ast.Unary_Expr); ok && u.op.kind == .Question {
+		if x.len == 0 { return slice_of(elem) }
+		if u, ok := data(ctx, x.len).(tree.Unary_Expr); ok && u.op == .Question {
 			err(ctx, x.len, "E0308", "`[?]T` needs an array literal to take its length from", "length unknown")
 			return t_invalid
 		}
@@ -717,80 +723,72 @@ resolve_type_inner :: proc(ctx: ^Ctx, n: ^ast.Expr) -> ^Type {
 			return t_invalid
 		}
 		t := array_of(elem, i64(count.int_val))
-		return t if check_size(ctx, tree.node_span(ctx.file, n), t) else t_invalid
-	case ^ast.Dynamic_Array_Type:
-		if x.tag != nil { unsupported(ctx, n, "tagged array types"); return t_invalid }
+		return t if check_size(ctx, span_of(ctx, n), t) else t_invalid
+	case tree.Dynamic_Array_Type:
 		elem := resolve_type(ctx, x.elem)
 		return t_invalid if elem.kind == .Invalid else dynamic_of(elem)
-	case ^ast.Proc_Type:
-		if is_generic(x) { unsupported(ctx, n, "generic procedure types"); return t_invalid }
-		return resolve_signature(ctx, x)
-	case ^ast.Helper_Type: return resolve_type(ctx, x.type)
-	case ^ast.Struct_Type, ^ast.Union_Type, ^ast.Enum_Type:
-		e := new_clone(Entity{kind = .Type, name = "anonymous", pkg = ctx.info.pkg, ctx = ctx, span = tree.node_span(ctx.file, n), state = .Resolving})
+	case tree.Proc_Type:
+		if !ctx.binding && is_generic(ctx, x) { unsupported(ctx, n, "generic procedure types"); return t_invalid }
+		return resolve_signature(ctx, n, x)
+	case tree.Helper_Type: return resolve_type(ctx, x.type)
+	case tree.Struct_Type, tree.Union_Type, tree.Enum_Type:
+		e := new_clone(Entity{kind = .Type, name = "anonymous", pkg = ctx.info.pkg, ctx = ctx, span = span_of(ctx, n), state = .Resolving})
 		name := "struct{...}"
-		if _, ok := n.derived.(^ast.Union_Type); ok { name = "union{...}" }
-		if _, ok := n.derived.(^ast.Enum_Type); ok { name = "enum{...}" }
-		cname := fmt.aprintf("%s__%s__anon%d", ctx.info.cname, component(ctx.file.name), n.pos.offset)
+		if _, ok := data(ctx, n).(tree.Union_Type); ok { name = "union{...}" }
+		if _, ok := data(ctx, n).(tree.Enum_Type); ok { name = "enum{...}" }
+		cname := fmt.aprintf("%s__%s__anon%d", ctx.info.cname, component(ctx.file.name), span_of(ctx, n).start)
 		if len(ctx.env) > 0 && ctx.inst != nil { cname = fmt.aprintf("%s__in__%s", cname, ctx.inst.cname) }
 		resolve_named_type(ctx, e, n, name, cname, nil)
 		e.state = .Resolved
 		return e.type
-	case ^ast.Call_Expr:
+	case tree.Call_Expr:
 		e := entity_of(ctx, x.expr)
-		if e != nil && e.kind == .Type && e.generic { return instantiate_struct(ctx, x, e) }
+		if e != nil && e.kind == .Type && e.generic { return instantiate_struct(ctx, n, nodes(ctx, x.args), e) }
 		err(ctx, n, "E0412", "expected a type", "this is not a parametric type")
 		return t_invalid
-	case ^ast.Map_Type:       unsupported(ctx, n, "`map`")
-	case ^ast.Bit_Set_Type:   unsupported(ctx, n, "`bit_set`")
-	case ^ast.Matrix_Type:    unsupported(ctx, n, "`matrix`")
-	case ^ast.Distinct_Type:  unsupported(ctx, n, "`distinct`")
-	case ^ast.Typeid_Type:    unsupported(ctx, n, "run-time `typeid`")
-	case ^ast.Bit_Field_Type: unsupported(ctx, n, "`bit_field`")
-	case ^ast.Poly_Type:      err(ctx, n, "E0412", "`$T` can only appear in a procedure's or struct's parameters", "not allowed here")
-	case ^ast.Ellipsis:       unsupported(ctx, n, "variadic parameters")
+	case tree.Unsupported_Type: unsupported(ctx, n, x.what)
+	case tree.Distinct_Type:    unsupported(ctx, n, "`distinct`")
+	case tree.Typeid_Type:      unsupported(ctx, n, "run-time `typeid`")
+	case tree.Poly_Type:
+		if t, bound := ctx.env[x.name]; bound && ctx.binding { return t }
+		err(ctx, n, "E0412", "`$T` can only appear in a procedure's or struct's parameters", "not allowed here")
 	case: err(ctx, n, "E0412", "expected a type", "not a type")
 	}
 	return t_invalid
 }
 
 @(private)
-resolve_named_type :: proc(ctx: ^Ctx, e: ^Entity, n: ^ast.Expr, name, cname: string, args: []^Type) {
+resolve_named_type :: proc(ctx: ^Ctx, e: ^Entity, n: Node_Id, name, cname: string, args: []^Type) {
 	seen_name :: proc(ctx: ^Ctx, seen: ^map[string]Span, name: string, span: Span) {
 		if old, dup := seen[name]; dup { label(error(ctx.c.sink, "E0428", span, fmt.aprintf("the name `%s` is declared twice", name), "declared again here"), old, "first declared here") }
 		seen[name] = span
 	}
-	#partial switch x in n.derived {
-	case ^ast.Struct_Type:
-		if x.is_raw_union || x.is_packed || x.align != nil || x.min_field_align != nil || x.max_field_align != nil { unsupported(ctx, n, "struct layout directives") }
+	#partial switch x in data(ctx, n) {
+	case tree.Struct_Type:
 		// Publish the type first, so fields can refer back to it through a dynamic array.
 		t := intern({kind = .Struct, name = name, cname = cname, entity = e, args = args})
 		e.type = t
 		t.pending = true
 		fields: [dynamic]Field
 		seen: map[string]Span
-		if x.fields != nil {
-			for f in x.fields.list {
-				if .Using in f.flags || .Subtype in f.flags { unsupported(ctx, f, "`using` fields") }
-				ft := resolve_type(ctx, f.type)
-				for fname in f.names {
-					id, ok := fname.derived.(^ast.Ident)
-					if !ok { continue }
-					span := tree.node_span(ctx.file, fname)
-					seen_name(ctx, &seen, id.name, span)
-					append(&fields, Field{id.name, ft, span})
-				}
+		for id in nodes(ctx, x.fields) {
+			f := data(ctx, id).(tree.Field)
+			ft := resolve_type(ctx, f.type)
+			for at in nodes(ctx, f.names) {
+				fname, span := name_of(ctx, at), span_of(ctx, at)
+				if fname == "" { continue }
+				seen_name(ctx, &seen, fname, span)
+				append(&fields, Field{fname, ft, span})
 			}
 		}
 		t.fields, t.pending = fields[:], false
 		reject_infinite(ctx, e, t)
-	case ^ast.Union_Type:
-		if x.poly_params != nil || x.align != nil || x.kind == .shared_nil { unsupported(ctx, n, "this kind of union") }
-		t := intern({kind = .Union, name = name, cname = cname, entity = e, no_nil = x.kind == .no_nil})
+	case tree.Union_Type:
+		t := intern({kind = .Union, name = name, cname = cname, entity = e, no_nil = x.no_nil})
 		e.type = t
 		t.pending = true
 		variants: [dynamic]^Type
-		for v in x.variants {
+		for v in nodes(ctx, x.variants) {
 			vt := resolve_type(ctx, v)
 			for old in variants { if old == vt && vt.kind != .Invalid { err(ctx, v, "E0428", fmt.aprintf("duplicate union variant `%s`", vt.name), "already a variant") } }
 			append(&variants, vt)
@@ -798,10 +796,10 @@ resolve_named_type :: proc(ctx: ^Ctx, e: ^Entity, n: ^ast.Expr, name, cname: str
 		if t.no_nil && len(variants) < 2 { err(ctx, n, "E0308", "a `#no_nil` union needs at least two variants", "") }
 		t.variants, t.pending = variants[:], false
 		reject_infinite(ctx, e, t)
-	case ^ast.Enum_Type:
+	case tree.Enum_Type:
 		t := intern({kind = .Enum, name = name, cname = cname, entity = e, bits = 64, signed = true})
 		e.type = t
-		if x.base_type != nil {
+		if x.base_type != 0 {
 			base := resolve_type(ctx, x.base_type)
 			if base.kind == .Int { t.bits, t.signed = base.bits, base.signed } else if base.kind != .Invalid { err(ctx, x.base_type, "E0308", "an enum's backing type must be an integer", "") }
 		}
@@ -811,25 +809,23 @@ resolve_named_type :: proc(ctx: ^Ctx, e: ^Entity, n: ^ast.Expr, name, cname: str
 		// Later members may be defined in terms of earlier ones.
 		ectx := new_clone(ctx^)
 		ectx.scope = new_clone(Scope{parent = ctx.scope})
-		for f in x.fields {
-			id: ^ast.Ident
-			#partial switch y in f.derived {
-			case ^ast.Ident: id = y
-			case ^ast.Field_Value:
-				id, _ = y.field.derived.(^ast.Ident)
+		for f in nodes(ctx, x.fields) {
+			member := name_of(ctx, f)
+			if y, valued := data(ctx, f).(tree.Field_Value); valued {
+				member = name_of(ctx, y.field)
 				v := check_expr(ectx, y.value, t_int)
 				if v.kind == .Const_Int { next = v.int_val } else if v.kind != .Invalid { err(ctx, y.value, "E0435", "enum values must be integer constants", "") }
 			}
-			if id == nil { continue }
-			seen_name(ctx, &seen, id.name, tree.node_span(ctx.file, f))
+			if member == "" { continue }
+			seen_name(ctx, &seen, member, span_of(ctx, f))
 			if !fits(next, t) { err(ctx, f, "E0308", fmt.aprintf("enum value %d does not fit its backing type", next), "") }
-			append(&members, Enum_Member{id.name, next})
+			append(&members, Enum_Member{member, next})
 			value := new_clone(Expr{kind = .Const_Int, type = t_untyped_int, int_val = next})
-			ectx.scope.names[id.name] = new_clone(Entity{kind = .Const, name = id.name, type = value.type, value = value, state = .Resolved})
+			ectx.scope.names[member] = new_clone(Entity{kind = .Const, name = member, type = value.type, value = value, state = .Resolved})
 			next += 1
 		}
 		t.members = members[:]
-	case ^ast.Distinct_Type:
+	case tree.Distinct_Type:
 		unsupported(ctx, n, "`distinct`")
 		e.type = t_invalid
 	case: e.type = resolve_type(ctx, n)
@@ -848,48 +844,38 @@ reject_infinite :: proc(ctx: ^Ctx, e: ^Entity, t: ^Type) {
 }
 
 @(private)
-resolve_signature :: proc(ctx: ^Ctx, n: ^ast.Proc_Type) -> ^Type {
+resolve_signature :: proc(ctx: ^Ctx, n: Node_Id, x: tree.Proc_Type) -> ^Type {
 	params: [dynamic]Param
-	if n.params != nil {
-		for f in n.params.list {
-			type_mode: tree.Annotation
-			typed := false
-			if f.type != nil { type_mode, typed = ctx.file.annotations.modes[f.type.pos.offset] }
-			t: ^Type
-			if f.type != nil {
-				if poly_name_only(f) {
-					// `$T: typeid` binds a type and passes nothing at run time.
-					continue
-				}
-				for name in f.names {
-					if _, poly := name.derived.(^ast.Poly_Type); poly { unsupported(ctx, name, "compile-time value parameters") }
-				}
-				t = resolve_type(ctx, strip_poly(f.type))
-			} else {
-				v := check_expr(ctx, f.default_value)
-				t = default_type(v.type)
+	for field in nodes(ctx, x.params) {
+		f := data(ctx, field).(tree.Field)
+		if poly_name_only(ctx, f) { continue } // `$T: typeid` binds a type and passes nothing at run time
+		names := nodes(ctx, f.names)
+		type_mode, typed := tree.mode_at(ctx.file, f.type)
+		t: ^Type
+		if f.type != 0 {
+			for name in names {
+				if _, poly := data(ctx, name).(tree.Poly_Type); poly { unsupported(ctx, name, "compile-time value parameters") }
 			}
-			if t.kind == .Void { t = t_invalid }
-			for i in 0..<max(1, len(f.names)) {
-				name: ^ast.Expr = f.names[i] if i < len(f.names) else f.type
-				p := Param{type = t, default = f.default_value, span = tree.node_span(ctx.file, name)}
-				if i >= len(f.names) {
-					if typed { p.mode = type_mode.mode }
-					append(&params, p)
-					continue
-				}
-				if id, ok := name.derived.(^ast.Ident); ok { p.name = id.name }
-				if typed { p.mode = type_mode.mode }
-				if a, ok := tree.mode_at(ctx.file, name); ok && !(typed && name.pos.offset == f.type.pos.offset) {
-					if typed { error(ctx.c.sink, "E0308", a.span, "parameter mode given twice", "") }
-					p.mode = a.mode
-				}
-				append(&params, p)
+			// `$T` in a parameter's type means the bound `T` once the environment is known.
+			binding := ctx.binding
+			ctx.binding = true
+			t = resolve_type(ctx, f.type)
+			ctx.binding = binding
+		} else {
+			t = default_type(check_expr(ctx, f.default_value).type)
+		}
+		if t.kind == .Void { t = t_invalid }
+		if len(names) == 0 { append(&params, Param{type = t, default = f.default_value, span = span_of(ctx, f.type), mode = type_mode.mode}) }
+		for at in names {
+			p := Param{name = name_of(ctx, at), type = t, default = f.default_value, span = span_of(ctx, at), mode = type_mode.mode}
+			if a, ok := tree.mode_at(ctx.file, at); ok && !(typed && p.span.start == span_of(ctx, f.type).start) {
+				if typed { error(ctx.c.sink, "E0308", a.span, "parameter mode given twice", "") }
+				p.mode = a.mode
 			}
-			if .Ellipsis in f.flags || .C_Vararg in f.flags { unsupported(ctx, f, "variadic parameters") }
+			append(&params, p)
 		}
 	}
-	result := resolve_results(ctx, n)
+	result := resolve_results(ctx, x)
 	if ctx.foreign_sig {
 		for &p in params {
 			why := foreign_mismatch(p.type)
@@ -900,7 +886,7 @@ resolve_signature :: proc(ctx: ^Ctx, n: ^ast.Proc_Type) -> ^Type {
 			if !is_scalar(p.type) { p.mode = .Sink }
 		}
 		why := "C cannot return arrays" if result.kind == .Array else "" if result.kind == .Void else foreign_mismatch(result)
-		if why != "" { help(error(ctx.c.sink, "E0308", tree.node_span(ctx.file, n), fmt.aprintf("`%s` cannot be returned from C", result.name), "has no C counterpart"), why) }
+		if why != "" { help(error(ctx.c.sink, "E0308", span_of(ctx, n), fmt.aprintf("`%s` cannot be returned from C", result.name), "has no C counterpart"), why) }
 	}
 	return proc_type(params[:], result)
 }
@@ -921,58 +907,24 @@ check_by_value :: proc(c: ^Checker, e: ^Entity, t: ^Type, span: Span) {
 }
 
 @(private)
-resolve_results :: proc(ctx: ^Ctx, n: ^ast.Proc_Type) -> ^Type {
-	if n.results == nil { return t_void }
+resolve_results :: proc(ctx: ^Ctx, x: tree.Proc_Type) -> ^Type {
 	types: [dynamic]^Type
-	for f in n.results.list {
-		if f.type == nil { unsupported(ctx, f, "results without a type"); return t_invalid }
+	for id in nodes(ctx, x.results) {
+		f := data(ctx, id).(tree.Field)
+		if f.type == 0 { unsupported(ctx, id, "results without a type"); return t_invalid }
 		t := resolve_type(ctx, f.type)
 		if t.kind == .Invalid { return t_invalid }
-		for _ in 0..<max(1, len(f.names)) { append(&types, t) }
+		for _ in 0..<max(1, int(f.names.count)) { append(&types, t) }
 	}
 	if len(types) == 0 { return t_void }
 	return types[0] if len(types) == 1 else tuple_of(types[:])
 }
 
 @(private)
-poly_name_only :: proc(f: ^ast.Field) -> bool {
-	if f.type == nil { return false }
-	if _, ok := f.type.derived.(^ast.Typeid_Type); !ok { return false }
-	for n in f.names { if _, ok := n.derived.(^ast.Poly_Type); ok { return true } }
+poly_name_only :: proc(ctx: ^Ctx, f: tree.Field) -> bool {
+	if _, ok := data(ctx, f.type).(tree.Typeid_Type); !ok { return false }
+	for n in nodes(ctx, f.names) { if _, ok := data(ctx, n).(tree.Poly_Type); ok { return true } }
 	return false
-}
-
-// `$T` in a parameter's type means the bound `T` once the environment is known.
-@(private)
-strip_poly :: proc(e: ^ast.Expr) -> ^ast.Expr {
-	#partial switch x in e.derived {
-	case ^ast.Poly_Type: return x.type
-	case ^ast.Array_Type:
-		y := new_clone(x^); y.elem = strip_poly(x.elem); y.derived = y; y.derived_expr = y; return y
-	case ^ast.Dynamic_Array_Type:
-		y := new_clone(x^); y.elem = strip_poly(x.elem); y.derived = y; y.derived_expr = y; return y
-	case ^ast.Pointer_Type:
-		y := new_clone(x^); y.elem = strip_poly(x.elem); y.derived = y; y.derived_expr = y; return y
-	case ^ast.Call_Expr:
-		y := new_clone(x^)
-		y.args = slice.clone(x.args)
-		for &a in y.args { a = strip_poly(a) }
-		y.derived = y; y.derived_expr = y
-		return y
-	case ^ast.Proc_Type:
-		y := new_clone(x^)
-		strip_list :: proc(l: ^ast.Field_List) -> ^ast.Field_List {
-			if l == nil { return nil }
-			m := new_clone(l^)
-			m.list = slice.clone(l.list)
-			for &f in m.list { g := new_clone(f^); if f.type != nil { g.type = strip_poly(f.type) }; f = g }
-			return m
-		}
-		y.params, y.results, y.generic = strip_list(x.params), strip_list(x.results), false
-		y.derived = y; y.derived_expr = y
-		return y
-	}
-	return e
 }
 
 @(private)

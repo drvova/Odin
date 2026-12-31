@@ -1,9 +1,9 @@
 package sema
 
-import "core:odin/ast"
-import "core:odin/tokenizer"
+import "tree"
 
-Op :: tokenizer.Token_Kind
+Op      :: tree.Op
+op_text :: tree.op_text
 
 Expr_Kind :: enum {
 	Invalid,
@@ -115,7 +115,7 @@ Proc_Inst :: struct {
 	cname:      string,
 	type:       ^Type,
 	env:        map[string]^Type,
-	lit:        ^ast.Proc_Lit,
+	lit:        tree.Proc_Lit,
 	outer:      ^Ctx,
 	params:     []^Local,
 	results:    []^Local, // named results
@@ -131,5 +131,3 @@ Proc_Inst :: struct {
 	checked:    bool,
 	deps:       [dynamic]^Proc_Inst, // generic instances the body uses
 }
-
-op_text :: proc(op: Op) -> string { return tokenizer.tokens[op] }

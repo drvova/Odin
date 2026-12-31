@@ -1,23 +1,22 @@
 package sema
 
 import "core:fmt"
-import "core:odin/ast"
 import "core:strings"
 import "tree"
 
 // One argument slot of a declared procedure, `$T: typeid` parameters included.
 @(private)
 Slot :: struct {
-	node:    ^ast.Expr, // the name
+	node:    Node_Id, // the name
 	name:    string,
 	binds:   string, // the `$T` this slot binds, or ""
-	type:    ^ast.Expr,
-	default: ^ast.Expr,
+	type:    Node_Id, // its mode aside
+	default: Node_Id,
 }
 
 @(private)
 Call_Arg :: struct {
-	node:   ^ast.Expr, // without the mode
+	node:   Node_Id, // without the mode
 	mode:   Mode,
 	span:   Span,
 	is_ref: bool,      // spelled `&x`
@@ -27,34 +26,35 @@ Call_Arg :: struct {
 // the offset keeps that part from being mistaken for a stray annotation.
 
 @(private)
-call_arg :: proc(ctx: ^Ctx, n: ^ast.Expr) -> Call_Arg {
-	a := Call_Arg{node = n, span = tree.node_span(ctx.file, n)}
+call_arg :: proc(ctx: ^Ctx, n: Node_Id) -> Call_Arg {
+	a := Call_Arg{node = n, span = span_of(ctx, n)}
 	if m, ok := tree.mode_at(ctx.file, n); ok {
 		a.mode = m.mode
+		ctx.file.annotations.arguments[a.span.start] = true
 		a.span.start = m.span.start
-		ctx.file.annotations.arguments[n.pos.offset] = true
-	} else if u, is_unary := n.derived.(^ast.Unary_Expr); is_unary && u.op.kind == .And {
+	} else if u, is_unary := data(ctx, n).(tree.Unary_Expr); is_unary && u.op == .And {
 		a.is_ref = true
 	}
 	return a
 }
 
 @(private)
-check_call :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, hint: ^Type) -> ^Expr {
-	if n.ellipsis.kind != .Invalid { unsupported(ctx, n, "spreading a slice into arguments"); return bad(ctx, n) }
-	if is_type(ctx, n.expr) {
-		t := resolve_type(ctx, n.expr)
-		if len(n.args) != 1 {
+check_call :: proc(ctx: ^Ctx, n: Node_Id, call: tree.Call_Expr, hint: ^Type) -> ^Expr {
+	given := nodes(ctx, call.args)
+	if call.spread { unsupported(ctx, n, "spreading a slice into arguments"); return bad(ctx, n) }
+	if is_type(ctx, call.expr) {
+		t := resolve_type(ctx, call.expr)
+		if len(given) != 1 {
 			if t.kind != .Invalid { err(ctx, n, "E0061", fmt.aprintf("conversion to `%s` takes one value", t.name), "") }
 			return bad(ctx, n)
 		}
-		return check_cast(ctx, n, check_expr(ctx, n.args[0], t), t)
+		return check_cast(ctx, n, check_expr(ctx, given[0], t), t)
 	}
-	e := entity_of(ctx, n.expr)
-	if e != nil && e.kind == .Builtin { return check_builtin(ctx, n, e, hint) }
+	e := entity_of(ctx, call.expr)
+	if e != nil && e.kind == .Builtin { return check_builtin(ctx, n, given, e, hint) }
 	if e != nil && e.kind == .Proc {
-		slots := slots_of(e.lit.type)
-		bound := bind_arguments(ctx, n, e, slots)
+		slots := slots_of(e.ctx, signature(e.ctx, e.lit))
+		bound := bind_arguments(ctx, n, given, e, slots)
 		if bound == nil { return bad(ctx, n) }
 		inst := e.inst
 		if e.generic {
@@ -65,39 +65,39 @@ check_call :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, hint: ^Type) -> ^Expr {
 			inst = e.inst
 		}
 		if inst.is_foreign && !need_unsafe(ctx, n, fmt.aprintf("call to foreign procedure `%s`", e.name), "C code is outside the compiler's guarantees") { return bad(ctx, n) }
-		callee := new_clone(Expr{kind = .Proc, type = inst.type, span = tree.node_span(ctx.file, n.expr), inst = inst})
-		values: [dynamic]^ast.Expr
+		callee := new_clone(Expr{kind = .Proc, type = inst.type, span = span_of(ctx, call.expr), inst = inst})
+		values: [dynamic]Node_Id
 		// Procedures with equal signatures share one type, so names and defaults come from the declaration.
 		params: [dynamic]Param
 		for s, i in slots {
 			if s.binds != "" { continue }
 			p := inst.type.params[len(params)]
 			p.default = s.default
-			if s.node != nil { p.span = tree.node_span(e.ctx.file, s.node) }
+			if s.node != 0 { p.span = span_of(e.ctx, s.node) }
 			append(&params, p)
 			append(&values, bound[i])
 		}
 		return finish_call(ctx, n, callee, params[:], values[:], e, inst.env)
 	}
-	callee := check_expr(ctx, n.expr)
+	callee := check_expr(ctx, call.expr)
 	if callee.kind == .Invalid { return callee }
 	if callee.type.kind != .Proc {
-		err(ctx, n.expr, "E0618", fmt.aprintf("`%s` is not callable", callee.type.name), "not a procedure")
+		err(ctx, call.expr, "E0618", fmt.aprintf("`%s` is not callable", callee.type.name), "not a procedure")
 		return bad(ctx, n)
 	}
-	if len(n.args) != len(callee.type.params) {
-		err(ctx, n, "E0061", fmt.aprintf("this procedure takes %d arguments, but %d were given", len(callee.type.params), len(n.args)), "")
+	if len(given) != len(callee.type.params) {
+		err(ctx, n, "E0061", fmt.aprintf("this procedure takes %d arguments, but %d were given", len(callee.type.params), len(given)), "")
 		return bad(ctx, n)
 	}
-	return finish_call(ctx, n, callee, callee.type.params, n.args, nil, nil)
+	return finish_call(ctx, n, callee, callee.type.params, given, nil, nil)
 }
 
 @(private)
-finish_call :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, callee: ^Expr, params: []Param, values: []^ast.Expr, e: ^Entity, env: map[string]^Type) -> ^Expr {
+finish_call :: proc(ctx: ^Ctx, n: Node_Id, callee: ^Expr, params: []Param, values: []Node_Id, e: ^Entity, env: map[string]^Type) -> ^Expr {
 	args := make([]Arg, len(values))
 	ok := true
 	for p, i in params {
-		if values[i] == nil {
+		if values[i] == 0 {
 			// A default value belongs to the callee's scope.
 			dctx := new_clone(e.ctx^)
 			dctx.env, dctx.inst, dctx.owner = env, ctx.inst, callee.inst.cname
@@ -111,7 +111,7 @@ finish_call :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, callee: ^Expr, params: []Param
 		ok &&= args[i].expr.kind != .Invalid
 	}
 	if !ok { return bad(ctx, n) }
-	return new_clone(Expr{kind = .Call, type = callee.type.result, span = tree.node_span(ctx.file, n), a = callee, args = args})
+	return new_clone(Expr{kind = .Call, type = callee.type.result, span = span_of(ctx, n), a = callee, args = args})
 }
 
 @(private)
@@ -137,7 +137,7 @@ check_argument :: proc(ctx: ^Ctx, p: Param, a: Call_Arg, e: ^Entity) -> Arg {
 	// `&x` is accepted as another spelling of `inout x`.
 	if a.is_ref && p.mode == .Inout {
 		a.mode = .Inout
-		a.node = a.node.derived.(^ast.Unary_Expr).expr
+		a.node = data(ctx, a.node).(tree.Unary_Expr).expr
 	}
 	x := check_operand(ctx, a.node, p.type)
 	if x.kind == .Invalid { return {expr = x} }
@@ -174,16 +174,16 @@ check_argument :: proc(ctx: ^Ctx, p: Param, a: Call_Arg, e: ^Entity) -> Arg {
 }
 
 @(private)
-slots_of :: proc(t: ^ast.Proc_Type) -> []Slot {
+slots_of :: proc(ctx: ^Ctx, t: tree.Proc_Type) -> []Slot {
 	out: [dynamic]Slot
-	if t.params == nil { return nil }
-	for f in t.params.list {
-		if len(f.names) == 0 { append(&out, Slot{type = f.type, default = f.default_value}) }
-		for name in f.names {
+	for id in nodes(ctx, t.params) {
+		f := data(ctx, id).(tree.Field)
+		if f.names.count == 0 { append(&out, Slot{type = f.type, default = f.default_value}) }
+		for name in nodes(ctx, f.names) {
 			s := Slot{node = name, type = f.type, default = f.default_value}
-			#partial switch x in name.derived {
-			case ^ast.Ident: s.name = x.name
-			case ^ast.Poly_Type: s.name = x.type.name; s.binds = x.type.name
+			#partial switch x in data(ctx, name) {
+			case tree.Ident: s.name = x.name
+			case tree.Poly_Type: s.name, s.binds = x.name, x.name
 			}
 			append(&out, s)
 		}
@@ -192,18 +192,18 @@ slots_of :: proc(t: ^ast.Proc_Type) -> []Slot {
 }
 
 @(private)
-bind_arguments :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, e: ^Entity, slots: []Slot) -> []^ast.Expr {
-	out := make([]^ast.Expr, len(slots)+1)
-	wrong_count :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, e: ^Entity, want: int) {
-		label(err(ctx, n, "E0061", fmt.aprintf("`%s` takes %d argument%s, but %d %s given", e.name, want, "" if want == 1 else "s", len(n.args), "was" if len(n.args) == 1 else "were"), ""), e.span, "declared here")
+bind_arguments :: proc(ctx: ^Ctx, n: Node_Id, given: []Node_Id, e: ^Entity, slots: []Slot) -> []Node_Id {
+	out := make([]Node_Id, len(slots)+1)
+	wrong_count :: proc(ctx: ^Ctx, n: Node_Id, given: []Node_Id, e: ^Entity, want: int) {
+		label(err(ctx, n, "E0061", fmt.aprintf("`%s` takes %d argument%s, but %d %s given", e.name, want, "" if want == 1 else "s", len(given), "was" if len(given) == 1 else "were"), ""), e.span, "declared here")
 	}
 	next := 0
-	for arg in n.args {
-		if fv, named := arg.derived.(^ast.Field_Value); named {
-			id, _ := fv.field.derived.(^ast.Ident)
+	for arg in given {
+		if fv, named := data(ctx, arg).(tree.Field_Value); named {
+			name := name_of(ctx, fv.field)
 			at := -1
-			for s, i in slots { if id != nil && s.name == id.name { at = i } }
-			if at < 0 || out[at] != nil {
+			for s, i in slots { if name != "" && s.name == name { at = i } }
+			if at < 0 || out[at] != 0 {
 				err(ctx, fv.field, "E0061", fmt.aprintf("`%s` has no such parameter, or it was given twice", e.name), "")
 				return nil
 			}
@@ -211,15 +211,15 @@ bind_arguments :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, e: ^Entity, slots: []Slot) 
 			continue
 		}
 		if next >= len(slots) {
-			wrong_count(ctx, n, e, len(slots))
+			wrong_count(ctx, n, given, e, len(slots))
 			return nil
 		}
 		out[next] = arg
 		next += 1
 	}
 	for s, i in slots {
-		if out[i] == nil && s.default == nil {
-			wrong_count(ctx, n, e, len(slots))
+		if out[i] == 0 && s.default == 0 {
+			wrong_count(ctx, n, given, e, len(slots))
 			return nil
 		}
 	}
@@ -229,14 +229,13 @@ bind_arguments :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, e: ^Entity, slots: []Slot) 
 // Generics: one checked instance per distinct set of type arguments.
 
 @(private)
-instantiate_proc :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, e: ^Entity, slots: []Slot, bound: []^ast.Expr) -> ^Proc_Inst {
+instantiate_proc :: proc(ctx: ^Ctx, n: Node_Id, e: ^Entity, slots: []Slot, bound: []Node_Id) -> ^Proc_Inst {
 	env: map[string]^Type
 	for k, v in e.ctx.env { env[k] = v }
 	order: [dynamic]string
 	for s, i in slots {
 		if s.binds != "" {
-			is_typeid := false
-			if s.type != nil { _, is_typeid = s.type.derived.(^ast.Typeid_Type) }
+			_, is_typeid := data(e.ctx, s.type).(tree.Typeid_Type)
 			if !is_typeid { unsupported(ctx, n, "compile-time value parameters"); return nil }
 			t := resolve_type(ctx, bound[i])
 			if t.kind == .Invalid { return nil }
@@ -244,14 +243,14 @@ instantiate_proc :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, e: ^Entity, slots: []Slot
 			append(&order, s.binds)
 			continue
 		}
-		if s.type == nil || bound[i] == nil || !is_generic_type(s.type) { continue }
+		if s.type == 0 || bound[i] == 0 || !is_generic_type(e.ctx, s.type) { continue }
 		a := call_arg(ctx, bound[i])
 		node := a.node
-		if a.is_ref && slot_mode(e.ctx, s) == .Inout { node = node.derived.(^ast.Unary_Expr).expr }
+		if a.is_ref && slot_mode(e.ctx, s) == .Inout { node = data(ctx, node).(tree.Unary_Expr).expr }
 		x := check_operand(ctx, node, nil)
 		if x.kind == .Invalid { return nil }
 		if !infer(e.ctx, &env, &order, s.type, default_type(x.type)) {
-			label(error(ctx.c.sink, "E0308", x.span, fmt.aprintf("argument of type `%s` does not match this generic parameter", x.type.name), "no `$T` makes the types equal"), tree.node_span(e.ctx.file, s.type), "parameter type")
+			label(error(ctx.c.sink, "E0308", x.span, fmt.aprintf("argument of type `%s` does not match this generic parameter", x.type.name), "no `$T` makes the types equal"), span_of(e.ctx, s.type), "parameter type")
 			return nil
 		}
 	}
@@ -274,7 +273,7 @@ instantiate_proc :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, e: ^Entity, slots: []Slot
 	sctx := new_clone(e.ctx^)
 	sctx.env = env
 	before := error_count(ctx.c.sink)
-	t := resolve_signature(sctx, e.lit.type)
+	t := resolve_signature(sctx, e.lit.type, signature(sctx, e.lit))
 	if error_count(ctx.c.sink) > before { return nil }
 	inst := new_clone(Proc_Inst{entity = e, pkg = e.pkg, name = fmt.aprintf("%s(%s)", e.name, strings.join(names, ", ")), cname = cname, type = t, env = env, lit = e.lit, outer = e.ctx, span = e.span, generic = true, depth = depth})
 	ctx.c.instances[cname] = inst
@@ -285,21 +284,21 @@ instantiate_proc :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, e: ^Entity, slots: []Slot
 // The mode a parameter is declared with, before or after its colon.
 @(private)
 slot_mode :: proc(ctx: ^Ctx, s: Slot) -> Mode {
-	if s.type != nil { if a, ok := ctx.file.annotations.modes[s.type.pos.offset]; ok { return a.mode } }
-	if s.node != nil { if a, ok := tree.mode_at(ctx.file, s.node); ok { return a.mode } }
+	if s.type != 0 { if a, ok := tree.mode_at(ctx.file, s.type); ok { return a.mode } }
+	if s.node != 0 { if a, ok := tree.mode_at(ctx.file, s.node); ok { return a.mode } }
 	return .None
 }
 
 @(private)
-is_generic_type :: proc(e: ^ast.Expr) -> bool {
-	#partial switch x in e.derived {
-	case ^ast.Poly_Type: return true
-	case ^ast.Array_Type: return is_generic_type(x.elem)
-	case ^ast.Dynamic_Array_Type: return is_generic_type(x.elem)
-	case ^ast.Pointer_Type: return is_generic_type(x.elem)
-	case ^ast.Multi_Pointer_Type: return is_generic_type(x.elem)
-	case ^ast.Call_Expr: for a in x.args { if is_generic_type(a) { return true } }
-	case ^ast.Proc_Type: return is_generic(x)
+is_generic_type :: proc(ctx: ^Ctx, e: Node_Id) -> bool {
+	#partial switch x in data(ctx, e) {
+	case tree.Poly_Type: return true
+	case tree.Array_Type: return is_generic_type(ctx, x.elem)
+	case tree.Dynamic_Array_Type: return is_generic_type(ctx, x.elem)
+	case tree.Pointer_Type: return is_generic_type(ctx, x.elem)
+	case tree.Multi_Pointer_Type: return is_generic_type(ctx, x.elem)
+	case tree.Call_Expr: for a in nodes(ctx, x.args) { if is_generic_type(ctx, a) { return true } }
+	case tree.Proc_Type: return is_generic(ctx, x)
 	}
 	return false
 }
@@ -307,29 +306,29 @@ is_generic_type :: proc(e: ^ast.Expr) -> bool {
 // Matches the shape of a parameter type against an argument type, binding each `$T` it meets.
 // Parts without a `$T` are not compared here; the ordinary argument check does that afterwards.
 @(private)
-infer :: proc(ctx: ^Ctx, env: ^map[string]^Type, order: ^[dynamic]string, pattern: ^ast.Expr, t: ^Type) -> bool {
-	#partial switch p in pattern.derived {
-	case ^ast.Poly_Type:
+infer :: proc(ctx: ^Ctx, env: ^map[string]^Type, order: ^[dynamic]string, pattern: Node_Id, t: ^Type) -> bool {
+	#partial switch p in data(ctx, pattern) {
+	case tree.Poly_Type:
 		if t.kind == .Invalid || t.kind == .Void || is_untyped(t) { return false }
-		if old, ok := env[p.type.name]; ok { return old == t }
-		env[p.type.name] = t
-		append(order, p.type.name)
-		return p.specialization == nil || infer(ctx, env, order, p.specialization, t)
-	case ^ast.Array_Type:
-		if p.len == nil { return t.kind == .Slice && infer(ctx, env, order, p.elem, t.elem) }
+		if old, ok := env[p.name]; ok { return old == t }
+		env[p.name] = t
+		append(order, p.name)
+		return p.specialization == 0 || infer(ctx, env, order, p.specialization, t)
+	case tree.Array_Type:
+		if p.len == 0 { return t.kind == .Slice && infer(ctx, env, order, p.elem, t.elem) }
 		return t.kind == .Array && infer(ctx, env, order, p.elem, t.elem)
-	case ^ast.Dynamic_Array_Type: return t.kind == .Dynamic && infer(ctx, env, order, p.elem, t.elem)
-	case ^ast.Pointer_Type:       return t.kind == .Pointer && infer(ctx, env, order, p.elem, t.elem)
-	case ^ast.Multi_Pointer_Type: return t.kind == .Multi_Pointer && infer(ctx, env, order, p.elem, t.elem)
-	case ^ast.Call_Expr:
+	case tree.Dynamic_Array_Type: return t.kind == .Dynamic && infer(ctx, env, order, p.elem, t.elem)
+	case tree.Pointer_Type:       return t.kind == .Pointer && infer(ctx, env, order, p.elem, t.elem)
+	case tree.Multi_Pointer_Type: return t.kind == .Multi_Pointer && infer(ctx, env, order, p.elem, t.elem)
+	case tree.Call_Expr:
 		e := entity_of(ctx, p.expr, true)
-		if e == nil || t.kind != .Struct || t.entity == nil || origin(t.entity) != origin(e) || len(t.args) != len(p.args) { return false }
-		for a, i in p.args { if !infer(ctx, env, order, a, t.args[i]) { return false } }
-	case ^ast.Proc_Type:
-		slots := slots_of(p)
+		if e == nil || t.kind != .Struct || t.entity == nil || origin(t.entity) != origin(e) || len(t.args) != int(p.args.count) { return false }
+		for a, i in nodes(ctx, p.args) { if !infer(ctx, env, order, a, t.args[i]) { return false } }
+	case tree.Proc_Type:
+		slots := slots_of(ctx, p)
 		if t.kind != .Proc || len(slots) != len(t.params) { return false }
-		for s, i in slots { if s.type != nil && !infer(ctx, env, order, s.type, t.params[i].type) { return false } }
-		if p.results != nil && len(p.results.list) == 1 { return infer(ctx, env, order, p.results.list[0].type, t.result) }
+		for s, i in slots { if s.type != 0 && !infer(ctx, env, order, s.type, t.params[i].type) { return false } }
+		if p.results.count == 1 { return infer(ctx, env, order, data(ctx, nodes(ctx, p.results)[0]).(tree.Field).type, t.result) }
 	}
 	return true
 }
@@ -342,26 +341,27 @@ origin :: proc(e: ^Entity) -> ^Entity {
 }
 
 @(private)
-instantiate_struct :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, alias: ^Entity) -> ^Type {
+instantiate_struct :: proc(ctx: ^Ctx, n: Node_Id, given: []Node_Id, alias: ^Entity) -> ^Type {
 	e := origin(alias)
-	x := e.expr.derived.(^ast.Struct_Type)
+	x := data(e.ctx, e.expr).(tree.Struct_Type)
 	names: [dynamic]string
-	for f in x.poly_params.list {
-		for name in f.names {
-			p, ok := name.derived.(^ast.Poly_Type)
-			_, is_typeid := f.type.derived.(^ast.Typeid_Type)
+	for id in nodes(e.ctx, x.poly_params) {
+		f := data(e.ctx, id).(tree.Field)
+		for name in nodes(e.ctx, f.names) {
+			p, ok := data(e.ctx, name).(tree.Poly_Type)
+			_, is_typeid := data(e.ctx, f.type).(tree.Typeid_Type)
 			if !ok || !is_typeid { unsupported(ctx, n, "struct parameters other than `$T: typeid`"); return t_invalid }
-			append(&names, p.type.name)
+			append(&names, p.name)
 		}
 	}
-	if len(names) != len(n.args) {
-		label(err(ctx, n, "E0107", fmt.aprintf("`%s` takes %d type arguments, but %d were given", e.name, len(names), len(n.args)), ""), e.span, "declared here")
+	if len(names) != len(given) {
+		label(err(ctx, n, "E0107", fmt.aprintf("`%s` takes %d type arguments, but %d were given", e.name, len(names), len(given)), ""), e.span, "declared here")
 		return t_invalid
 	}
 	env: map[string]^Type
 	args := make([]^Type, len(names))
 	shown := make([]string, len(names))
-	for a, i in n.args {
+	for a, i in given {
 		args[i] = resolve_type(ctx, a)
 		if args[i].kind == .Invalid { return t_invalid }
 		env[names[i]], shown[i] = args[i], args[i].name
@@ -386,21 +386,21 @@ instantiate_struct :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, alias: ^Entity) -> ^Typ
 // Builtins.
 
 @(private)
-check_builtin :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, e: ^Entity, hint: ^Type) -> ^Expr {
-	span := tree.node_span(ctx.file, n)
+check_builtin :: proc(ctx: ^Ctx, n: Node_Id, given: []Node_Id, e: ^Entity, hint: ^Type) -> ^Expr {
+	span := span_of(ctx, n)
 	b := e.builtin
-	count :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, name: string, lo, hi: int) -> bool {
-		if len(n.args) >= lo && len(n.args) <= hi { return true }
+	count :: proc(ctx: ^Ctx, n: Node_Id, given: []Node_Id, name: string, lo, hi: int) -> bool {
+		if len(given) >= lo && len(given) <= hi { return true }
 		err(ctx, n, "E0061", fmt.aprintf("wrong number of arguments to `%s`", name), fmt.aprintf("takes %d", lo) if lo == hi else fmt.aprintf("takes %d to %d", lo, hi))
 		return false
 	}
-	for a in n.args { if _, named := a.derived.(^ast.Field_Value); named { unsupported(ctx, a, "named arguments to built-in procedures"); return bad(ctx, n) } }
+	for a in given { if _, named := data(ctx, a).(tree.Field_Value); named { unsupported(ctx, a, "named arguments to built-in procedures"); return bad(ctx, n) } }
 	make_expr :: proc(b: Builtin, t: ^Type, span: Span, args: ..Arg) -> ^Expr {
 		list := make([]Arg, len(args))
 		copy(list, args)
 		return new_clone(Expr{kind = .Builtin, builtin = b, type = t, span = span, args = list})
 	}
-	borrow :: proc(ctx: ^Ctx, n: ^ast.Expr) -> Arg {
+	borrow :: proc(ctx: ^Ctx, n: Node_Id) -> Arg {
 		a := call_arg(ctx, n)
 		x := check_operand(ctx, a.node, nil)
 		if x.kind != .Invalid && a.mode != .None && a.mode != .In {
@@ -410,9 +410,9 @@ check_builtin :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, e: ^Entity, hint: ^Type) -> 
 		return {expr = x, mode = a.mode, span = a.span}
 	}
 	// The receiver of append, pop and clear.
-	receiver :: proc(ctx: ^Ctx, n: ^ast.Expr, name: string) -> Arg {
+	receiver :: proc(ctx: ^Ctx, n: Node_Id, name: string) -> Arg {
 		a := call_arg(ctx, n)
-		if a.is_ref { a.mode, a.node = .Inout, a.node.derived.(^ast.Unary_Expr).expr }
+		if a.is_ref { a.mode, a.node = .Inout, data(ctx, a.node).(tree.Unary_Expr).expr }
 		x := check_operand(ctx, a.node, nil)
 		if x.kind == .Invalid { return {expr = x} }
 		if a.mode != .Inout {
@@ -429,8 +429,8 @@ check_builtin :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, e: ^Entity, hint: ^Type) -> 
 
 	#partial switch b {
 	case .Len, .Cap:
-		if !count(ctx, n, e.name, 1, 1) { return bad(ctx, n) }
-		a := borrow(ctx, n.args[0])
+		if !count(ctx, n, given, e.name, 1, 1) { return bad(ctx, n) }
+		a := borrow(ctx, given[0])
 		if a.expr.kind == .Invalid { return a.expr }
 		if a.expr.type.kind == .Array { return new_clone(Expr{kind = .Const_Int, type = t_int, span = span, int_val = i128(a.expr.type.count)}) }
 		if a.expr.kind == .Const_String && b == .Len { return new_clone(Expr{kind = .Const_Int, type = t_int, span = span, int_val = i128(len(a.expr.str_val))}) }
@@ -440,23 +440,23 @@ check_builtin :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, e: ^Entity, hint: ^Type) -> 
 		}
 		err(ctx, n, "E0308", fmt.aprintf("`%s` does not apply to `%s`", e.name, a.expr.type.name), "")
 	case .Append:
-		if !count(ctx, n, e.name, 2, 1<<20) { return bad(ctx, n) }
-		args := make([]Arg, len(n.args))
-		args[0] = receiver(ctx, n.args[0], e.name)
+		if !count(ctx, n, given, e.name, 2, 1<<20) { return bad(ctx, n) }
+		args := make([]Arg, len(given))
+		args[0] = receiver(ctx, given[0], e.name)
 		if args[0].expr.kind == .Invalid { return args[0].expr }
-		for i in 1..<len(n.args) {
-			args[i] = check_argument(ctx, Param{type = args[0].expr.type.elem, mode = .Sink}, call_arg(ctx, n.args[i]), nil)
+		for i in 1..<len(given) {
+			args[i] = check_argument(ctx, Param{type = args[0].expr.type.elem, mode = .Sink}, call_arg(ctx, given[i]), nil)
 			if args[i].expr.kind == .Invalid { return args[i].expr }
 		}
 		return make_expr(b, t_void, span, ..args)
 	case .Pop, .Clear:
-		if !count(ctx, n, e.name, 1, 1) { return bad(ctx, n) }
-		a := receiver(ctx, n.args[0], e.name)
+		if !count(ctx, n, given, e.name, 1, 1) { return bad(ctx, n) }
+		a := receiver(ctx, given[0], e.name)
 		if a.expr.kind == .Invalid { return a.expr }
 		return make_expr(b, a.expr.type.elem if b == .Pop else t_void, span, a)
 	case .Clone:
-		if !count(ctx, n, e.name, 1, 1) { return bad(ctx, n) }
-		a := borrow(ctx, n.args[0])
+		if !count(ctx, n, given, e.name, 1, 1) { return bad(ctx, n) }
+		a := borrow(ctx, given[0])
 		if a.expr.kind == .Invalid { return a.expr }
 		if a.expr.type.kind != .Dynamic && a.expr.type.kind != .Slice || needs_drop(a.expr.type.elem) {
 			err(ctx, n, "E0308", fmt.aprintf("`clone` does not apply to `%s`", a.expr.type.name), "needs an array or slice of plain values")
@@ -464,27 +464,27 @@ check_builtin :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, e: ^Entity, hint: ^Type) -> 
 		}
 		return make_expr(b, dynamic_of(a.expr.type.elem), span, a)
 	case .Make:
-		if !count(ctx, n, e.name, 1, 3) { return bad(ctx, n) }
-		t := resolve_type(ctx, n.args[0])
+		if !count(ctx, n, given, e.name, 1, 3) { return bad(ctx, n) }
+		t := resolve_type(ctx, given[0])
 		if t.kind == .Invalid { return bad(ctx, n) }
 		if t.kind != .Dynamic {
 			help(err(ctx, n, "E0308", fmt.aprintf("`make` cannot create `%s`", t.name), "slices borrow; they never own memory" if t.kind == .Slice else ""), "use `make([dynamic]T, len)`, which owns its elements")
 			return bad(ctx, n)
 		}
 		args: [dynamic]Arg
-		for a in n.args[1:] {
+		for a in given[1:] {
 			v := check_index_value(ctx, a)
 			if v.kind == .Invalid { return v }
 			append(&args, Arg{expr = v, span = v.span})
 		}
 		return make_expr(b, t, span, ..args[:])
 	case .New:
-		if !need_unsafe(ctx, n, "`new`", "returns an owning raw pointer that nothing will free") || !count(ctx, n, e.name, 1, 1) { return bad(ctx, n) }
-		t := resolve_type(ctx, n.args[0])
+		if !need_unsafe(ctx, n, "`new`", "returns an owning raw pointer that nothing will free") || !count(ctx, n, given, e.name, 1, 1) { return bad(ctx, n) }
+		t := resolve_type(ctx, given[0])
 		return make_expr(b, pointer_to(t), span) if t.kind != .Invalid else bad(ctx, n)
 	case .Delete, .Free:
-		if !count(ctx, n, e.name, 1, 1) { return bad(ctx, n) }
-		a := call_arg(ctx, n.args[0])
+		if !count(ctx, n, given, e.name, 1, 1) { return bad(ctx, n) }
+		a := call_arg(ctx, given[0])
 		x := check_operand(ctx, a.node, nil)
 		if ctx.unsafe == 0 {
 			d := err(ctx, n, "E0133", "manual deallocation is forbidden in safe code", fmt.aprintf("`%s` requires an `unsafe` block", e.name))
@@ -498,8 +498,8 @@ check_builtin :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, e: ^Entity, hint: ^Type) -> 
 		}
 		return make_expr(b, t_void, span, Arg{expr = x, mode = .Sink, span = a.span})
 	case .Raw_Data:
-		if !need_unsafe(ctx, n, "`raw_data`", "returns an untracked pointer") || !count(ctx, n, e.name, 1, 1) { return bad(ctx, n) }
-		a := borrow(ctx, n.args[0])
+		if !need_unsafe(ctx, n, "`raw_data`", "returns an untracked pointer") || !count(ctx, n, given, e.name, 1, 1) { return bad(ctx, n) }
+		a := borrow(ctx, given[0])
 		if a.expr.kind == .Invalid { return a.expr }
 		#partial switch a.expr.type.kind {
 		case .Slice, .Dynamic: return make_expr(b, multi_pointer_to(a.expr.type.elem), span, a)
@@ -507,22 +507,22 @@ check_builtin :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, e: ^Entity, hint: ^Type) -> 
 		}
 		err(ctx, n, "E0308", fmt.aprintf("`raw_data` does not apply to `%s`", a.expr.type.name), "")
 	case .Assert:
-		if !count(ctx, n, e.name, 1, 2) { return bad(ctx, n) }
-		cond := check_condition(ctx, n.args[0])
-		msg := convert(ctx, check_expr(ctx, n.args[1], t_string), t_string) if len(n.args) > 1 else new_clone(Expr{kind = .Const_String, type = t_string, span = span})
+		if !count(ctx, n, given, e.name, 1, 2) { return bad(ctx, n) }
+		cond := check_condition(ctx, given[0])
+		msg := convert(ctx, check_expr(ctx, given[1], t_string), t_string) if len(given) > 1 else new_clone(Expr{kind = .Const_String, type = t_string, span = span})
 		if cond.kind == .Invalid || msg.kind == .Invalid { return bad(ctx, n) }
 		return make_expr(b, t_void, span, Arg{expr = cond}, Arg{expr = msg})
 	case .Panic:
-		if !count(ctx, n, e.name, 1, 1) { return bad(ctx, n) }
-		msg := convert(ctx, check_expr(ctx, n.args[0], t_string), t_string)
+		if !count(ctx, n, given, e.name, 1, 1) { return bad(ctx, n) }
+		msg := convert(ctx, check_expr(ctx, given[0], t_string), t_string)
 		return make_expr(b, t_void, span, Arg{expr = msg}) if msg.kind != .Invalid else msg
 	case .Exit:
-		if !count(ctx, n, e.name, 1, 1) { return bad(ctx, n) }
-		code := convert(ctx, check_expr(ctx, n.args[0], t_int), t_int)
+		if !count(ctx, n, given, e.name, 1, 1) { return bad(ctx, n) }
+		code := convert(ctx, check_expr(ctx, given[0], t_int), t_int)
 		return make_expr(b, t_void, span, Arg{expr = code}) if code.kind != .Invalid else code
 	case .Min, .Max, .Abs:
-		if b != .Abs && len(n.args) == 1 && is_type(ctx, n.args[0]) {
-			t := resolve_type(ctx, n.args[0])
+		if b != .Abs && len(given) == 1 && is_type(ctx, given[0]) {
+			t := resolve_type(ctx, given[0])
 			if t.kind == .Int {
 				lo, hi := int_range(t)
 				return new_clone(Expr{kind = .Const_Int, type = t, span = span, int_val = lo if b == .Min else hi})
@@ -530,9 +530,9 @@ check_builtin :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, e: ^Entity, hint: ^Type) -> 
 			if t.kind != .Invalid { err(ctx, n, "E0308", fmt.aprintf("`%s` of type `%s`", e.name, t.name), "expected an integer type") }
 			return bad(ctx, n)
 		}
-		if !count(ctx, n, e.name, 1 if b == .Abs else 2, 1 if b == .Abs else 2) { return bad(ctx, n) }
-		x := check_expr(ctx, n.args[0], hint)
-		y := check_expr(ctx, n.args[1], hint) if b != .Abs else x
+		if !count(ctx, n, given, e.name, 1 if b == .Abs else 2, 1 if b == .Abs else 2) { return bad(ctx, n) }
+		x := check_expr(ctx, given[0], hint)
+		y := check_expr(ctx, given[1], hint) if b != .Abs else x
 		t := unify_operands(ctx, n, &x, &y)
 		if t.kind == .Invalid { return bad(ctx, n) }
 		constant := (x.kind == .Const_Int || x.kind == .Const_Float) && x.kind == y.kind
@@ -564,23 +564,23 @@ check_builtin :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, e: ^Entity, hint: ^Type) -> 
 			return out
 		}
 		return make_expr(b, t, span, Arg{expr = x}, Arg{expr = y}) if b != .Abs else make_expr(b, t, span, Arg{expr = x})
-	case .Print: return check_print(ctx, n, e.name)
-	case .Spawn: return check_spawn(ctx, n)
+	case .Print: return check_print(ctx, n, given, e.name)
+	case .Spawn: return check_spawn(ctx, n, given)
 	case .Join:
-		if !count(ctx, n, e.name, 1, 1) { return bad(ctx, n) }
-		a := check_argument(ctx, Param{type = t_thread, mode = .Sink}, call_arg(ctx, n.args[0]), nil)
+		if !count(ctx, n, given, e.name, 1, 1) { return bad(ctx, n) }
+		a := check_argument(ctx, Param{type = t_thread, mode = .Sink}, call_arg(ctx, given[0]), nil)
 		return make_expr(b, t_void, span, a) if a.expr.kind != .Invalid else a.expr
 	}
 	return bad(ctx, n)
 }
 
 @(private)
-check_print :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, name: string) -> ^Expr {
+check_print :: proc(ctx: ^Ctx, n: Node_Id, given: []Node_Id, name: string) -> ^Expr {
 	args: [dynamic]Arg
 	piece :: proc(ctx: ^Ctx, args: ^[dynamic]Arg, text: string, span: Span) {
 		if text != "" { append(args, Arg{expr = new_clone(Expr{kind = .Const_String, type = t_string, span = span, str_val = text})}) }
 	}
-	value :: proc(ctx: ^Ctx, args: ^[dynamic]Arg, n: ^ast.Expr, verb: u8 = 'v') -> bool {
+	value :: proc(ctx: ^Ctx, args: ^[dynamic]Arg, n: Node_Id, verb: u8 = 'v') -> bool {
 		a := call_arg(ctx, n)
 		x := check_operand(ctx, a.node, nil)
 		if x.kind == .Invalid { return false }
@@ -611,12 +611,12 @@ check_print :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, name: string) -> ^Expr {
 		append(args, Arg{expr = x, mode = a.mode, span = a.span, verb = verb})
 		return true
 	}
-	span := tree.node_span(ctx.file, n)
+	span := span_of(ctx, n)
 	formatted := strings.contains(name, "printf")
 	if formatted {
-		format := check_expr(ctx, n.args[0], t_string) if len(n.args) > 0 else bad(ctx, n)
+		format := check_expr(ctx, given[0], t_string) if len(given) > 0 else bad(ctx, n)
 		if format.kind != .Const_String {
-			if format.kind != .Invalid || len(n.args) == 0 { err(ctx, n, "E0308", "the format must be a constant string", "needed to check the arguments") }
+			if format.kind != .Invalid || len(given) == 0 { err(ctx, n, "E0308", "the format must be a constant string", "needed to check the arguments") }
 			return bad(ctx, n)
 		}
 		next, start := 1, 0
@@ -630,24 +630,24 @@ check_print :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, name: string) -> ^Expr {
 			switch verb {
 			case '%': piece(ctx, &args, "%", format.span)
 			case 'v', 'd', 's', 'f', 't', 'c':
-				if next >= len(n.args) {
+				if next >= len(given) {
 					err(ctx, n, "E0061", "the format names more values than were given", "missing argument")
 					return bad(ctx, n)
 				}
-				if !value(ctx, &args, n.args[next], verb) { return bad(ctx, n) }
+				if !value(ctx, &args, given[next], verb) { return bad(ctx, n) }
 				next += 1
 			case:
-				unsupported(ctx, n.args[0], "this format verb")
+				unsupported(ctx, given[0], "this format verb")
 				return bad(ctx, n)
 			}
 		}
 		if start <= len(s) { piece(ctx, &args, s[start:], format.span) }
-		if next < len(n.args) {
-			err(ctx, n.args[next], "E0061", "argument is not used by the format", "extra argument")
+		if next < len(given) {
+			err(ctx, given[next], "E0061", "argument is not used by the format", "extra argument")
 			return bad(ctx, n)
 		}
 	} else {
-		for a in n.args { if !value(ctx, &args, a) { return bad(ctx, n) } }
+		for a in given { if !value(ctx, &args, a) { return bad(ctx, n) } }
 	}
 	line := strings.has_suffix(name, "ln")
 	return new_clone(Expr{kind = .Builtin, builtin = .Print, type = t_void, span = span, args = args[:], flag = name[0] == 'e', spaced = !formatted, index = 1 if line else 0})
@@ -655,22 +655,22 @@ check_print :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, name: string) -> ^Expr {
 
 // `thread.spawn(entry, args...)`: everything handed over must be owned by, or copied into, the new thread.
 @(private)
-check_spawn :: proc(ctx: ^Ctx, n: ^ast.Call_Expr) -> ^Expr {
-	if len(n.args) == 0 {
+check_spawn :: proc(ctx: ^Ctx, n: Node_Id, given: []Node_Id) -> ^Expr {
+	if len(given) == 0 {
 		err(ctx, n, "E0061", "`spawn` needs a procedure to run", "")
 		return bad(ctx, n)
 	}
-	entry := check_expr(ctx, n.args[0])
+	entry := check_expr(ctx, given[0])
 	if entry.kind == .Invalid { return entry }
 	if entry.type.kind != .Proc || entry.type.result.kind != .Void {
-		err(ctx, n.args[0], "E0308", fmt.aprintf("a thread runs a procedure without results, found `%s`", entry.type.name), "")
+		err(ctx, given[0], "E0308", fmt.aprintf("a thread runs a procedure without results, found `%s`", entry.type.name), "")
 		return bad(ctx, n)
 	}
-	if len(entry.type.params) != len(n.args)-1 {
-		err(ctx, n, "E0061", fmt.aprintf("the thread's procedure takes %d arguments, but %d were given", len(entry.type.params), len(n.args)-1), "")
+	if len(entry.type.params) != len(given)-1 {
+		err(ctx, n, "E0061", fmt.aprintf("the thread's procedure takes %d arguments, but %d were given", len(entry.type.params), len(given)-1), "")
 		return bad(ctx, n)
 	}
-	args := make([]Arg, len(n.args))
+	args := make([]Arg, len(given))
 	args[0] = {expr = entry, span = entry.span}
 	reject :: proc(ctx: ^Ctx, p: Param, a: Call_Arg, message, why: string) -> ^Expr {
 		d := error(ctx.c.sink, "E0277", a.span, message, why)
@@ -679,7 +679,7 @@ check_spawn :: proc(ctx: ^Ctx, n: ^ast.Call_Expr) -> ^Expr {
 		return new_clone(Expr{kind = .Invalid, type = t_invalid, span = a.span})
 	}
 	for p, i in entry.type.params {
-		a := call_arg(ctx, n.args[i+1])
+		a := call_arg(ctx, given[i+1])
 		if a.mode == .Inout || a.is_ref || p.mode == .Inout {
 			return reject(ctx, p, a, "unsynchronized cross-thread access: `inout` state cannot be shared with a thread", "the spawning thread could access it at the same time")
 		}
@@ -693,5 +693,5 @@ check_spawn :: proc(ctx: ^Ctx, n: ^ast.Call_Expr) -> ^Expr {
 		args[i+1].mode = .Sink
 		if args[i+1].expr.kind == .Invalid { return args[i+1].expr }
 	}
-	return new_clone(Expr{kind = .Builtin, builtin = .Spawn, type = t_thread, span = tree.node_span(ctx.file, n), args = args})
+	return new_clone(Expr{kind = .Builtin, builtin = .Spawn, type = t_thread, span = span_of(ctx, n), args = args})
 }
