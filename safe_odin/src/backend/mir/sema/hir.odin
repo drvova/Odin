@@ -29,13 +29,22 @@ Expr_Kind :: enum {
 
 Builtin :: enum {
 	None, Len, Cap, Append, Pop, Clear, Clone, Make, New, Delete, Free, Raw_Data,
-	Print, Assert, Panic, Exit, Spawn, Join, Min, Max, Abs,
+	Print, Text, Print_To, To_String, Clamp, Assert, Panic, Exit, Spawn, Join, Min, Max, Abs,
+}
+
+// The part of a format verb between `%` and its letter.
+Format :: struct {
+	width:     int,
+	precision: int, // -1 if not given
+	zero:      bool, // pad with zeros
+	left:      bool, // pad on the right
 }
 
 Arg :: struct {
 	expr: ^Expr,
 	mode: Mode, // how the callee receives it; .None means `in` was left implicit
 	verb: u8,   // Print: the format verb, or 0
+	format: Format,
 	span: Span,
 }
 

@@ -59,7 +59,7 @@ Type :: struct {
 
 // The universe. Written once by `init_universe`.
 t_invalid, t_void, t_bool, t_int, t_uint, t_u8, t_i32, t_i64, t_f32, t_f64, t_rune, t_string, t_cstring, t_rawptr: ^Type
-t_untyped_int, t_untyped_float, t_untyped_rune, t_untyped_nil, t_untyped_zero, t_thread, t_os: ^Type
+t_untyped_int, t_untyped_float, t_untyped_rune, t_untyped_nil, t_untyped_zero, t_thread, t_os, t_arch: ^Type
 @(private) interned: map[string]^Type
 @(private) builtin_types: map[string]^Type
 @(private) c_types: map[string]^Type
@@ -112,9 +112,13 @@ init_universe :: proc() {
 	c_types["schar"], c_types["uchar"], c_types["float"], c_types["double"], c_types["bool"] = builtin_types["i8"], t_u8, t_f32, t_f64, t_bool
 
 	t_os = basic(.Enum, "Odin_OS_Type", 64, true)
-	names := [?]string{"Unknown", "Windows", "Darwin", "Linux"}
+	names := [?]string{"Unknown", "Windows", "Darwin", "Linux", "Essence", "FreeBSD", "OpenBSD", "NetBSD", "Haiku", "WASI", "JS", "Orca", "Freestanding"}
 	t_os.members = make([]Enum_Member, len(names))
 	for n, i in names { t_os.members[i] = {n, i128(i)} }
+	t_arch = basic(.Enum, "Odin_Arch_Type", 64, true)
+	arches := [?]string{"Unknown", "amd64", "arm64", "i386", "arm32", "wasm32", "wasm64p32", "riscv64"}
+	t_arch.members = make([]Enum_Member, len(arches))
+	for n, i in arches { t_arch.members[i] = {n, i128(i)} }
 }
 
 @(private)

@@ -394,6 +394,9 @@ convert :: proc(ctx: ^Ctx, e: ^Expr, t: ^Type) -> ^Expr {
 		out.type = t
 		return out
 	}
+	if t.kind == .Rawptr && (e.type.kind == .Pointer || e.type.kind == .Multi_Pointer) {
+		return new_clone(Expr{kind = .Cast, type = t, span = e.span, a = e})
+	}
 	return mismatch(ctx, e, t)
 }
 
@@ -403,6 +406,13 @@ check_cast :: proc(ctx: ^Ctx, n: Node_Id, a: ^Expr, t: ^Type) -> ^Expr {
 	if a.type == t { return a }
 	if a.kind == .Const_Int && (t.kind == .Int || t.kind == .Rune) && is_untyped(a.type) || is_untyped(a.type) && t.kind == .Float { return convert(ctx, a, t) }
 	from := default_type(a.type)
+	if t.kind == .String && (from == slice_of(t_u8) || from.kind == .Cstring && a.kind != .Const_String) {
+		// A string is nobody's to change or to free, so it gets a copy of its own.
+		if from.kind == .Cstring && !need_unsafe(ctx, n, "reading a `cstring`", "reads memory until it finds a zero byte") { return bad(ctx, n) }
+		args := make([]Arg, 1)
+		args[0] = {expr = a, span = a.span}
+		return new_clone(Expr{kind = .Builtin, builtin = .To_String, type = t, span = span_of(ctx, n), args = args})
+	}
 	if v := cast_constant(a, t); v != nil {
 		v.span = span_of(ctx, n)
 		return v
@@ -416,7 +426,8 @@ check_cast :: proc(ctx: ^Ctx, n: Node_Id, a: ^Expr, t: ^Type) -> ^Expr {
 	}
 	if !ok {
 		if t.kind == .Union || is_untyped(a.type) { return convert(ctx, a, t) }
-		err(ctx, n, "E0605", fmt.aprintf("cannot convert `%s` to `%s`", a.type.name, t.name), "invalid conversion")
+		d := err(ctx, n, "E0605", fmt.aprintf("cannot convert `%s` to `%s`", a.type.name, t.name), "invalid conversion")
+		if t.kind == .String && from.kind == .Dynamic && from.elem == t_u8 { help(d, "take a slice of it with `[:]`") }
 		return bad(ctx, n)
 	}
 	b := a if !is_untyped(a.type) else convert(ctx, a, from)

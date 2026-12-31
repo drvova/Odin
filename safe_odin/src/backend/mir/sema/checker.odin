@@ -22,7 +22,7 @@ Entity :: struct {
 	type_expr:  Node_Id,
 	type:       ^Type,
 	value:      ^Expr, // Const value, Global initializer
-	target:     ^Package, // Import
+	target:     ^Package, // Import, and Bottom if part of it is written in Safe Odin
 	bottom:     string,   // Bottom: "std:fmt"
 	local:      ^Local,
 	builtin:    Builtin,
@@ -116,6 +116,7 @@ make_checker :: proc(sink: ^Sink, debug: bool) -> ^Checker {
 	add :: proc(c: ^Checker, name: string, b: Builtin) { c.builtins[name] = new_clone(Entity{kind = .Builtin, name = name, builtin = b, state = .Resolved}) }
 	add(c, "len", .Len);     add(c, "cap", .Cap);     add(c, "append", .Append); add(c, "pop", .Pop)
 	add(c, "clear", .Clear); add(c, "clone", .Clone); add(c, "make", .Make);     add(c, "new", .New)
+	add(c, "new_clone", .New); add(c, "clamp", .Clamp)
 	add(c, "delete", .Delete); add(c, "free", .Free); add(c, "raw_data", .Raw_Data)
 	add(c, "assert", .Assert); add(c, "panic", .Panic); add(c, "min", .Min); add(c, "max", .Max); add(c, "abs", .Abs)
 	for name, t in builtin_types { c.builtins[name] = new_clone(Entity{kind = .Type, name = name, type = t, state = .Resolved}) }
@@ -127,6 +128,9 @@ make_checker :: proc(sink: ^Sink, debug: bool) -> ^Checker {
 	os_index := i128(0)
 	when ODIN_OS == .Windows { os_index = 1 } else when ODIN_OS == .Darwin { os_index = 2 } else when ODIN_OS == .Linux { os_index = 3 }
 	constant(c, "ODIN_OS", {kind = .Const_Int, type = t_os, int_val = os_index})
+	arch_index := i128(0)
+	when ODIN_ARCH == .amd64 { arch_index = 1 } else when ODIN_ARCH == .arm64 { arch_index = 2 }
+	constant(c, "ODIN_ARCH", {kind = .Const_Int, type = t_arch, int_val = arch_index})
 	return c
 }
 
@@ -142,14 +146,17 @@ declare :: proc(c: ^Checker, p: ^Package) -> ^Package_Info {
 		names: map[string]^Entity
 		for imp in p.imports[file] {
 			e := new_clone(Entity{name = imp.name, span = imp.span, pkg = p, state = .Resolved})
-			if imp.pkg != nil {
+			if imp.pkg != nil { declare(c, imp.pkg) }
+			if imp.bottom == "" || imp.pkg != nil && std_package(imp.bottom) == "" {
 				e.kind, e.target = .Import, imp.pkg
-				declare(c, imp.pkg)
 			} else {
-				e.kind, e.bottom = .Bottom, imp.bottom
-				if std_package(imp.bottom) == "" {
+				e.kind, e.bottom, e.target = .Bottom, imp.bottom, imp.pkg
+				if p.library && std_package(imp.bottom) == "" {
+					help(error(c.sink, "E0101", imp.span, fmt.aprintf("sibling reference forbidden: `%s`", imp.bottom), "packages of `std:` cannot see one another"),
+						"available to them: std:fmt, std:thread, std:os, std:c, as far as the compiler provides them")
+				} else if std_package(imp.bottom) == "" {
 					help(error(c.sink, "E0432", imp.span, fmt.aprintf("`%s` is not part of the safe standard library", imp.bottom), "not available in Safe Odin"),
-						"available: std:fmt, std:thread, std:os, std:c")
+						"available: std:fmt, std:strings, std:mem, std:fs, std:os, std:thread, std:c")
 				}
 			}
 			names[imp.name] = e
@@ -448,18 +455,7 @@ entity_of :: proc(ctx: ^Ctx, n: Node_Id, quiet := false) -> ^Entity {
 		base := lookup(ctx, package_name, x.expr)
 		if base == nil { return nil }
 		#partial switch base.kind {
-		case .Import:
-			name := name_of(ctx, x.field)
-			found, ok := declare(ctx.c, base.target).entities[name]
-			if !ok {
-				if !quiet { err(ctx, x.field, "E0425", fmt.aprintf("`%s` is not declared in package `%s`", name, tree_path(base.target)), "not found in this package") }
-				return nil
-			}
-			if found.is_private {
-				if !quiet { label(err(ctx, x.field, "E0603", fmt.aprintf("`%s` is private to package `%s`", name, tree_path(base.target)), "private"), found.span, "declared private here") }
-				return nil
-			}
-			e = found
+		case .Import: e = package_member(ctx, base.target, x.field, quiet)
 		case .Bottom: e = std_member(ctx, base, x, quiet)
 		case: return nil
 		}
@@ -470,6 +466,22 @@ entity_of :: proc(ctx: ^Ctx, n: Node_Id, quiet := false) -> ^Entity {
 }
 
 @(private)
+package_member :: proc(ctx: ^Ctx, p: ^Package, field: Node_Id, quiet: bool) -> ^Entity {
+	name := name_of(ctx, field)
+	found, ok := declare(ctx.c, p).entities[name]
+	if !ok {
+		if !quiet { err(ctx, field, "E0425", fmt.aprintf("`%s` is not declared in package `%s`", name, tree_path(p)), "not found in this package") }
+		return nil
+	}
+	if found.is_private {
+		if !quiet { label(err(ctx, field, "E0603", fmt.aprintf("`%s` is private to package `%s`", name, tree_path(p)), "private"), found.span, "declared private here") }
+		return nil
+	}
+	return found
+}
+
+// What the compiler provides itself comes first, then what the package declares.
+@(private)
 std_member :: proc(ctx: ^Ctx, base: ^Entity, x: tree.Selector_Expr, quiet: bool) -> ^Entity {
 	builtin :: proc(name: string, b: Builtin) -> ^Entity { return new_clone(Entity{kind = .Builtin, name = name, builtin = b, state = .Resolved}) }
 	type :: proc(name: string, t: ^Type) -> ^Entity { return new_clone(Entity{kind = .Type, name = name, type = t, state = .Resolved}) }
@@ -478,6 +490,8 @@ std_member :: proc(ctx: ^Ctx, base: ^Entity, x: tree.Selector_Expr, quiet: bool)
 	case "fmt":
 		switch name {
 		case "print", "println", "printf", "printfln", "eprint", "eprintln", "eprintf", "eprintfln": return builtin(name, .Print)
+		case "aprint", "aprintln", "aprintf", "aprintfln", "tprint", "tprintln", "tprintf", "tprintfln": return builtin(name, .Text)
+		case "sbprint", "sbprintln", "sbprintf", "sbprintfln": return builtin(name, .Print_To)
 		}
 	case "thread":
 		switch name {
@@ -489,6 +503,7 @@ std_member :: proc(ctx: ^Ctx, base: ^Entity, x: tree.Selector_Expr, quiet: bool)
 	case "c":  if t, ok := c_types[name]; ok { return type(name, t) }
 	case: return nil // the import itself was reported
 	}
+	if base.target != nil { return package_member(ctx, base.target, x.field, quiet) }
 	if !quiet { err(ctx, x.field, "E0425", fmt.aprintf("`%s` is not declared in package `%s`", name, base.bottom), "not found in this package") }
 	return nil
 }
@@ -747,7 +762,7 @@ resolve_type_inner :: proc(ctx: ^Ctx, n: Node_Id) -> ^Type {
 		err(ctx, n, "E0412", "expected a type", "this is not a parametric type")
 		return t_invalid
 	case tree.Unsupported_Type: unsupported(ctx, n, x.what)
-	case tree.Distinct_Type:    unsupported(ctx, n, "`distinct`")
+	case tree.Distinct_Type:    unsupported(ctx, n, "`distinct` outside of a type's declaration")
 	case tree.Typeid_Type:      unsupported(ctx, n, "run-time `typeid`")
 	case tree.Poly_Type:
 		if t, bound := ctx.env[x.name]; bound && ctx.binding { return t }
@@ -826,8 +841,11 @@ resolve_named_type :: proc(ctx: ^Ctx, e: ^Entity, n: Node_Id, name, cname: strin
 		}
 		t.members = members[:]
 	case tree.Distinct_Type:
-		unsupported(ctx, n, "`distinct`")
+		base := resolve_type(ctx, x.type)
 		e.type = t_invalid
+		if base.kind == .Int || base.kind == .Float {
+			e.type = intern({kind = base.kind, name = name, cname = cname, entity = e, bits = base.bits, signed = base.signed})
+		} else if base.kind != .Invalid { unsupported(ctx, n, "`distinct` types that are not numbers") }
 	case: e.type = resolve_type(ctx, n)
 	}
 }

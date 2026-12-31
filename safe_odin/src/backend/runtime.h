@@ -136,6 +136,25 @@ static void odin_free(void *p) {
 	atomic_fetch_sub_explicit(&__odin_live_allocs, 1, memory_order_relaxed);
 	free(p);
 }
+// Strings are plain values that anything may keep, so text made at run time lives until exit. The
+// blocks form a list, which is all that ever happens to them.
+static _Atomic uintptr_t __odin_permanent;
+static odin_string odin_keep(const void *data, size_t size) {
+	if (size == 0) return (odin_string){};
+	uintptr_t *block = size > INT64_MAX/2 ? nullptr : malloc(sizeof *block + size);
+	if (block == nullptr) odin_panic("out of memory", "a string", 0);
+	uintptr_t next = atomic_load(&__odin_permanent);
+	do *block = next; while (!atomic_compare_exchange_weak(&__odin_permanent, &next, (uintptr_t)block));
+	memcpy(block + 1, data, size);
+	return (odin_string){(uint8_t *)(block + 1), (int64_t)size};
+}
+
+// The command line.
+static int odin_argc;
+static char **odin_argv;
+int64_t odin_arg_count(void) { return odin_argc; }
+const char *odin_arg(int64_t i) { return i >= 0 && i < odin_argc ? odin_argv[i] : ""; }
+
 // Makes room for `extra` more elements.
 static void *odin_grow(void *data, int64_t len, int64_t *cap, int64_t extra, size_t size, const char *file, int line) {
 	if (extra <= *cap - len) return data;
@@ -212,11 +231,31 @@ static void odin_put_float(odin_text *t, double v, bool single) {
 	if (exponent >= -5 && exponent < 21) snprintf(b, sizeof b, "%.*f", digits - 1 > exponent ? digits - 1 - exponent : 0, v);
 	odin_puts(t, b);
 }
-static void odin_put_fixed(odin_text *t, double v) {
+static void odin_put_fixed(odin_text *t, double v, int digits) {
 	if (v != v || v - v != 0) { odin_put_float(t, v, false); return; }
-	char b[400];
-	snprintf(b, sizeof b, "%.3f", v);
+	char b[512]; // 309 digits, a sign, a point and at most 100 more
+	snprintf(b, sizeof b, "%.*f", digits, v);
 	odin_puts(t, b);
+}
+static void odin_put_base(odin_text *t, bool negative, uint64_t v, const char *format) {
+	char b[32];
+	if (negative) { odin_puts(t, "-"); v = 0 - v; }
+	snprintf(b, sizeof b, format, v);
+	odin_puts(t, b);
+}
+// Pads what was written from `at` on to `width` characters.
+static void odin_pad(odin_text *t, size_t at, size_t width, bool zero, bool left) {
+	size_t n = 0;
+	for (size_t i = at; i < t->len; i++) n += ((unsigned char)t->data[i] & 0xc0) != 0x80;
+	if (n >= width) return;
+	size_t pad = width - n;
+	char fill[64];
+	memset(fill, zero ? '0' : ' ', sizeof fill);
+	for (size_t k = pad; k > 0;) { size_t m = k < sizeof fill ? k : sizeof fill; odin_put(t, fill, m); k -= m; }
+	if (left) return;
+	if (zero && at < t->len - pad && (t->data[at] == '-' || t->data[at] == '+')) at++;
+	memmove(t->data + at + pad, t->data + at, t->len - at - pad);
+	memset(t->data + at, zero ? '0' : ' ', pad);
 }
 static void odin_put_rune(odin_text *t, int32_t r) {
 	uint32_t c = (uint32_t)r;
@@ -236,6 +275,15 @@ static void odin_put_cstring(odin_text *t, const char *s) { odin_puts(t, s != nu
 static void odin_put_pointer(odin_text *t, uint64_t v) { char b[32]; snprintf(b, sizeof b, "0x%" PRIX64, v); odin_puts(t, b); }
 static void odin_show(odin_text *t, FILE *f) {
 	if (t->len > 0) fwrite(t->data, 1, t->len, f);
+	free(t->data);
+}
+
+static void odin_text_append(odin_text *t, uint8_t **data, int64_t *len, int64_t *cap, const char *file, int line) {
+	if (t->len > 0) {
+		*data = odin_grow(*data, *len, cap, (int64_t)t->len, 1, file, line);
+		memcpy(*data + *len, t->data, t->len);
+		*len += (int64_t)t->len;
+	}
 	free(t->data);
 }
 

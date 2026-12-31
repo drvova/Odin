@@ -1,0 +1,243 @@
+// Files and directories. Paths are written with `/` on every operating system.
+package fs
+
+import "std:c"
+
+foreign import impl "fs.c"
+@(private)
+foreign impl {
+	fs_kind           :: proc(path: cstring, follow: c.int) -> c.int ---
+	fs_open           :: proc(path: cstring, writing: c.int, error: ^c.int) -> rawptr ---
+	fs_read           :: proc(file: rawptr, to: [^]u8, size: i64, error: ^c.int) -> i64 ---
+	fs_write          :: proc(file: rawptr, from: [^]u8, size: i64) -> c.int ---
+	fs_close          :: proc(file: rawptr) -> c.int ---
+	fs_make_directory :: proc(path: cstring) -> c.int ---
+	fs_remove         :: proc(path: cstring) -> c.int ---
+	fs_rename         :: proc(from, to: cstring) -> c.int ---
+	fs_list           :: proc(path: cstring, error: ^c.int) -> rawptr ---
+	fs_list_next      :: proc(listing: rawptr) -> cstring ---
+	fs_list_end       :: proc(listing: rawptr) ---
+	fs_absolute       :: proc(path: cstring, error: ^c.int) -> cstring ---
+	fs_release        :: proc(path: cstring) ---
+}
+
+// In the order of the codes in fs.c.
+Error :: enum { None, Not_Found, Permission_Denied, Exists, Is_A_Directory, Not_A_Directory, Not_Empty, Invalid_Path, Other }
+
+Kind :: enum { None, File, Directory, Symlink, Other }
+
+Entry :: struct {
+	name: string,
+	kind: Kind, // of the entry itself: a link is a `Symlink`, whatever it leads to
+}
+
+@(private)
+error_of :: proc(code: c.int) -> Error { return Error(code) if code >= 0 && code <= c.int(Error.Other) else .Other }
+
+// A path the way C wants it. One with a zero byte inside would name something else there.
+@(private)
+c_path :: proc(path: string) -> (text: [dynamic]u8, ok: bool) {
+	out := make([dynamic]u8, 0, len(path)+1)
+	for i in 0..<len(path) {
+		if path[i] == 0 { return out, false }
+		append(inout out, path[i])
+	}
+	append(inout out, 0)
+	return out, len(path) > 0
+}
+
+@(private)
+look :: proc(path: string, follow: bool) -> Kind {
+	text, ok := c_path(path)
+	if !ok { return .None }
+	code: c.int
+	unsafe { code = fs_kind(cstring(raw_data(text)), 1 if follow else 0) }
+	return Kind(code) if code >= 0 && code <= c.int(Kind.Other) else .Other
+}
+
+// What `path` leads to, and what is there itself.
+kind      :: proc(path: string) -> Kind { return look(path, true) }
+link_kind :: proc(path: string) -> Kind { return look(path, false) }
+exists    :: proc(path: string) -> bool { return look(path, true) != .None }
+is_file   :: proc(path: string) -> bool { return look(path, true) == .File }
+is_dir    :: proc(path: string) -> bool { return look(path, true) == .Directory }
+
+read_entire_file :: proc(path: string) -> (data: [dynamic]u8, err: Error) {
+	out: [dynamic]u8
+	text, ok := c_path(path)
+	if !ok { return out, .Invalid_Path }
+	code, closed: c.int
+	unsafe {
+		file := fs_open(cstring(raw_data(text)), 0, &code)
+		if code == 0 {
+			chunk: [16384]u8
+			for {
+				n := fs_read(file, raw_data(chunk[:]), i64(len(chunk)), &code)
+				append_all(inout out, chunk[:n])
+				if code != 0 || n < i64(len(chunk)) { break }
+			}
+			closed = fs_close(file)
+		}
+	}
+	if code == 0 { code = closed }
+	return out, error_of(code)
+}
+
+@(private)
+append_all :: proc(inout to: [dynamic]u8, from: []u8) { for x in from { append(inout to, x) } }
+
+// Creates the file, or replaces what is in it.
+write_entire_file :: proc(path: string, data: []u8) -> Error {
+	text, ok := c_path(path)
+	if !ok { return .Invalid_Path }
+	code: c.int
+	unsafe {
+		file := fs_open(cstring(raw_data(text)), 1, &code)
+		if code == 0 {
+			if len(data) > 0 { code = fs_write(file, raw_data(data), i64(len(data))) }
+			closed := fs_close(file)
+			if code == 0 { code = closed }
+		}
+	}
+	return error_of(code)
+}
+
+read_text :: proc(path: string) -> (text: string, err: Error) {
+	data, failed := read_entire_file(path)
+	return string(data[:]), failed
+}
+
+write_text :: proc(path, text: string) -> Error {
+	data := make([dynamic]u8, 0, len(text))
+	for i in 0..<len(text) { append(inout data, text[i]) }
+	return write_entire_file(path, data[:])
+}
+
+make_directory :: proc(path: string) -> Error {
+	text, ok := c_path(path)
+	if !ok { return .Invalid_Path }
+	code: c.int
+	unsafe { code = fs_make_directory(cstring(raw_data(text))) }
+	return error_of(code)
+}
+
+// Along with every directory above it that is missing. Those that are there already are fine.
+make_directory_all :: proc(path: string) -> Error {
+	for i in 1..<len(path) {
+		if path[i] != '/' || path[i-1] == '/' || is_dir(path[:i]) { continue }
+		err := make_directory(path[:i])
+		if err != .None && err != .Exists { return err }
+	}
+	if is_dir(path) { return .None }
+	err := make_directory(path)
+	return .None if err == .Exists && is_dir(path) else err
+}
+
+// A file, a link or an empty directory.
+remove :: proc(path: string) -> Error {
+	text, ok := c_path(path)
+	if !ok { return .Invalid_Path }
+	code: c.int
+	unsafe { code = fs_remove(cstring(raw_data(text))) }
+	return error_of(code)
+}
+
+// Replaces a file that has the new name already.
+rename :: proc(from, to: string) -> Error {
+	a, a_ok := c_path(from)
+	b, b_ok := c_path(to)
+	if !a_ok || !b_ok { return .Invalid_Path }
+	code: c.int
+	unsafe { code = fs_rename(cstring(raw_data(a)), cstring(raw_data(b))) }
+	return error_of(code)
+}
+
+// What is in a directory, sorted by name.
+read_directory :: proc(path: string) -> (entries: [dynamic]Entry, err: Error) {
+	out: [dynamic]Entry
+	text, ok := c_path(path)
+	if !ok { return out, .Invalid_Path }
+	code: c.int
+	unsafe {
+		listing := fs_list(cstring(raw_data(text)), &code)
+		if code == 0 {
+			for {
+				name := fs_list_next(listing)
+				if name == nil { break }
+				append(inout out, Entry{string(name), .None})
+			}
+			fs_list_end(listing)
+		}
+	}
+	for inout e in out { e.kind = link_kind(join(path, e.name)) }
+	sort(inout out[:])
+	return out, error_of(code)
+}
+
+@(private)
+sort :: proc(inout list: []Entry) {
+	// A heap: no worst case, and no memory of its own.
+	sink_down :: proc(inout list: []Entry, from, end: int) {
+		at := from
+		for 2*at+1 < end {
+			child := 2*at+1
+			if child+1 < end && list[child].name < list[child+1].name { child += 1 }
+			if list[at].name >= list[child].name { return }
+			swap(inout list, at, child)
+			at = child
+		}
+	}
+	for i := len(list)/2 - 1; i >= 0; i -= 1 { sink_down(inout list, i, len(list)) }
+	for end := len(list)-1; end > 0; end -= 1 {
+		swap(inout list, 0, end)
+		sink_down(inout list, 0, end)
+	}
+}
+
+@(private)
+swap :: proc(inout list: []Entry, i, j: int) {
+	held := list[i]
+	list[i] = list[j]
+	list[j] = held
+}
+
+// Where `path` really is: absolute, with every link followed.
+absolute :: proc(path: string) -> (full: string, err: Error) {
+	text, ok := c_path(path)
+	if !ok { return "", .Invalid_Path }
+	code: c.int
+	found := ""
+	unsafe {
+		p := fs_absolute(cstring(raw_data(text)), &code)
+		if code == 0 {
+			found = string(p)
+			fs_release(p)
+		}
+	}
+	return found, error_of(code)
+}
+
+// Paths as text.
+
+join :: proc(dir, name: string) -> string {
+	if dir == "" { return name }
+	out := make([dynamic]u8, 0, len(dir)+len(name)+1)
+	for i in 0..<len(dir) { append(inout out, dir[i]) }
+	if dir[len(dir)-1] != '/' { append(inout out, '/') }
+	for i in 0..<len(name) { append(inout out, name[i]) }
+	return string(out[:])
+}
+
+base :: proc(path: string) -> string { return path[last_slash(path)+1:] }
+
+// Everything before the last `/`; `.` if there is none.
+dir :: proc(path: string) -> string {
+	at := last_slash(path)
+	return "." if at < 0 else "/" if at == 0 else path[:at]
+}
+
+@(private)
+last_slash :: proc(path: string) -> int {
+	for i := len(path)-1; i >= 0; i -= 1 { if path[i] == '/' { return i } }
+	return -1
+}

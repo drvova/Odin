@@ -23,7 +23,7 @@ Fuzzer :: struct {
 	odin, cc, work: string,
 	seed:           u64,
 	safe:           []string, // programs without `unsafe`: every accepted mutant is run
-	raw:            []string, // programs with it: may do anything at run time, so they only try the compiler
+	raw:            []string, // programs with it, or that touch files: may do anything at run time, so they only try the compiler
 	lines:          []string, // of all safe programs, to splice in
 	first, count:   int,
 	next:           int,
@@ -100,7 +100,9 @@ read_corpus :: proc(f: ^Fuzzer, dirs: []string) {
 			if strings.has_prefix(line, "import \"") && !strings.contains(line, "\"std:") && !strings.contains(line, "\"core:") { alone = false }
 		}
 		if !alone { continue }
-		if strings.contains(text, "unsafe") || strings.contains(text, "foreign") { append(&raw, text); continue }
+		// A mutant that removes files or starts programs is as little fit to be run.
+		outside := strings.contains(text, "\"std:fs\"") || strings.contains(text, "os.run")
+		if strings.contains(text, "unsafe") || strings.contains(text, "foreign") || outside { append(&raw, text); continue }
 		append(&safe, text)
 		for line in strings.split_lines(text) { if strings.has_prefix(line, "\t") { append(&lines, line) } }
 	}
@@ -157,7 +159,7 @@ try :: proc(f: ^Fuzzer, n: int) -> (outcome: Outcome, why, text: string) {
 	switch {
 	// Endless recursion and endless allocation are not memory errors, only the end of the memory.
 	case strings.contains(said, "AddressSanitizer: stack-overflow"), strings.contains(said, "rss limit exhausted"): return .Endless, "", text
-	case strings.contains(said, "Sanitizer"), strings.contains(said, "runtime error"), strings.contains(said, "still live"): return .Bad, said, text
+	case strings.contains(said, "Sanitizer") && strings.contains(said, "ERROR: "), strings.contains(said, "runtime error"), strings.contains(said, "still live"): return .Bad, said, text
 	case !finished: return .Endless, "", text
 	case code == 0: return .Clean, "", text
 	case code == 101: return .Panicked, "", text

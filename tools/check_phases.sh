@@ -385,14 +385,58 @@ phase6() {
 		want "$n: cached and uncached C are identical" "$WORK/log" test ! -s "$WORK/log" -a "$(statuses "x2_$n" | grep -c built)" = 0
 	done
 
+	# `std:` is packages like any other. Each is complete without the others, asks the compiler for nothing but C's
+	# types, and stays out of what it is handed: its sources travel in the compiler and are compared before each use.
+	local L=safe_odin/src/library
+	for d in $L/*/; do
+		n=$(basename "$d")
+		run "lib_$n" check --no-cache "$d"
+		want "std:$n is safe on its own" "$WORK/lib_$n.err" passes "lib_$n"
+		grep -hE '^import ' "$d"/*.odin | grep -v '^import "std:c"$' >"$WORK/log"
+		want "std:$n imports nothing but C types" "$WORK/log" test ! -s "$WORK/log"
+	done
+	cp -R $L/mem "$T/greedy"; sed 's/^import "std:c"$/&\nimport "std:strings"/' $L/mem/mem.odin >"$T/greedy/mem.odin"
+	run greedy check --no-cache "$T/greedy"
+	want "a program may import std:strings where std:mem may not" "$WORK/greedy.err" passes greedy
+	mkdir "$T/other"; cp -R safe_odin/src "$T/other/src"; cp "$T/greedy/mem.odin" "$T/other/src/library/mem/mem.odin"
+	"$HOST_ODIN" build "$T/other/src" -out:"$T/other/odin" -o:none >"$WORK/log" 2>&1
+	printf 'package main\n\nimport "std:mem"\n\nmain :: proc() { mem.hash(nil) }\n' >"$T/other/main.odin"; mkdir "$T/uses_mem"; mv "$T/other/main.odin" "$T/uses_mem/"
+	( ODIN="$T/other/odin"; run sibling check --no-cache "$T/uses_mem" )
+	want "std: packages cannot see one another" "$WORK/sibling.err" rejects sibling E0101
+	run unpacked check "$T/uses_mem"
+	local unpacked; unpacked=$(ls -d "$ODIN_CACHE_DIR"/std/mem-* | while read -r d; do cmp -s "$d/mem.odin" $L/mem/mem.odin && echo "$d"; done)
+	echo 'hash :: proc() {}' >>"$unpacked/mem.odin"
+	run repaired check --no-cache "$T/uses_mem"
+	want "a changed std: file is put right before it is used" "$WORK/repaired.err" passes repaired
+	want "and holds what the compiler was built with" "$WORK/repaired.err" cmp "$unpacked/mem.odin" $L/mem/mem.odin
+	echo 'package mem' >"$unpacked/extra.odin"
+	run foreign_file check --no-cache "$T/uses_mem"
+	want "a file that does not belong into std: is not compiled" "$WORK/foreign_file.err" rejects foreign_file E0463
+
 	# Not self-hosting yet, but the compiler must read its own source without crashing, and find its tree in order.
 	run own check --no-cache safe_odin
 	want "the compiler's own source gets diagnostics, not a crash" "$WORK/own.err" test "$(rc own) $(grep -cE '^error: aborting due to [0-9]+ previous errors$' "$WORK/own.err")" = "1 1"
-	want "none of them about its tree" "$WORK/own.err" test "$(grep -c E0101 "$WORK/own.err")" = 0
+	want "none of them about its tree" "$WORK/own.err" test "$(grep -c '^error\[E0101' "$WORK/own.err")" = 0
+	# The ratchet: what stands between the compiler and compiling itself may only become less.
+	# UPDATE_SELFHOST=1 lowers the mark to what is left now.
+	selfhost_count "$WORK/own.err" >"$WORK/own.count"
+	if [ -n "${UPDATE_SELFHOST:-}" ]; then cp "$WORK/own.count" tools/selfhost.txt; fi
+	local now mark; now=$(awk '$1=="total"{print $2}' "$WORK/own.count") mark=$(awk '$1=="total"{print $2}' tools/selfhost.txt)
+	diff tools/selfhost.txt "$WORK/own.count" >"$WORK/log"
+	want "self-host errors: $now, not above the mark of $mark" "$WORK/log" ratchet "$now" "$mark"
+	want "a ratchet that is off by one says so" /dev/null test "$(ratchet 5 5; echo $?) $(ratchet 6 5; echo $?) $(ratchet '' 5; echo $?) $(ratchet 0 5; echo $?)" = "0 1 1 0"
+	[ "${now:-0}" -ge "${mark:-0}" ] || echo "  note  fewer self-host errors than the mark: run UPDATE_SELFHOST=1 tools/check.sh 6"
 
 	run clean cache clean
 	want "cache clean removes the entries" "$WORK/clean.err" test ! -d "$ODIN_CACHE_DIR/build"
 }
+
+# The number of errors in a compiler's output, then the same by code, most frequent first.
+selfhost_count() {
+	echo "total $(grep -c '^error\[E[0-9]*\]' "$1")"
+	grep -o '^error\[E[0-9]*\]' "$1" | tr -d '[]' | sed 's/^error//' | sort | uniq -c | sort -k1,1nr -k2 | awk '{print $2, $1}'
+}
+ratchet() { [ -n "$1" ] && [ -n "$2" ] && [ "$1" -le "$2" ]; }
 
 # Backend parity: every program of phase 5, built from the same C23 by FTLC and by each other C
 # compiler around, does the same. Debug builds run under the address and undefined behaviour

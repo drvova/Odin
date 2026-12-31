@@ -1,0 +1,23 @@
+None false None None
+true false Exists Not_Found
+None true File
+["one", "two", ""] None
+None
+[] None
+None
+100000 true
+None false Not_Found
+a Directory
+alpha File
+mid File
+zeta File
+None
+Not_Empty None Not_Found
+[] Not_Found [] Not_Found false
+[] Invalid_Path [] Not_Found false
+[] Invalid_Path [] Invalid_Path false
+[] Is_A_Directory [] Not_Found true
+true true None
+true Not_Found
+b.c a . / a/b b true
+true false

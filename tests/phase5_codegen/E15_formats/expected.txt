@@ -1,0 +1,25 @@
+[   42] [42   ] [00042] [-0042] [12345]
+[ff] [FF] [10] [0000beef] [-ff] [-8000000000000000]
+[ffffffffffffffff] [-80] [  41] [7   ]
+[1.000] [2] [2.2] [    3.14] [3.14    ] [-0003.14]
+[    ab] [ab    ] [    é€] [long] [  x] [  true] [   1.5]
+[Point{x = 1, y = 2}] [Green   ] [     Red]
+0.1000000000000000055511151231257827021181583404541015625000000000000000000000000000000000000000000000|1000000000000000.000
+410 1024
+7-x a 1 b a 1 true
+true Point{x = 3, y = 4} %
+
+0,1,2,end 7-x
+7-x
+3w5e11264sgsf00000101-80000000000000000
+000fff true
+1.5 1.5
+-2e3 -2000
+.5 0.5
+ is not a number
+e is not a number
+1.5x is not a number
+inf is not a number
+0x10 is not a number
+1e is not a number
+ 1 is not a number

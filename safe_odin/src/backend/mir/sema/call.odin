@@ -63,6 +63,7 @@ check_call :: proc(ctx: ^Ctx, n: Node_Id, call: tree.Call_Expr, hint: ^Type) -> 
 		} else {
 			resolve(ctx.c, e)
 			inst = e.inst
+			if inst == nil { return bad(ctx, n) } // its signature depends on this very call
 		}
 		if inst.is_foreign && !need_unsafe(ctx, n, fmt.aprintf("call to foreign procedure `%s`", e.name), "C code is outside the compiler's guarantees") { return bad(ctx, n) }
 		callee := new_clone(Expr{kind = .Proc, type = inst.type, span = span_of(ctx, call.expr), inst = inst})
@@ -479,7 +480,18 @@ check_builtin :: proc(ctx: ^Ctx, n: Node_Id, given: []Node_Id, e: ^Entity, hint:
 		}
 		return make_expr(b, t, span, ..args[:])
 	case .New:
-		if !need_unsafe(ctx, n, "`new`", "returns an owning raw pointer that nothing will free") || !count(ctx, n, given, e.name, 1, 1) { return bad(ctx, n) }
+		if !need_unsafe(ctx, n, fmt.aprintf("`%s`", e.name), "returns an owning raw pointer that nothing will free") || !count(ctx, n, given, e.name, 1, 1) { return bad(ctx, n) }
+		if e.name == "new_clone" {
+			x := check_expr(ctx, given[0])
+			if x.kind == .Invalid { return x }
+			x = convert(ctx, x, default_type(x.type))
+			if x.kind == .Invalid { return x }
+			if has_borrow(x.type) || x.type.kind == .Void || is_untyped(x.type) {
+				err(ctx, given[0], "E0308", fmt.aprintf("`new_clone` does not apply to `%s`", x.type.name), "a borrow cannot be followed through a raw pointer" if has_borrow(x.type) else "")
+				return bad(ctx, n)
+			}
+			return make_expr(b, pointer_to(x.type), span, Arg{expr = x, mode = .Sink, span = x.span})
+		}
 		t := resolve_type(ctx, given[0])
 		return make_expr(b, pointer_to(t), span) if t.kind != .Invalid else bad(ctx, n)
 	case .Delete, .Free:
@@ -564,7 +576,24 @@ check_builtin :: proc(ctx: ^Ctx, n: Node_Id, given: []Node_Id, e: ^Entity, hint:
 			return out
 		}
 		return make_expr(b, t, span, Arg{expr = x}, Arg{expr = y}) if b != .Abs else make_expr(b, t, span, Arg{expr = x})
-	case .Print: return check_print(ctx, n, given, e.name)
+	case .Clamp:
+		if !count(ctx, n, given, e.name, 3, 3) { return bad(ctx, n) }
+		x, lo, hi := check_expr(ctx, given[0], hint), check_expr(ctx, given[1], hint), check_expr(ctx, given[2], hint)
+		t := unify_operands(ctx, n, &x, &lo)
+		if t.kind != .Invalid { t = unify_operands(ctx, n, &x, &hi) }
+		if t.kind == .Invalid { return bad(ctx, n) }
+		t = default_type(t)
+		x, lo, hi = convert(ctx, x, t), convert(ctx, lo, t), convert(ctx, hi, t)
+		if x.kind == .Invalid || lo.kind == .Invalid || hi.kind == .Invalid { return bad(ctx, n) }
+		if !is_numeric(t) {
+			err(ctx, n, "E0308", fmt.aprintf("`clamp` does not apply to `%s`", t.name), "expected numbers")
+			return bad(ctx, n)
+		}
+		return make_expr(.Max, t, span, Arg{expr = make_expr(.Min, t, span, Arg{expr = x}, Arg{expr = hi})}, Arg{expr = lo})
+	case .Print, .Text: return check_print(ctx, n, given, e.name, b)
+	case .Print_To:
+		if !count(ctx, n, given, e.name, 1, 1<<20) { return bad(ctx, n) }
+		return check_print(ctx, n, given, e.name, b)
 	case .Spawn: return check_spawn(ctx, n, given)
 	case .Join:
 		if !count(ctx, n, given, e.name, 1, 1) { return bad(ctx, n) }
@@ -574,13 +603,46 @@ check_builtin :: proc(ctx: ^Ctx, n: Node_Id, given: []Node_Id, e: ^Entity, hint:
 	return bad(ctx, n)
 }
 
+// What the runtime's buffers have room for.
+@(private) MAX_WIDTH :: 1024
+@(private) MAX_PRECISION :: 100
+
+// Where `sbprint` writes: a `[dynamic]u8`, or a builder, which is a struct with nothing but `buf: [dynamic]u8`.
 @(private)
-check_print :: proc(ctx: ^Ctx, n: Node_Id, given: []Node_Id, name: string) -> ^Expr {
+text_buffer :: proc(ctx: ^Ctx, n: Node_Id, name: string) -> Arg {
+	a := call_arg(ctx, n)
+	if a.is_ref { a.mode, a.node = .Inout, data(ctx, a.node).(tree.Unary_Expr).expr }
+	x := check_operand(ctx, a.node, nil)
+	if x.kind == .Invalid { return {expr = x} }
+	if a.mode != .Inout {
+		help(error(ctx.c.sink, "E0308", a.span, fmt.aprintf("`%s` modifies its first argument", name), "parameter is `inout`"), fmt.aprintf("write `inout %s`", describe(x)))
+		return {expr = bad(ctx, n)}
+	}
+	if !require_mutable(ctx, a.node, x, "E0596", "borrow as `inout`") { return {expr = bad(ctx, n)} }
+	if t := x.type; t.kind == .Struct && len(t.fields) == 1 && t.fields[0].name == "buf" {
+		x = new_clone(Expr{kind = .Field, type = t.fields[0].type, span = x.span, a = x})
+	}
+	if x.type != dynamic_of(t_u8) {
+		error(ctx.c.sink, "E0308", x.span, fmt.aprintf("`%s` writes to a `[dynamic]u8` or a `strings.Builder`, found `%s`", name, x.type.name), "not a text buffer")
+		return {expr = bad(ctx, n)}
+	}
+	return {expr = x, mode = .Inout, span = a.span}
+}
+
+@(private)
+check_print :: proc(ctx: ^Ctx, n: Node_Id, given: []Node_Id, name: string, b: Builtin) -> ^Expr {
 	args: [dynamic]Arg
+	given := given
+	if b == .Print_To {
+		to := text_buffer(ctx, given[0], name)
+		if to.expr.kind == .Invalid { return to.expr }
+		append(&args, to)
+		given = given[1:]
+	}
 	piece :: proc(ctx: ^Ctx, args: ^[dynamic]Arg, text: string, span: Span) {
 		if text != "" { append(args, Arg{expr = new_clone(Expr{kind = .Const_String, type = t_string, span = span, str_val = text})}) }
 	}
-	value :: proc(ctx: ^Ctx, args: ^[dynamic]Arg, n: Node_Id, verb: u8 = 'v') -> bool {
+	value :: proc(ctx: ^Ctx, args: ^[dynamic]Arg, n: Node_Id, verb: u8 = 'v', format := Format{precision = -1}) -> bool {
 		a := call_arg(ctx, n)
 		x := check_operand(ctx, a.node, nil)
 		if x.kind == .Invalid { return false }
@@ -599,6 +661,7 @@ check_print :: proc(ctx: ^Ctx, n: Node_Id, given: []Node_Id, name: string) -> ^E
 		ok := true
 		switch verb {
 		case 'd': ok = t == .Int || t == .Rune || t == .Enum
+		case 'x', 'X', 'o': ok = t == .Int || t == .Rune
 		case 'c': ok = t == .Int || t == .Rune
 		case 's': ok = t == .String || t == .Cstring
 		case 'f': ok = t == .Float
@@ -608,7 +671,11 @@ check_print :: proc(ctx: ^Ctx, n: Node_Id, given: []Node_Id, name: string) -> ^E
 			help(err(ctx, n, "E0658", fmt.aprintf("printing `%s` with `%%%c`: not supported by Safe Odin yet", x.type.name, rune(verb)), "unsupported"), "use `%v`")
 			return false
 		}
-		append(args, Arg{expr = x, mode = a.mode, span = a.span, verb = verb})
+		if format.zero && !is_numeric(x.type) || format.precision >= 0 && t != .Float {
+			err(ctx, n, "E0658", fmt.aprintf("this format does not apply to `%s`: not supported by Safe Odin yet", x.type.name), "neither padded with zeros nor rounded" if t != .Float else "")
+			return false
+		}
+		append(args, Arg{expr = x, mode = a.mode, span = a.span, verb = 'f' if format.precision >= 0 else verb, format = format})
 		return true
 	}
 	span := span_of(ctx, n)
@@ -625,16 +692,29 @@ check_print :: proc(ctx: ^Ctx, n: Node_Id, given: []Node_Id, name: string) -> ^E
 			if s[i] != '%' { continue }
 			piece(ctx, &args, s[start:i], format.span)
 			i += 1
+			f := Format{precision = -1}
+			for ; i < len(s) && (s[i] == '-' || s[i] == '0'); i += 1 { if s[i] == '-' { f.left = true } else { f.zero = true } }
+			number :: proc(s: string, i: ^int) -> (n: int) {
+				for ; i^ < len(s) && s[i^] >= '0' && s[i^] <= '9'; i^ += 1 { n = min(n*10 + int(s[i^]-'0'), 1<<20) }
+				return
+			}
+			f.width = number(s, &i)
+			if i < len(s) && s[i] == '.' { i += 1; f.precision = number(s, &i) }
+			if f.left { f.zero = false }
 			start = i+1
 			verb := s[i] if i < len(s) else 0
+			if f.width > MAX_WIDTH || f.precision > MAX_PRECISION {
+				err(ctx, given[0], "E0308", fmt.aprintf("a width is at most %d and a precision at most %d", MAX_WIDTH, MAX_PRECISION), "")
+				return bad(ctx, n)
+			}
 			switch verb {
 			case '%': piece(ctx, &args, "%", format.span)
-			case 'v', 'd', 's', 'f', 't', 'c':
+			case 'v', 'd', 's', 'f', 't', 'c', 'x', 'X', 'o':
 				if next >= len(given) {
 					err(ctx, n, "E0061", "the format names more values than were given", "missing argument")
 					return bad(ctx, n)
 				}
-				if !value(ctx, &args, given[next], verb) { return bad(ctx, n) }
+				if !value(ctx, &args, given[next], verb, f) { return bad(ctx, n) }
 				next += 1
 			case:
 				unsupported(ctx, given[0], "this format verb")
@@ -650,7 +730,7 @@ check_print :: proc(ctx: ^Ctx, n: Node_Id, given: []Node_Id, name: string) -> ^E
 		for a in given { if !value(ctx, &args, a) { return bad(ctx, n) } }
 	}
 	line := strings.has_suffix(name, "ln")
-	return new_clone(Expr{kind = .Builtin, builtin = .Print, type = t_void, span = span, args = args[:], flag = name[0] == 'e', spaced = !formatted, index = 1 if line else 0})
+	return new_clone(Expr{kind = .Builtin, builtin = b, type = t_string if b == .Text else t_void, span = span, args = args[:], flag = name[0] == 'e', spaced = !formatted, index = 1 if line else 0})
 }
 
 // `thread.spawn(entry, args...)`: everything handed over must be owned by, or copied into, the new thread.

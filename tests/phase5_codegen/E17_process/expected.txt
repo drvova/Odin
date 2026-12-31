@@ -1,0 +1,15 @@
+parent
+child: <two words>
+child: <>
+child: <$HOME; `x`>
+0 None
+["to stdout", "to stderr", ""] 0 None
+320000 0 None
+7 None
+panic: on purpose at main.odin:48
+ 101 None
+-1 Not_Found
+-1 Invalid_Argument
+-1 Invalid_Argument
+false true true true true
+true false 0

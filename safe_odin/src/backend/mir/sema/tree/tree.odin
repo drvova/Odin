@@ -41,13 +41,15 @@ Config :: struct {
 	load_manifest: proc(user: rawptr, dir, display: string) -> (Manifest, bool),
 	// Returns the immutable cache directory of a git dependency mounted at `mount`.
 	fetch:         proc(user: rawptr, manifest: Manifest, dep: Dependency, mount: string) -> (dir: string, ok: bool),
+	// Returns the directory with the sources of `std:<name>`; `known` is false if it has none.
+	library:       proc(user: rawptr, name: string) -> (dir: string, known: bool, err: string),
 	user:          rawptr,
 }
 
 Import :: struct {
 	name:   string,   // name bound in the importing file
-	pkg:    ^Package, // nil for the bottom layer
-	bottom: string,   // e.g. "std:fmt"
+	pkg:    ^Package, // nil if all of it is built into the compiler
+	bottom: string,   // e.g. "std:fmt", for the bottom layer
 	span:   Span,
 }
 
@@ -75,11 +77,13 @@ Package :: struct {
 	c_scan:      C_Scan,
 	source_hash: string,
 	reachable:   bool, // reachable from the root through imports
+	library:     bool, // part of `std:`; the root of a tree of its own
 }
 
 Tree :: struct {
 	root:  ^Package,
 	order: [dynamic]^Package, // bottom-up
+	library: map[string]^Package, // the `std:` packages in use, by name; nil if one failed to load
 }
 
 tree_path :: proc(p: ^Package) -> string {
@@ -199,6 +203,7 @@ load_package :: proc(l: ^Loader, parent: ^Package, name, home, display, rel: str
 	p.dir = home
 	p.display = display
 	p.rel = rel
+	p.library = parent == nil && strings.has_prefix(rel, "std:")
 
 	manifest_path := join(home, "odin.toml")
 	if _, missing := os.lstat(manifest_path, context.allocator); missing == nil && !stays_in(manifest_path, home) {
@@ -235,7 +240,7 @@ load_package :: proc(l: ^Loader, parent: ^Package, name, home, display, rel: str
 		append(&path, ..parent.path)
 		append(&path, name)
 	} else {
-		append(&path, manifest.name if manifest.name != "" else base_name(home))
+		append(&path, rel if p.library else manifest.name if manifest.name != "" else base_name(home))
 	}
 	p.path = path[:]
 
@@ -480,6 +485,9 @@ resolve_imports :: proc(l: ^Loader, p: ^Package, file: ^File) {
 		if decl.name != "" {
 			imp.name = decl.name
 		}
+		if imp.bottom != "" && !strings.has_prefix(imp.bottom, "base:") {
+			imp.pkg = load_library(l, p, file, imp.bottom[strings.index_byte(imp.bottom, ':')+1:], imp.name, span) or_continue
+		}
 		if previous, dup := names[imp.name]; dup && imp.name != "_" {
 			label(error(l.sink, "E0428", span, fmt.aprintf("the name `%s` is imported twice in this file", imp.name), "imported again here"),
 				previous, "first imported here")
@@ -649,8 +657,7 @@ mount :: proc(l: ^Loader, p: ^Package, name, dir, display, rel: string, span: Sp
 resolve_collection :: proc(l: ^Loader, p: ^Package, collection, path, text: string, span: Span) -> (imp: Import, ok: bool) {
 	for b in BOTTOM_LAYER {
 		if collection == b {
-			name := path[strings.last_index_byte(path, '/')+1:]
-			return Import{name = name, bottom = text}, true
+			return Import{name = path[strings.last_index_byte(path, '/')+1:], bottom = text}, true
 		}
 	}
 	self := tree_path(p)
@@ -692,6 +699,46 @@ resolve_collection :: proc(l: ^Loader, p: ^Package, collection, path, text: stri
 	}
 	name := base_name(path)
 	return mount(l, p, name, canon, join(dir, path), name, span)
+}
+
+// The bottom layer. Part of it is built into the compiler, the rest are packages like any other,
+// except that they are the bottom: they cannot see one another, only what is built in. Where a
+// name has both halves, the package is only loaded for a file that asks for something of it.
+@(private)
+load_library :: proc(l: ^Loader, p: ^Package, file: ^File, name, bound: string, span: Span) -> (pkg: ^Package, ok: bool) {
+	if p.library || !uses_package(file, name, bound) { return nil, true }
+	if found, loaded := l.tree.library[name]; loaded { return found, found != nil }
+	dir, known, why := l.library(l.user, name)
+	if !known { return nil, true }
+	if why != "" {
+		error(l.sink, "E0463", span, fmt.aprintf("cannot use `std:%s`: %s", name, why), "required here")
+	} else if canon, exists := canonical(dir); exists {
+		spelled := strings.concatenate({"std:", name})
+		saved := l.stack
+		l.stack = {}
+		pkg = load_package(l, nil, "", canon, spelled, spelled, span)
+		l.stack = saved
+	}
+	l.tree.library[strings.clone(name)] = pkg
+	return pkg, pkg != nil
+}
+
+@(private)
+uses_package :: proc(file: ^File, name, bound: string) -> bool {
+	if name != "fmt" && name != "os" { return true }
+	for node in file.syntax.nodes {
+		x := node.data.(Selector_Expr) or_continue
+		if name_of(file, x.expr) == bound && !is_built_in(name, name_of(file, x.field)) { return true }
+	}
+	return false
+}
+
+// What the type checker provides under the names of packages that also have sources.
+is_built_in :: proc(name, member: string) -> bool {
+	if name == "os" { return member == "exit" }
+	verb := member
+	for prefix in ([]string{"sb", "a", "t", "e"}) { if strings.has_prefix(member, prefix) { verb = member[len(prefix):]; break } }
+	return verb == "print" || verb == "println" || verb == "printf" || verb == "printfln"
 }
 
 @(private)

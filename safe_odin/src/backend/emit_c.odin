@@ -272,6 +272,7 @@ emit_terminator :: proc(e: ^Emitter, t: Terminator) {
 location :: proc(e: ^Emitter, s: Span) -> string {
 	pkg := e.pkg
 	if e.body.inst != nil { pkg = e.body.inst.pkg }
+	if pkg.library { return fmt.aprintf("\"%s\", %d", quoted(strings.concatenate({pkg.rel, "/", s.file[strings.last_index_any(s.file, "/\\")+1:]})), locate(e.sink, s.file, s.start).line) }
 	full := strings.concatenate({pkg.rel, "/" if pkg.rel != "" else "", s.file[strings.last_index_any(s.file, "/\\")+1:]})
 	return fmt.aprintf("\"%s%s\", %d", DIR, quoted(strings.trim_prefix(full, home_prefix(e.pkg))), locate(e.sink, s.file, s.start).line)
 }
@@ -542,7 +543,9 @@ emit_builtin :: proc(e: ^Emitter, s: Stmt) {
 		cap := fmt.aprintf("(int64_t)%s", operand(e, s.args[1])) if len(s.args) > 1 else "len"
 		fmt.sbprintf(b, "\t{{ int64_t len = %s, cap = %s; if (len < 0 || cap < len) odin_panic(\"invalid length or capacity\", %s); %s = (%s){{odin_alloc(cap, sizeof(%s), %s), len, cap}}; }}\n",
 			n, cap, at, d, ctype(t), ctype(t.elem), at)
-	case .New:    fmt.sbprintf(b, "\t%s = odin_alloc(1, sizeof(%s), %s);\n", d, ctype(place_type(e.body, s.place).elem), at)
+	case .New:
+		fmt.sbprintf(b, "\t%s = odin_alloc(1, sizeof(%s), %s);\n", d, ctype(place_type(e.body, s.place).elem), at)
+		if len(s.args) > 0 { fmt.sbprintf(b, "\t*%s = %s;\n", d, operand(e, s.args[0])) }
 	case .Free:   fmt.sbprintf(b, "\todin_free(%s);\n", operand(e, s.args[0]))
 	case .Delete: if s.args[0].kind == .Move { fmt.sbprintf(b, "\t%s(&%s);\n", drop_proc(e, s.args[0].type), operand(e, s.args[0])) }
 	case .Raw_Data:
@@ -557,21 +560,41 @@ emit_builtin :: proc(e: ^Emitter, s: Stmt) {
 	case .Assert: fmt.sbprintf(b, "\todin_panic_string(\"assertion failed\", %s, %s);\n", operand(e, s.args[0]), at)
 	case .Exit:   fmt.sbprintf(b, "\tfflush(stdout);\n\t_Exit((int)%s);\n", operand(e, s.args[0]))
 	case .Spawn:  emit_spawn(e, s, d, at)
-	case .Print:
+	case .To_String:
+		x := borrowed(e, s.args[0])
+		if d == "" { return }
+		if s.args[0].type.kind == .Cstring { fmt.sbprintf(b, "\t{{ const char *from = %s; %s = odin_keep(from, from != nullptr ? strlen(from) : 0); }}\n", x, d) } else {
+			fmt.sbprintf(b, "\t%s = odin_keep(%s.data, (size_t)%s.len);\n", d, x, x)
+		}
+	case .Print, .Text, .Print_To:
 		strings.write_string(b, "\t{ odin_text t = {};")
+		first := 1 if s.builtin == .Print_To else 0
 		for o, i in s.args {
-			if i > 0 && s.expr.spaced { strings.write_string(b, " odin_puts(&t, \" \");") }
+			if i < first { continue }
+			if i > first && s.expr.spaced { strings.write_string(b, " odin_puts(&t, \" \");") }
 			t := o.type.elem if o.type.kind == .Ref else o.type
 			x := borrowed(e, o)
-			switch s.expr.args[i].verb {
+			f := s.expr.args[i].format
+			if f.width > 0 { strings.write_string(b, " { size_t at = t.len;") }
+			switch verb := s.expr.args[i].verb; verb {
+			case 'x', 'X', 'o':
+				negative := fmt.aprintf("%s < 0", x) if t.signed || t.kind == .Rune else "false"
+				fmt.sbprintf(b, " odin_put_base(&t, %s, (uint64_t)%s, \"%%\" PRI%c64);", negative, x, rune(verb))
 			case 'd': fmt.sbprintf(b, " odin_put_%sint(&t, %s);", "u" if t.kind != .Rune && !t.signed else "", x)
 			case 'c': fmt.sbprintf(b, " odin_put_rune(&t, (int32_t)%s);", x)
-			case 'f': fmt.sbprintf(b, " odin_put_fixed(&t, %s);", x)
+			case 'f': fmt.sbprintf(b, " odin_put_fixed(&t, %s, %d);", x, f.precision if f.precision >= 0 else 3)
 			case: fmt.sbprintf(b, " %s", show(e, t, x, false))
 			}
+			if f.width > 0 { fmt.sbprintf(b, " odin_pad(&t, at, %d, %s, %s); }}", f.width, "true" if f.zero else "false", "true" if f.left else "false") }
 		}
 		if s.expr.index == 1 { strings.write_string(b, " odin_puts(&t, \"\\n\");") }
-		fmt.sbprintf(b, " odin_show(&t, %s); }}\n", "stderr" if s.expr.flag else "stdout")
+		#partial switch s.builtin {
+		case .Text: fmt.sbprintf(b, " %s = odin_keep(t.data, t.len); free(t.data); }}\n", d if d != "" else "odin_string unused")
+		case .Print_To:
+			r := operand(e, s.args[0])
+			fmt.sbprintf(b, " odin_text_append(&t, &%s->data, &%s->len, &%s->cap, %s); }}\n", r, r, r, at)
+		case: fmt.sbprintf(b, " odin_show(&t, %s); }}\n", "stderr" if s.expr.flag else "stdout")
+		}
 	}
 }
 

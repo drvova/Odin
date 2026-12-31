@@ -27,7 +27,7 @@ open_session :: proc(dir: string, opt: Options) -> (s: ^Session, ok: bool) {
 load_tree :: proc(s: ^Session) -> (^backend.Tree, bool) {
 	return backend.load_tree({
 		sink = s.sink, collections = s.opt.collections, root_display = backend.normalize(s.dir),
-		load_manifest = adapt_manifest, fetch = adapt_fetch, user = s.packages,
+		load_manifest = adapt_manifest, fetch = adapt_fetch, library = adapt_library, user = s.packages,
 	}, s.dir)
 }
 

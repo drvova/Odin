@@ -1,0 +1,38 @@
+0, 1, 4, 9, 16!é😀 21 ab
+a--c xyz ababab true
+10000 999
+3 11 19 -1
+0 -1 1 3 19
+true true false false
+true -1 1 0
+["a", "b", "", "c"] ["abc"] [""]
+["one", "two", ""]
+x y library/strings.odin src/library/strings hi true
+a::b::c true
+abc false HELLO, é abc z
+42 42 true
+-7 -7 true
++3 3 true
+ 0 false
+- 0 false
+4x 0 false
+9223372036854775807 9223372036854775807 true
+-9223372036854775808 -9223372036854775808 true
+9223372036854775808 0 false
+-9223372036854775809 0 false
+99999999999999999999 0 false
+97 1
+233 2
+8364 3
+128512 4
+65533 1
+65533 1
+65533 1
+65533 1
+65533 1
+65533 0
+3 ell true true
+h**lo 13668317911594151978 0 true
+[0, 0, 0, 0, 0]
+2 [1, 2]
+8 16 3.5 10 0 8

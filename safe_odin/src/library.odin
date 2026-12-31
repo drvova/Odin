@@ -1,0 +1,58 @@
+package main
+
+import "base:runtime"
+import "cache"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "pkgman"
+
+// The part of `std:` that is written in Safe Odin, and in small C files behind it. The sources
+// travel inside the compiler; whoever imports one gets it unpacked next to the fetched packages.
+Library_Package :: struct {
+	name:  string,
+	files: []runtime.Load_Directory_File,
+}
+
+library_packages := [?]Library_Package{
+	{"fmt", #load_directory("library/fmt")},
+	{"fs", #load_directory("library/fs")},
+	{"mem", #load_directory("library/mem")},
+	{"os", #load_directory("library/os")},
+	{"strings", #load_directory("library/strings")},
+}
+
+adapt_library :: proc(user: rawptr, name: string) -> (dir: string, known: bool, err: string) {
+	for p in library_packages {
+		if p.name != name { continue }
+		dir, err = unpack(p)
+		return dir, true, err
+	}
+	return
+}
+
+// The directory is named after what belongs in it, so different compilers do not get in each
+// other's way. Whatever else is found there did not come from this compiler, and is not compiled.
+unpack :: proc(p: Library_Package) -> (dir: string, err: string) {
+	all := strings.builder_make()
+	for f in p.files { fmt.sbprintf(&all, "%s %d\n%s\n", f.name, len(f.data), string(f.data)) }
+	dir = fmt.aprintf("%s/std/%s-%s", pkgman.cache_root(), p.name, cache.digest(strings.to_string(all))[:16])
+	if made := os.make_directory_all(dir); made != nil && made != .Exist { return "", fmt.aprintf("cannot create `%s`", dir) }
+	for f in p.files {
+		path := fmt.aprintf("%s/%s", dir, f.name)
+		if have, missing := os.read_entire_file(path, context.allocator); missing == nil && string(have) == string(f.data) { continue }
+		tmp := fmt.aprintf("%s.tmp%d", path, os.get_pid())
+		if os.write_entire_file(tmp, f.data) != nil || os.rename(tmp, path) != nil {
+			os.remove(tmp)
+			return "", fmt.aprintf("cannot write `%s`", path)
+		}
+	}
+	found, listed := os.read_all_directory_by_path(dir, context.allocator)
+	if listed != nil { return "", fmt.aprintf("cannot read `%s`", dir) }
+	for info in found {
+		ours := strings.contains(info.name, ".tmp") // another compiler is unpacking right now
+		for f in p.files { ours ||= f.name == info.name }
+		if !ours { return "", fmt.aprintf("`%s/%s` does not belong there; delete it", dir, info.name) }
+	}
+	return dir, ""
+}

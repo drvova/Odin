@@ -526,6 +526,10 @@ lower_builtin :: proc(b: ^Builder, dest: Place, has_dest: bool, e: ^Expr) {
 		s.args = make([]Operand, len(e.args))
 		for a, i in e.args[1:] { s.args[i+1] = lower_operand(b, a.expr) }
 		s.args[0] = copy_of(b, place_of(borrow(b, lower_place(b, e.args[0].expr), true, e.args[0].span)), e.args[0].span)
+	case .Print_To:
+		s.args = make([]Operand, len(e.args))
+		for a, i in e.args[1:] { s.args[i+1] = lower_argument(b, a, .In, &keep) }
+		s.args[0] = copy_of(b, place_of(borrow(b, lower_place(b, e.args[0].expr), true, e.args[0].span)), e.args[0].span)
 	case .Join:
 		// Joining is what dropping a thread handle does.
 		t := temp(b, e.args[0].expr.type, span)
