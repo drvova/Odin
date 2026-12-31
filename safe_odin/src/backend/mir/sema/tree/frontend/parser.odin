@@ -955,10 +955,11 @@ parse_switch :: proc(inout p: Parser) -> Node_Id {
 	if expect(inout p, .Open_Brace) {
 		for kind(p) == .Case { append(inout clauses, parse_case(inout p, of_type)) }
 	}
+	close := start(p)
 	expect(inout p, .Close_Brace)
 	to := end(p)
 	stmts := list_of(inout p, clauses[:])
-	body := add(inout p, open, to, syntax.Block_Stmt{stmts = stmts})
+	body := add(inout p, open, to, syntax.Block_Stmt{open = open, close = close, stmts = stmts})
 	if of_type { return add(inout p, from, to, syntax.Type_Switch_Stmt{tag = tag, body = body}) }
 	return add(inout p, from, to, syntax.Switch_Stmt{init = init, cond = tag, body = body})
 }

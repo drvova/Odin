@@ -519,7 +519,30 @@ transfer :: proc(c: Checker, b: Borrows, body: Body, s: Stmt, inout state: Held,
 			if kind_of(c, o.type) != .Ref || !c.types.all[o.type].mut || !can_absorb(c, o.type) { continue }
 			loans := make_loans(b)
 			for j in 0..<int(s.args.count) { if i != j { gather_argument(c, b, body, state, operand_at(body, s.args, j), c.types.all[o.type].elem, inout loans) } }
-			for l, k in b.loans { if l.mut && any_holds(b, state, slots_of(c, b, body, o.place), k) { absorb_loans(c, b, body, inout state, l.place, loans) } }
+			for l, k in b.loans {
+				if !l.mut || !any_holds(b, state, slots_of(c, b, body, o.place), k) { continue }
+				absorb_loans(c, b, body, inout state, l.place, loans)
+				mix(c, b, body, inout state, l.place)
+			}
+		}
+	}
+}
+
+// A procedure that `p` was lent to may have moved what one part of it holds, or something behind that, to any other part.
+@(private)
+mix :: proc(c: Checker, b: Borrows, body: Body, inout state: Held, p: Place) {
+	slots := slots_of(c, b, body, p)
+	if slots.count < 2 { return }
+	all := make_loans(b)
+	for i in slots.first..<slots.first+slots.count { unite(inout all, state[i]) }
+	for l, k in b.loans {
+		if !holds(b, all, k) { continue }
+		t := place_type(c, body, l.place)
+		for i in slots.first..<slots.first+slots.count {
+			// Only where the types fit, as for what a procedure returns.
+			if kind_of(c, t) != .Slice && kind_of(c, b.types[i]) != .Ref && !can_point_into(c, b.types[i], t) { continue }
+			set(inout state[i], k)
+			set(inout state[i], len(b.loans)+k)
 		}
 	}
 }

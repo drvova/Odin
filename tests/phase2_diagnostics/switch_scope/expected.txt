@@ -1,0 +1,15 @@
+    Checking switch_scope
+error[E0597]: `text` does not live long enough
+  --> tests/phase2_diagnostics/switch_scope/main.odin:8:17
+   |
+ 7 |     switch text := clone("a"); len(text) {
+   |            ---- `text` is owned by this scope
+ 8 |     case 1: keep = text
+   |                    ^^^^ borrowed value does not live long enough
+...
+10 |     }
+   |     - `text` dropped here while still borrowed
+   |
+   = help: declare the owner in an outer scope, so that it outlives the borrow
+
+error: aborting due to 1 previous error
