@@ -95,7 +95,14 @@ home_prefix :: proc(p: ^Package) -> string {
 	return "" if rel == "" else strings.concatenate({rel, "/"})
 }
 
-@(private)
+// Replaces every mention of the package's own place in the tree by placeholders. Child packages live
+// below it, so their symbols move along; it cannot mention anything else.
+unplace_text :: proc(p: ^Package, text: string) -> string {
+	s, _ := strings.replace_all(text, strings.concatenate({path_cname(p), "__"}), SELF + "__")
+	return s
+}
+
+// The inverse, for wherever the package is mounted now.
 place_text :: proc(p: ^Package, text: string) -> string {
 	s, _ := strings.replace_all(text, SELF, path_cname(p))
 	s, _ = strings.replace_all(s, DIR, home_prefix(p))

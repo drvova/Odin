@@ -35,13 +35,7 @@ lower_to_c :: proc(sink: ^Sink, m: ^Module) -> Fragment {
 	for t in tests_of(m.info) { add(&e, .Test, t.cname, "", t.name) }
 	for len(e.pending) > 0 { need(&e, pop(&e.pending)) }
 
-	// Child packages live below this one, so their symbols move along with it.
-	prefix := fmt.aprintf("%s__", m.info.cname)
-	replacement := SELF + "__"
-	for &it in e.out.items {
-		it.name, _ = strings.replace_all(it.name, prefix, replacement)
-		it.text, _ = strings.replace_all(it.text, prefix, replacement)
-	}
+	for &it in e.out.items { it.name, it.text = unplace_text(e.pkg, it.name), unplace_text(e.pkg, it.text) }
 	return e.out
 }
 

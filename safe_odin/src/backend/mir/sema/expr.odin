@@ -462,6 +462,10 @@ check_unary :: proc(ctx: ^Ctx, n: ^ast.Unary_Expr, hint: ^Type) -> ^Expr {
 		}
 		return new_clone(Expr{kind = .Address, type = pointer_to(a.type), span = span, a = a})
 	}
+	if n.expr == nil { // the parser lets a lone operator through
+		err(ctx, n, "E0001", fmt.aprintf("expected an operand after `%s`", n.op.text), "")
+		return bad(ctx, n)
+	}
 	a := check_expr(ctx, n.expr, hint)
 	if a.kind == .Invalid { return a }
 	ok := false

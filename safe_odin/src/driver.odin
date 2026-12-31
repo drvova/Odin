@@ -1,6 +1,7 @@
 package main
 
 import "backend"
+import "cache"
 import "core:fmt"
 import "core:os"
 import "core:strings"
@@ -52,7 +53,22 @@ compile :: proc(command, dir: string, opt: Options) -> int {
 	generator := backend.c23_backend()
 	checker := backend.make_checker(s.sink, !opt.release)
 	units: [dynamic]backend.Unit
+	entries := open_cache(generator.name, opt)
 	for p in tree.order {
+		key := cache_key(&entries, p)
+		if command == "check" {
+			if text, hit := cached(&entries, key, "mir"); hit {
+				status("Fresh", backend.tree_path(p))
+				if opt.dump_mir { fmt.print(backend.place_text(p, text)) }
+				continue
+			}
+		} else if text, hit := cached(&entries, key, "c23"); hit {
+			if fragment, valid := backend.read_fragment(text); valid {
+				status("Fresh", backend.tree_path(p))
+				append(&units, backend.Unit{p, fragment})
+				continue
+			}
+		}
 		status("Checking" if command == "check" else "Compiling", backend.tree_path(p))
 		errors := backend.error_count(s.sink)
 		info := backend.check_package(checker, p)
@@ -62,8 +78,14 @@ compile :: proc(command, dir: string, opt: Options) -> int {
 		if backend.error_count(s.sink) > errors { continue }
 		module := backend.build_module(checker, info)
 		if backend.error_count(s.sink) > errors { continue } // its arena holds the diagnostics
-		if opt.dump_mir { fmt.print(backend.dump_mir(module)) }
-		if command != "check" { append(&units, backend.Unit{p, generator.lower(s.sink, module)}) }
+		mir := backend.dump_mir(module)
+		if opt.dump_mir { fmt.print(mir) }
+		remember(&entries, key, "mir", backend.unplace_text(p, mir))
+		if command != "check" {
+			fragment := generator.lower(s.sink, module)
+			remember(&entries, key, "c23", backend.write_fragment(fragment))
+			append(&units, backend.Unit{p, fragment})
+		}
 		backend.destroy_module(module)
 	}
 	if code := finish(s); code != 0 || command == "check" { return code }
@@ -115,4 +137,47 @@ run_tests :: proc(path: string) -> int {
 	}
 	fmt.printfln("\ntest result: %s. %d passed; %d failed", "ok" if failed == 0 else "FAILED", len(names)-failed, failed)
 	return 0 if failed == 0 else 1
+}
+
+// Checked MIR and generated code of whole subtrees, shared by every project of this user.
+Entries :: struct {
+	enabled:  bool,
+	root:     string,
+	compiler: string,
+	flags:    string,
+	keys:     map[^backend.Package]string,
+}
+
+open_cache :: proc(backend_name: string, opt: Options) -> (e: Entries) {
+	// The symbol dump lists what was checked, so it has to be checked.
+	e.enabled = !opt.no_cache && !opt.dump_symbols
+	if !e.enabled { return }
+	e.root = pkgman.cache_root()
+	path, err := os.get_executable_path(context.allocator)
+	e.compiler = cache.file_digest(path) if err == nil else "unknown"
+	if e.compiler == "unknown" { e.enabled = false } // cannot tell outputs of different compilers apart
+	e.flags = fmt.aprintf("%s %s", backend_name, "release" if opt.release else "debug")
+	return
+}
+
+// Children come first in the bottom-up order, so their keys are known.
+cache_key :: proc(e: ^Entries, p: ^backend.Package) -> string {
+	if !e.enabled { return "" }
+	children := make([]cache.Child, len(p.children))
+	for c, i in p.children {
+		// Panic locations inside a child's generic procedures name its directory.
+		children[i] = {fmt.aprintf("%s %s", c.name, strings.trim_prefix(c.pkg.rel, p.rel)), e.keys[c.pkg]}
+	}
+	layout := "src" if p.dir != p.home else "flat"
+	e.keys[p] = cache.key(e.compiler, fmt.aprintf("%v-%v", ODIN_OS, ODIN_ARCH), fmt.aprintf("%s %s", e.flags, layout), p.source_hash, children)
+	return e.keys[p]
+}
+
+cached :: proc(e: ^Entries, key, kind: string) -> (text: string, hit: bool) {
+	if !e.enabled { return }
+	return cache.load(e.root, key, kind)
+}
+
+remember :: proc(e: ^Entries, key, kind, text: string) {
+	if e.enabled { cache.store(e.root, key, kind, text) }
 }

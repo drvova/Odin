@@ -585,8 +585,12 @@ resolve_type :: proc(ctx: ^Ctx, n: ^ast.Expr) -> ^Type {
 				return t_invalid
 			}
 		}
+		errors := error_count(ctx.c.sink)
 		e := entity_of(ctx, n)
-		if e == nil { return t_invalid }
+		if e == nil {
+			if error_count(ctx.c.sink) == errors { err(ctx, n, "E0412", "expected a type", "not a type") }
+			return t_invalid
+		}
 		if e.kind != .Type {
 			label(err(ctx, n, "E0412", fmt.aprintf("`%s` is not a type", e.name), "expected a type"), e.span, "declared here")
 			return t_invalid
@@ -641,7 +645,7 @@ resolve_type :: proc(ctx: ^Ctx, n: ^ast.Expr) -> ^Type {
 	case ^ast.Call_Expr:
 		e := entity_of(ctx, x.expr)
 		if e != nil && e.kind == .Type && e.generic { return instantiate_struct(ctx, x, e) }
-		if e != nil { err(ctx, n, "E0412", "expected a type", "this is not a parametric type") }
+		err(ctx, n, "E0412", "expected a type", "this is not a parametric type")
 		return t_invalid
 	case ^ast.Map_Type:       unsupported(ctx, n, "`map`")
 	case ^ast.Bit_Set_Type:   unsupported(ctx, n, "`bit_set`")
@@ -754,6 +758,9 @@ resolve_signature :: proc(ctx: ^Ctx, n: ^ast.Proc_Type) -> ^Type {
 					// `$T: typeid` binds a type and passes nothing at run time.
 					continue
 				}
+				for name in f.names {
+					if _, poly := name.derived.(^ast.Poly_Type); poly { unsupported(ctx, name, "compile-time value parameters") }
+				}
 				t = resolve_type(ctx, strip_poly(f.type))
 			} else {
 				v := check_expr(ctx, f.default_value)
@@ -798,6 +805,7 @@ resolve_results :: proc(ctx: ^Ctx, n: ^ast.Proc_Type) -> ^Type {
 
 @(private)
 poly_name_only :: proc(f: ^ast.Field) -> bool {
+	if f.type == nil { return false }
 	if _, ok := f.type.derived.(^ast.Typeid_Type); !ok { return false }
 	for n in f.names { if _, ok := n.derived.(^ast.Poly_Type); ok { return true } }
 	return false

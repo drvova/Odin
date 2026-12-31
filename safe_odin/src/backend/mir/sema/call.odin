@@ -8,6 +8,7 @@ import "tree"
 // One argument slot of a declared procedure, `$T: typeid` parameters included.
 @(private)
 Slot :: struct {
+	node:    ^ast.Expr, // the name
 	name:    string,
 	binds:   string, // the `$T` this slot binds, or ""
 	type:    ^ast.Expr,
@@ -66,8 +67,17 @@ check_call :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, hint: ^Type) -> ^Expr {
 		if inst.is_foreign && !need_unsafe(ctx, n, fmt.aprintf("call to foreign procedure `%s`", e.name), "C code is outside the compiler's guarantees") { return bad(ctx, n) }
 		callee := new_clone(Expr{kind = .Proc, type = inst.type, span = tree.node_span(ctx.file, n.expr), inst = inst})
 		values: [dynamic]^ast.Expr
-		for s, i in slots { if s.binds == "" { append(&values, bound[i]) } }
-		return finish_call(ctx, n, callee, values[:], e, inst.env)
+		// Procedures with equal signatures share one type, so names and defaults come from the declaration.
+		params: [dynamic]Param
+		for s, i in slots {
+			if s.binds != "" { continue }
+			p := inst.type.params[len(params)]
+			p.default = s.default
+			if s.node != nil { p.span = tree.node_span(e.ctx.file, s.node) }
+			append(&params, p)
+			append(&values, bound[i])
+		}
+		return finish_call(ctx, n, callee, params[:], values[:], e, inst.env)
 	}
 	callee := check_expr(ctx, n.expr)
 	if callee.kind == .Invalid { return callee }
@@ -79,14 +89,14 @@ check_call :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, hint: ^Type) -> ^Expr {
 		err(ctx, n, "E0061", fmt.aprintf("this procedure takes %d arguments, but %d were given", len(callee.type.params), len(n.args)), "")
 		return bad(ctx, n)
 	}
-	return finish_call(ctx, n, callee, n.args, nil, nil)
+	return finish_call(ctx, n, callee, callee.type.params, n.args, nil, nil)
 }
 
 @(private)
-finish_call :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, callee: ^Expr, values: []^ast.Expr, e: ^Entity, env: map[string]^Type) -> ^Expr {
+finish_call :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, callee: ^Expr, params: []Param, values: []^ast.Expr, e: ^Entity, env: map[string]^Type) -> ^Expr {
 	args := make([]Arg, len(values))
 	ok := true
-	for p, i in callee.type.params {
+	for p, i in params {
 		if values[i] == nil {
 			// A default value belongs to the callee's scope.
 			dctx := new_clone(e.ctx^)
@@ -168,7 +178,7 @@ slots_of :: proc(t: ^ast.Proc_Type) -> []Slot {
 	for f in t.params.list {
 		if len(f.names) == 0 { append(&out, Slot{type = f.type, default = f.default_value}) }
 		for name in f.names {
-			s := Slot{type = f.type, default = f.default_value}
+			s := Slot{node = name, type = f.type, default = f.default_value}
 			#partial switch x in name.derived {
 			case ^ast.Ident: s.name = x.name
 			case ^ast.Poly_Type: s.name = x.type.name; s.binds = x.type.name
@@ -223,6 +233,9 @@ instantiate_proc :: proc(ctx: ^Ctx, n: ^ast.Call_Expr, e: ^Entity, slots: []Slot
 	order: [dynamic]string
 	for s, i in slots {
 		if s.binds != "" {
+			is_typeid := false
+			if s.type != nil { _, is_typeid = s.type.derived.(^ast.Typeid_Type) }
+			if !is_typeid { unsupported(ctx, n, "compile-time value parameters"); return nil }
 			t := resolve_type(ctx, bound[i])
 			if t.kind == .Invalid { return nil }
 			env[s.binds] = t

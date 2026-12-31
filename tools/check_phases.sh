@@ -184,3 +184,69 @@ phase5() {
 no_ub() { ! grep -q 'runtime error' "$1"; }
 clean_run() { [ "$(rc "$1")" = 0 ] && no_ub "$WORK/$1.err"; }
 same_run() { [ "$(rc "$2")" = "$3" ] && cmp -s "$1/expected.txt" "$WORK/$2.out"; }
+
+phase6() {
+	local T="$WORK/phase6" d n
+	mkdir "$T"; cp -R tests/phase5_codegen/E01_tree "$T/tree"
+	local -x ODIN_CACHE_DIR="$WORK/cache6"
+	statuses() { awk '$1=="Compiling"||$1=="Checking"||$1=="Fresh"{printf "%s:%s ", $1=="Fresh"?"fresh":"built", $2}' "$WORK/$1.err"; }
+	step() { # step <name> <description> <expected statuses> <compiler args...>
+		local n=$1 what=$2 want=$3; shift 3
+		run "$n" "$@"
+		want "$what" "$WORK/$n.err" test "$(rc "$n") $(statuses "$n")" = "0 $want "
+	}
+	local R=e01_tree
+	step cold "a cold build compiles every subtree" "built:$R.a.sub built:$R.a built:$R.b built:$R" run "$T/tree"
+	step warm "a second build compiles nothing" "fresh:$R.a.sub fresh:$R.a fresh:$R.b fresh:$R" run "$T/tree"
+	want "and behaves the same" "$WORK/warm.out" cmp -s "$WORK/cold.out" "$WORK/warm.out"
+	sed -i.bak 's/BASE :: 100/BASE :: 200/' "$T/tree/a/sub/sub.odin"; rm "$T/tree/a/sub/sub.odin.bak"
+	step leaf "editing a leaf rebuilds it and its ancestors, not its cousins" "built:$R.a.sub built:$R.a fresh:$R.b built:$R" run "$T/tree"
+	want "the edit takes effect" "$WORK/leaf.out" grep -qx 'a: 240' "$WORK/leaf.out"
+	echo '// edited' >> "$T/tree/b/b.odin"
+	step sibling "editing b leaves a's subtree alone" "fresh:$R.a.sub fresh:$R.a built:$R.b built:$R" run "$T/tree"
+	echo '// edited' >> "$T/tree/main.odin"
+	step root "editing the root rebuilds only the root" "fresh:$R.a.sub fresh:$R.a fresh:$R.b built:$R" run "$T/tree"
+	step flags "other flags are other entries" "built:$R.a.sub built:$R.a built:$R.b built:$R" run --release "$T/tree"
+	step back "and do not disturb the first ones" "fresh:$R.a.sub fresh:$R.a fresh:$R.b fresh:$R" run "$T/tree"
+	for d in "$ODIN_CACHE_DIR"/build/*.c23; do printf 'x' >> "$d"; done
+	step damaged "damaged entries are rebuilt, not used" "built:$R.a.sub built:$R.a built:$R.b built:$R" run "$T/tree"
+	step mir1 "check --dump-mir fills its own entries" "fresh:$R.a.sub fresh:$R.a fresh:$R.b fresh:$R" check --dump-mir "$T/tree"
+	run mir2 check --no-cache --dump-mir "$T/tree"
+	want "cached MIR equals fresh MIR" "$WORK/mir1.out" cmp -s "$WORK/mir1.out" "$WORK/mir2.out"
+
+	# One package mounted twice is compiled once, yet keeps two sets of symbols.
+	mkdir -p "$T/twin"/{a,b}; cp tests/phase5_codegen/E01_tree/odin.toml "$T/twin/"
+	printf 'package main\n\nimport "std:fmt"\nimport "a"\nimport "b"\n\nmain :: proc() { fmt.println(a.run(), b.run()) }\n' > "$T/twin/main.odin"
+	for n in a b; do
+		printf 'package %s\n\nimport "lib"\n\nrun :: proc() -> int { return lib.pick(int(%d)) }\n' $n $(($(printf %d "'$n") - 96)) > "$T/twin/$n/$n.odin"
+		mkdir "$T/twin/$n/lib"
+		printf 'package lib\n\nBox :: struct { v: int }\n\npick :: proc(x: $T) -> T { b := Box{7}; assert(b.v == 7); return x }\nplain :: proc() -> int { return pick(int(3)) }\n' > "$T/twin/$n/lib/lib.odin"
+	done
+	step twin "a package mounted twice is compiled once" "built:$R.a.lib built:$R.a fresh:$R.b.lib built:$R.b built:$R" run "$T/twin"
+	want "with both copies working" "$WORK/twin.out" test "$(cat "$WORK/twin.out")" = "1 2"
+	want "under distinct symbols" "$T/twin/build/debug/$R.c" test "$(grep -c '^static int64_t odin__e01_tree__[ab]__lib__plain(void);$' "$T/twin/build/debug/$R.c")" = 2
+
+	# Errors are never cached.
+	cp -R tests/phase4_safety/fail/M01_use_after_move "$T/bad"
+	run bad1 check "$T/bad"; run bad2 check "$T/bad"
+	want "a rejected package is rejected again" "$WORK/bad2.err" rejects bad2 E0382
+
+	# From cached fragments, every program comes out byte for byte the same.
+	for d in tests/phase5_codegen/E*/; do
+		n=$(basename "$d"); cp -R "$d" "$T/$n"
+		( run "x0_$n" build --no-cache "$T/$n"; mv "$T/$n/build" "$T/$n.fresh"; run "x1_$n" build "$T/$n"; rm -r "$T/$n/build"; run "x2_$n" build "$T/$n" ) &
+	done; wait
+	for d in tests/phase5_codegen/E*/; do
+		n=$(basename "$d")
+		for c in "$T/$n.fresh/debug"/*.c; do cmp "$c" "$T/$n/build/debug/$(basename "$c")"; done >"$WORK/log" 2>&1
+		want "$n: cached and uncached C are identical" "$WORK/log" test ! -s "$WORK/log" -a "$(statuses "x2_$n" | grep -c built)" = 0
+	done
+
+	# Not self-hosting yet, but the compiler must read its own source without crashing, and find its tree in order.
+	run own check --no-cache safe_odin
+	want "the compiler's own source gets diagnostics, not a crash" "$WORK/own.err" test "$(rc own) $(grep -cE '^error: aborting due to [0-9]+ previous errors$' "$WORK/own.err")" = "1 1"
+	want "none of them about its tree" "$WORK/own.err" test "$(grep -c E0101 "$WORK/own.err")" = 0
+
+	run clean cache clean
+	want "cache clean removes the entries" "$WORK/clean.err" test ! -d "$ODIN_CACHE_DIR/build"
+}
