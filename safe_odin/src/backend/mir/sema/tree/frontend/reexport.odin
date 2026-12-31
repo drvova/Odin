@@ -7,6 +7,7 @@ import "syntax"
 Span         :: diag.Span
 Sink         :: diag.Sink
 Diagnostic   :: diag.Diagnostic
+Diag_Id      :: diag.Diag_Id
 add_source   :: diag.add_source
 error        :: diag.error
 label        :: diag.label
@@ -28,6 +29,7 @@ Call_Expr, Field_Value, Ternary_If_Expr :: syntax.Call_Expr, syntax.Field_Value,
 Ternary_When_Expr, Or_Else_Expr, Type_Assertion, Type_Cast :: syntax.Ternary_When_Expr, syntax.Or_Else_Expr, syntax.Type_Assertion, syntax.Type_Cast
 Typeid_Type, Distinct_Type, Helper_Type, Poly_Type :: syntax.Typeid_Type, syntax.Distinct_Type, syntax.Helper_Type, syntax.Poly_Type
 Proc_Type, Pointer_Type, Multi_Pointer_Type, Array_Type :: syntax.Proc_Type, syntax.Pointer_Type, syntax.Multi_Pointer_Type, syntax.Array_Type
+Map_Type :: syntax.Map_Type
 Dynamic_Array_Type, Struct_Type, Union_Type, Enum_Type :: syntax.Dynamic_Array_Type, syntax.Struct_Type, syntax.Union_Type, syntax.Enum_Type
 Field :: syntax.Field
 Empty_Stmt, Expr_Stmt, Assign_Stmt, Block_Stmt :: syntax.Empty_Stmt, syntax.Expr_Stmt, syntax.Assign_Stmt, syntax.Block_Stmt

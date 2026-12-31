@@ -22,7 +22,7 @@ report_problems :: proc(sink: ^backend.Sink, problems: []pkgman.Problem, text: s
 	for p in problems {
 		if p.file != "" { backend.add_source(sink, p.file, p.file, text) }
 		d := backend.error(sink, "E0002", {p.file, p.start, p.end}, p.message)
-		if p.help != "" { backend.help(d, p.help) }
+		if p.help != "" { backend.help(d, sink, p.help) }
 	}
 }
 
@@ -30,11 +30,11 @@ open_packages :: proc(sink: ^backend.Sink, root, display: string) -> (p: ^Packag
 	p = new(Packages)
 	p.sink, p.root = sink, root
 	path := fmt.aprintf("%s/%s", display, pkgman.LOCKFILE)
-	problems: []pkgman.Problem
+	problems: [dynamic]pkgman.Problem
 	p.lock, problems = pkgman.load_lock(root, path)
 	if len(problems) > 0 {
 		data, _ := os.read_entire_file(fmt.aprintf("%s/%s", root, pkgman.LOCKFILE), context.allocator)
-		report_problems(sink, problems, string(data))
+		report_problems(sink, problems[:], string(data))
 	}
 	return p, len(problems) == 0
 }
@@ -43,7 +43,7 @@ adapt_manifest :: proc(user: rawptr, dir, display: string) -> (out: backend.Mani
 	p := (^Packages)(user)
 	m, problems := pkgman.load_manifest(dir, display)
 	if m.found { backend.add_source(p.sink, display, display, m.text) }
-	report_problems(p.sink, problems, m.text)
+	report_problems(p.sink, problems[:], m.text)
 	deps := make([]backend.Dependency, len(m.dependencies))
 	for d, i in m.dependencies {
 		deps[i] = {
@@ -52,7 +52,7 @@ adapt_manifest :: proc(user: rawptr, dir, display: string) -> (out: backend.Mani
 			path_span = {display, d.value.start, d.value.end},
 		}
 	}
-	return {found = m.found, name = m.name, dependencies = deps, data = m}, len(problems) == 0
+	return {found = m.found, name = m.name, dependencies = deps, data = new_clone(m)}, len(problems) == 0
 }
 
 adapt_fetch :: proc(user: rawptr, manifest: backend.Manifest, dep: backend.Dependency, mount: string) -> (dir: string, ok: bool) {
@@ -134,14 +134,14 @@ run_add :: proc(root, spec, name: string) -> int {
 	}
 	if err != "" { return fail(err) }
 	return edit_manifest(root, proc(m: ^pkgman.Manifest, user: rawptr) -> (string, string) {
-		return pkgman.with_dependency(m, (^pkgman.Dependency)(user)^), ""
+		return pkgman.with_dependency(m^, (^pkgman.Dependency)(user)^), ""
 	}, &dep, "Adding", dep.name)
 }
 
 run_remove :: proc(root, name: string) -> int {
 	name := name
 	return edit_manifest(root, proc(m: ^pkgman.Manifest, user: rawptr) -> (string, string) {
-		text, found := pkgman.without_dependency(m, (^string)(user)^)
+		text, found := pkgman.without_dependency(m^, (^string)(user)^)
 		return text, "" if found else fmt.tprintf("`%s` is not a dependency of this package", (^string)(user)^)
 	}, &name, "Removing", name)
 }
@@ -153,7 +153,7 @@ edit_manifest :: proc(root: string, edit: proc(m: ^pkgman.Manifest, user: rawptr
 	m, problems := pkgman.load_manifest(root, path)
 	if !m.found { return fail(fmt.tprintf("no %s in `%s`; run `odin init` first", pkgman.MANIFEST, root)) }
 	if len(problems) > 0 { return fail(fmt.tprintf("%s: %s", path, problems[0].message)) }
-	text, err := edit(m, user)
+	text, err := edit(&m, user)
 	if err != "" { return fail(err) }
 	if os.write_entire_file(path, text) != nil { return fail(fmt.tprintf("cannot write `%s`", path)) }
 	status(verb, name)

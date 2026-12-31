@@ -1,0 +1,18 @@
+Hello, world! 13 13 13 72 world! 33
+world Hello, world! true
+Hello, world!!!
+true false false false true
+found
+new Hello, world!!!
+given true 0 false
+New?
+[Person{name = "Ann.", age = 31}, Person{name = "Bob.", age = 32}, Person{name = "Cy.", age = 33}] B
+Person{name = "Zed", age = 31} Person{name = "Ann.", age = 31}
+099 100
+aNew?b ANEW?B x+y+z ababab anew?b
+0 1 2  6
+0 1 2
+12890
+kept 1 true
+0 true true true true
+at the end

@@ -14,9 +14,10 @@ DIGITS :: "0123456789abcdefghijklmnopqrstuvwxyz"
 append_uint :: proc(inout to: [dynamic]u8, value: u64, base := 10, width := 0) {
 	assert(base >= 2 && base <= 36, "the base is not between 2 and 36")
 	digits: [64]u8
+	names := DIGITS
 	n := 0
 	for rest := value; rest > 0 || n == 0; rest /= u64(base) {
-		digits[n] = DIGITS[rest % u64(base)]
+		digits[n] = names[rest % u64(base)]
 		n += 1
 	}
 	for _ in n..<width { append(inout to, '0') }
@@ -29,10 +30,10 @@ append_int :: proc(inout to: [dynamic]u8, value: int, base := 10) {
 }
 
 // Two hexadecimal digits for each byte.
-hex :: proc(data: []u8) -> string {
+hex :: proc(data: []u8) -> String {
 	out: [dynamic]u8
 	for x in data { append_uint(inout out, u64(x), 16, 2) }
-	return string(out[:])
+	return String(sink out)
 }
 
 // A number such as `-12.5e3`, and nothing else around it.

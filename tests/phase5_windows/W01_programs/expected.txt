@@ -1,0 +1,31 @@
+paths -1 -1 true false
+ü 日本 true
+["<found through PATH>"] 0 None
+["<by its whole name>"] 0 None
+["<by its path>", "<\" & echo hello>"] 0 None
+[""] -1 Invalid_Argument
+[""] -1 Invalid_Argument
+[""] -1 Invalid_Argument
+[""] -1 Invalid_Argument
+[""] -1 Invalid_Argument
+[""] -1 Invalid_Argument
+[""] -1 Invalid_Argument
+[""] -1 Invalid_Argument
+[""] -1 Invalid_Argument
+[""] -1 Invalid_Argument
+[""] -1 Invalid_Argument
+[""] -1 Invalid_Argument
+[""] -1 Invalid_Argument
+[""] -1 Invalid_Argument
+[""] -1 Not_Found
+[""] -1 Not_Found
+[""] -1 Invalid_Argument
+[""] -1 Invalid_Argument
+no program true
+batch.bat File
+batch.cmd File
+safe odin ü.exe File
+text File
+true :/ None
+Is_A_Directory Other Not_A_Directory Exists Not_Empty false
+read-only 0 None None false

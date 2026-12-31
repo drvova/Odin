@@ -84,6 +84,7 @@ Defaulting :: struct {
 MAX_DEPTH  :: 400 // nested expressions, types and blocks
 MAX_GENERIC :: 100 // generic instantiations leading to one another
 MAX_DEFAULTS :: 4096 // default arguments that one call leads to
+MAX_MAP_VALUE :: i64(1)<<24 // the program holds one zero value for lookups that find nothing
 MAX_SIZE   :: i64(1)<<32 - 1 // of one value, the C backend's limit
 
 Package_Info :: struct {
@@ -105,13 +106,21 @@ Checker :: struct {
 	instances: map[string]^Proc_Inst,
 	depth:     int, // of nested expressions, types and blocks being checked
 	structs:   int, // of nested parametric types being resolved
+	unsized:   [dynamic]Unsized,
+}
+
+// A type that was used before all of its parts were known.
+@(private)
+Unsized :: struct {
+	type: ^Type,
+	span: Span,
 }
 
 // Counts one more level of nesting. Every `enter` that succeeds needs a `leave`.
 @(private)
 enter :: proc(ctx: ^Ctx, n: Node_Id) -> bool {
 	if ctx.c.depth >= MAX_DEPTH {
-		help(err(ctx, n, "E0658", fmt.aprintf("code nested more than %d levels deep: not supported by Safe Odin", MAX_DEPTH), "too deep"), "name intermediate results, or move the inner part into a procedure")
+		help(err(ctx, n, "E0658", fmt.aprintf("code nested more than %d levels deep: not supported by Safe Odin", MAX_DEPTH), "too deep"), ctx.c.sink, "name intermediate results, or move the inner part into a procedure")
 		return false
 	}
 	ctx.c.depth += 1
@@ -129,7 +138,7 @@ make_checker :: proc(sink: ^Sink, debug: bool) -> ^Checker {
 	add(c, "len", .Len);     add(c, "cap", .Cap);     add(c, "append", .Append); add(c, "pop", .Pop)
 	add(c, "clear", .Clear); add(c, "clone", .Clone); add(c, "make", .Make);     add(c, "new", .New)
 	add(c, "new_clone", .New); add(c, "clamp", .Clamp)
-	add(c, "delete", .Delete); add(c, "free", .Free); add(c, "raw_data", .Raw_Data)
+	add(c, "delete_key", .Delete_Key); add(c, "delete", .Delete); add(c, "free", .Free); add(c, "raw_data", .Raw_Data)
 	add(c, "assert", .Assert); add(c, "panic", .Panic); add(c, "min", .Min); add(c, "max", .Max); add(c, "abs", .Abs)
 	for name, t in builtin_types { c.builtins[name] = new_clone(Entity{kind = .Type, name = name, type = t, state = .Resolved}) }
 	constant :: proc(c: ^Checker, name: string, e: Expr) { c.builtins[name] = new_clone(Entity{kind = .Const, name = name, type = e.type, value = new_clone(e), state = .Resolved}) }
@@ -164,10 +173,10 @@ declare :: proc(c: ^Checker, p: ^Package) -> ^Package_Info {
 			} else {
 				e.kind, e.bottom, e.target = .Bottom, imp.bottom, imp.pkg
 				if p.library && std_package(imp.bottom) == "" {
-					help(error(c.sink, "E0101", imp.span, fmt.aprintf("sibling reference forbidden: `%s`", imp.bottom), "packages of `std:` cannot see one another"),
+					help(error(c.sink, "E0101", imp.span, fmt.aprintf("sibling reference forbidden: `%s`", imp.bottom), "packages of `std:` cannot see one another"), c.sink,
 						"available to them: std:fmt, std:thread, std:os, std:c, as far as the compiler provides them")
 				} else if std_package(imp.bottom) == "" {
-					help(error(c.sink, "E0432", imp.span, fmt.aprintf("`%s` is not part of the safe standard library", imp.bottom), "not available in Safe Odin"),
+					help(error(c.sink, "E0432", imp.span, fmt.aprintf("`%s` is not part of the safe standard library", imp.bottom), "not available in Safe Odin"), c.sink,
 						"available: std:fmt, std:strings, std:mem, std:fs, std:os, std:thread, std:c")
 				}
 			}
@@ -321,7 +330,7 @@ declare_values :: proc(ctx: ^Ctx, n: Node_Id, d: tree.Value_Decl) {
 				if e.kind == .Const { unsupported(ctx, at, "constants in a `foreign` block"); continue }
 				if e.generic { unsupported(ctx, at, "generic declarations in a `foreign` block"); continue }
 				if e.kind == .Proc && e.lit.body != 0 {
-					help(err(ctx, at, "E0308", fmt.aprintf("foreign procedure `%s` has a body", e.name), "the C library defines it"), "end the declaration with `---`")
+					help(err(ctx, at, "E0308", fmt.aprintf("foreign procedure `%s` has a body", e.name), "the C library defines it"), ctx.c.sink, "end the declaration with `---`")
 				}
 			}
 		}
@@ -333,7 +342,7 @@ declare_values :: proc(ctx: ^Ctx, n: Node_Id, d: tree.Value_Decl) {
 			e.cname = fmt.aprintf("%s__%s", ctx.info.cname, component(fmt.aprintf("%s.%s", name, ctx.file.name)))
 		}
 		if old, dup := ctx.info.entities[key]; dup {
-			label(error(ctx.c.sink, "E0428", e.span, fmt.aprintf("the name `%s` is declared twice", name), "declared again here"), old.span, "first declared here")
+			label(error(ctx.c.sink, "E0428", e.span, fmt.aprintf("the name `%s` is declared twice", name), "declared again here"), ctx.c.sink, old.span, "first declared here")
 			continue
 		}
 		ctx.info.entities[key] = e
@@ -357,7 +366,7 @@ classify :: proc(e: ^Entity, ctx: ^Ctx) {
 	case tree.Struct_Type:
 		e.kind = .Type
 		e.generic = v.generic
-	case tree.Union_Type, tree.Enum_Type, tree.Distinct_Type, tree.Array_Type, tree.Dynamic_Array_Type, tree.Pointer_Type, tree.Multi_Pointer_Type,
+	case tree.Union_Type, tree.Enum_Type, tree.Distinct_Type, tree.Array_Type, tree.Dynamic_Array_Type, tree.Map_Type, tree.Pointer_Type, tree.Multi_Pointer_Type,
 	     tree.Proc_Type, tree.Helper_Type: e.kind = .Type
 	}
 }
@@ -397,7 +406,7 @@ unparen :: proc(ctx: ^Ctx, n: Node_Id) -> Node_Id {
 // Diagnostics.
 
 @(private)
-err :: proc(ctx: ^Ctx, n: Node_Id, code, message: string, label_text := "") -> ^Diagnostic {
+err :: proc(ctx: ^Ctx, n: Node_Id, code, message: string, label_text := "") -> Diag_Id {
 	return error(ctx.c.sink, code, span_of(ctx, n), message, label_text)
 }
 
@@ -409,7 +418,7 @@ unsupported :: proc(ctx: ^Ctx, n: Node_Id, what: string) {
 @(private)
 need_unsafe :: proc(ctx: ^Ctx, n: Node_Id, what, label_text: string) -> bool {
 	if ctx.unsafe > 0 { return true }
-	help(err(ctx, n, "E0133", fmt.aprintf("%s requires an `unsafe` block", what), label_text), "wrap the operation in `unsafe { ... }` and uphold its safety requirements by hand")
+	help(err(ctx, n, "E0133", fmt.aprintf("%s requires an `unsafe` block", what), label_text), ctx.c.sink, "wrap the operation in `unsafe { ... }` and uphold its safety requirements by hand")
 	return false
 }
 
@@ -426,7 +435,7 @@ lookup :: proc(ctx: ^Ctx, name: string, at: Node_Id) -> ^Entity {
 	for s := ctx.scope; s != nil; s = s.parent {
 		if e, ok := s.names[name]; ok {
 			if crossed && e.kind == .Local {
-				help(err(ctx, at, "E0434", fmt.aprintf("procedure literals cannot capture the local `%s`", name), "belongs to the enclosing procedure"), "pass it as a parameter")
+				help(err(ctx, at, "E0434", fmt.aprintf("procedure literals cannot capture the local `%s`", name), "belongs to the enclosing procedure"), ctx.c.sink, "pass it as a parameter")
 				return new_clone(Entity{kind = .Const, name = name, span = e.span, type = t_invalid, value = bad(ctx, at), state = .Resolved})
 			}
 			return e
@@ -439,7 +448,7 @@ lookup :: proc(ctx: ^Ctx, name: string, at: Node_Id) -> ^Entity {
 	if e, ok := ctx.c.builtins[name]; ok { return e }
 	for e in ctx.info.order {
 		if e.file_only && e.name == name {
-			label(err(ctx, at, "E0603", fmt.aprintf("`%s` is private to another file of this package", name), "private"), e.span, "declared private here")
+			label(err(ctx, at, "E0603", fmt.aprintf("`%s` is private to another file of this package", name), "private"), ctx.c.sink, e.span, "declared private here")
 			return e
 		}
 	}
@@ -449,7 +458,7 @@ lookup :: proc(ctx: ^Ctx, name: string, at: Node_Id) -> ^Entity {
 @(private)
 undeclared :: proc(ctx: ^Ctx, n: Node_Id, name: string) {
 	d := err(ctx, n, "E0425", fmt.aprintf("undeclared name `%s`", name), "not found in this scope")
-	if name == "transmute" || name == "context" { note(d, "not part of Safe Odin") }
+	if name == "transmute" || name == "context" { note(d, ctx.c.sink, "not part of Safe Odin") }
 }
 
 // Resolves an identifier or `pkg.name` to a declaration, following aliases.
@@ -486,7 +495,7 @@ package_member :: proc(ctx: ^Ctx, p: ^Package, field: Node_Id, quiet: bool) -> ^
 		return nil
 	}
 	if found.is_private {
-		if !quiet { label(err(ctx, field, "E0603", fmt.aprintf("`%s` is private to package `%s`", name, tree_path(p)), "private"), found.span, "declared private here") }
+		if !quiet { label(err(ctx, field, "E0603", fmt.aprintf("`%s` is private to package `%s`", name, tree_path(p)), "private"), ctx.c.sink, found.span, "declared private here") }
 		return nil
 	}
 	return found
@@ -598,8 +607,8 @@ resolve :: proc(c: ^Checker, e: ^Entity) {
 			error(c.sink, "E0391", e.span, fmt.aprintf("the type `%s` of this global depends on the global itself", e.type.name), "cycle")
 			e.type = t_invalid
 			e.value = nil
-		} else if needs_drop(e.type) || has_borrow(e.type) {
-			help(error(c.sink, "E0277", e.span, fmt.aprintf("a global cannot own or borrow memory: `%s`", e.type.name), "never dropped, and visible to every thread"),
+		} else if is_unfit_for_global(e.type) {
+			help(error(c.sink, "E0277", e.span, fmt.aprintf("a global cannot own or borrow memory: `%s`", e.type.name), "never dropped, and visible to every thread"), ctx.c.sink,
 				"create the value in `main` and pass it down")
 		}
 	}
@@ -637,7 +646,7 @@ check_package :: proc(c: ^Checker, p: ^Package) -> ^Package_Info {
 			check_defaults(e)
 		}
 		if e.is_test && (e.kind != .Proc || e.generic || len(e.type.params) > 0 || e.type.result.kind != .Void) {
-			help(error(c.sink, "E0308", e.span, fmt.aprintf("test `%s` has the wrong signature", e.name), "takes no parameters and returns nothing"), "declare it as `@(test) name :: proc() { ... }`")
+			help(error(c.sink, "E0308", e.span, fmt.aprintf("test `%s` has the wrong signature", e.name), "takes no parameters and returns nothing"), c.sink, "declare it as `@(test) name :: proc() { ... }`")
 		}
 	}
 	for i := 0; i < len(info.insts); i += 1 {
@@ -645,6 +654,8 @@ check_package :: proc(c: ^Checker, p: ^Package) -> ^Package_Info {
 		if !inst.checked { check_body(c, inst) }
 		for d in inst.deps { require_inst(info, d) }
 	}
+	for u in c.unsized { check_size(&Ctx{c = c}, u.span, u.type) }
+	clear(&c.unsized)
 	return info
 }
 
@@ -671,7 +682,7 @@ find_main :: proc(info: ^Package_Info) -> ^Entity {
 @(private)
 is_type :: proc(ctx: ^Ctx, n: Node_Id) -> bool {
 	#partial switch x in data(ctx, n) {
-	case tree.Array_Type, tree.Dynamic_Array_Type, tree.Pointer_Type, tree.Multi_Pointer_Type, tree.Struct_Type, tree.Union_Type,
+	case tree.Array_Type, tree.Dynamic_Array_Type, tree.Map_Type, tree.Pointer_Type, tree.Multi_Pointer_Type, tree.Struct_Type, tree.Union_Type,
 	     tree.Enum_Type, tree.Proc_Type, tree.Distinct_Type, tree.Typeid_Type,
 	     tree.Helper_Type, tree.Poly_Type, tree.Unsupported_Type: return true
 	case tree.Paren_Expr: return is_type(ctx, x.expr)
@@ -698,7 +709,14 @@ resolve_type :: proc(ctx: ^Ctx, n: Node_Id) -> ^Type {
 // Whether the backend can lay out a value of this type.
 @(private)
 check_size :: proc(ctx: ^Ctx, span: Span, t: ^Type) -> bool {
-	if size, _ := layout(t); size <= MAX_SIZE { return true }
+	size, _ := layout(t.elem if t.kind == .Map else t)
+	if is_pending(t) { append(&ctx.c.unsized, Unsized{t, span}) }
+	if t.kind == .Map {
+		if size <= MAX_MAP_VALUE { return true }
+		help(error(ctx.c.sink, "E0308", span, fmt.aprintf("the values of `%s` are too large", t.name), "limited to 16 MiB in a map"), ctx.c.sink, "store them in a `[dynamic]` array")
+		return false
+	}
+	if size <= MAX_SIZE { return true }
 	error(ctx.c.sink, "E0308", span, fmt.aprintf("values of type `%s` are too large", t.name), "limited to 4 GiB")
 	return false
 }
@@ -716,14 +734,14 @@ resolve_type_inner :: proc(ctx: ^Ctx, n: Node_Id) -> ^Type {
 				return t_invalid
 			}
 		}
-		errors := error_count(ctx.c.sink)
+		errors := error_count(ctx.c.sink^)
 		e := entity_of(ctx, n)
 		if e == nil {
-			if error_count(ctx.c.sink) == errors { err(ctx, n, "E0412", "expected a type", "not a type") }
+			if error_count(ctx.c.sink^) == errors { err(ctx, n, "E0412", "expected a type", "not a type") }
 			return t_invalid
 		}
 		if e.kind != .Type {
-			label(err(ctx, n, "E0412", fmt.aprintf("`%s` is not a type", e.name), "expected a type"), e.span, "declared here")
+			label(err(ctx, n, "E0412", fmt.aprintf("`%s` is not a type", e.name), "expected a type"), ctx.c.sink, e.span, "declared here")
 			return t_invalid
 		}
 		if e.generic {
@@ -758,6 +776,17 @@ resolve_type_inner :: proc(ctx: ^Ctx, n: Node_Id) -> ^Type {
 	case tree.Dynamic_Array_Type:
 		elem := resolve_type(ctx, x.elem)
 		return t_invalid if elem.kind == .Invalid else dynamic_of(elem)
+	case tree.Map_Type:
+		key, value := resolve_type(ctx, x.key), resolve_type(ctx, x.value)
+		if key.kind == .Invalid || value.kind == .Invalid { return t_invalid }
+		if !is_pending(key) && !is_key(key) {
+			help(err(ctx, x.key, "E0277", fmt.aprintf("`%s` cannot be the key of a map", key.name), "its values cannot be compared for being the same"), ctx.c.sink,
+				"use integers, runes, booleans, enums, text, or arrays and structs of these")
+			return t_invalid
+		}
+		if is_pending(key) { err(ctx, x.key, "E0391", fmt.aprintf("`%s` is a map's key while it is still being defined", key.name), "cycle"); return t_invalid }
+		t := map_of(key, value)
+		return t if check_size(ctx, span_of(ctx, n), t) else t_invalid
 	case tree.Proc_Type:
 		if !ctx.binding && is_generic(ctx, x) { unsupported(ctx, n, "generic procedure types"); return t_invalid }
 		return resolve_signature(ctx, n, x)
@@ -791,7 +820,7 @@ resolve_type_inner :: proc(ctx: ^Ctx, n: Node_Id) -> ^Type {
 @(private)
 resolve_named_type :: proc(ctx: ^Ctx, e: ^Entity, n: Node_Id, name, cname: string, args: []^Type) {
 	seen_name :: proc(ctx: ^Ctx, seen: ^map[string]Span, name: string, span: Span) {
-		if old, dup := seen[name]; dup { label(error(ctx.c.sink, "E0428", span, fmt.aprintf("the name `%s` is declared twice", name), "declared again here"), old, "first declared here") }
+		if old, dup := seen[name]; dup { label(error(ctx.c.sink, "E0428", span, fmt.aprintf("the name `%s` is declared twice", name), "declared again here"), ctx.c.sink, old, "first declared here") }
 		seen[name] = span
 	}
 	#partial switch x in data(ctx, n) {
@@ -870,7 +899,7 @@ resolve_named_type :: proc(ctx: ^Ctx, e: ^Entity, n: Node_Id, name, cname: strin
 reject_infinite :: proc(ctx: ^Ctx, e: ^Entity, t: ^Type) {
 	visited: [dynamic]^Type
 	if contains_by_value(t, t, &visited) {
-		help(error(ctx.c.sink, "E0072", e.span, fmt.aprintf("`%s` contains itself and would have infinite size", t.name), "recursive without indirection"), "store the inner values in a `[dynamic]` array")
+		help(error(ctx.c.sink, "E0072", e.span, fmt.aprintf("`%s` contains itself and would have infinite size", t.name), "recursive without indirection"), ctx.c.sink, "store the inner values in a `[dynamic]` array")
 		t.fields, t.variants = nil, nil
 	} else if !check_size(ctx, e.span, t) {
 		t.fields, t.variants = nil, nil
@@ -920,12 +949,12 @@ resolve_signature :: proc(ctx: ^Ctx, n: Node_Id, x: tree.Proc_Type) -> ^Type {
 			why := foreign_mismatch(p.type)
 			if p.mode != .None { why = "C has no parameter modes; declare a raw pointer" }
 			if p.type.kind == .Array { why = "C passes arrays as pointers to their first element; use `[^]T`, or wrap the array in a struct" }
-			if why != "" { help(error(ctx.c.sink, "E0308", p.span, fmt.aprintf("`%s` cannot be passed to C", p.type.name), "has no C counterpart"), why) }
+			if why != "" { help(error(ctx.c.sink, "E0308", p.span, fmt.aprintf("`%s` cannot be passed to C", p.type.name), "has no C counterpart"), ctx.c.sink, why) }
 			// C passes structs by value, so the callee gets its own copy.
 			if !is_scalar(p.type) { p.mode = .Sink }
 		}
 		why := "C cannot return arrays" if result.kind == .Array else "" if result.kind == .Void else foreign_mismatch(result)
-		if why != "" { help(error(ctx.c.sink, "E0308", span_of(ctx, n), fmt.aprintf("`%s` cannot be returned from C", result.name), "has no C counterpart"), why) }
+		if why != "" { help(error(ctx.c.sink, "E0308", span_of(ctx, n), fmt.aprintf("`%s` cannot be returned from C", result.name), "has no C counterpart"), ctx.c.sink, why) }
 	}
 	return proc_type(params[:], result)
 }
@@ -937,11 +966,11 @@ check_by_value :: proc(c: ^Checker, e: ^Entity, t: ^Type, span: Span) {
 	if t.kind != .Struct { return }
 	name := t.entity.link_name if t.entity.link_name != "" else t.name
 	if e.inst.c_source < 0 {
-		help(error(c.sink, "E0308", span, fmt.aprintf("`%s` can only be passed by value to C code of this package", t.name), fmt.aprintf("`%s` is not defined in a vendored C file", e.inst.link_name)),
+		help(error(c.sink, "E0308", span, fmt.aprintf("`%s` can only be passed by value to C code of this package", t.name), fmt.aprintf("`%s` is not defined in a vendored C file", e.inst.link_name)), c.sink,
 			"pass a pointer, or call a small wrapper in a `.c` file next to this one")
 	} else if t.entity.link_name == "" && c_type_of(e.pkg, name) == "" {
-		label(help(error(c.sink, "E0308", span, fmt.aprintf("cannot tell which C type `%s` stands for", t.name), "needs the C declaration to check the layout"),
-			"name it as C does, or say so at its declaration: `@(link_name=\"struct point\")`"), t.entity.span, "declared here")
+		label(help(error(c.sink, "E0308", span, fmt.aprintf("cannot tell which C type `%s` stands for", t.name), "needs the C declaration to check the layout"), c.sink,
+			"name it as C does, or say so at its declaration: `@(link_name=\"struct point\")`"), c.sink, t.entity.span, "declared here")
 	}
 }
 

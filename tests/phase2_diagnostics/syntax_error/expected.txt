@@ -4,16 +4,22 @@ error[E0001]: expected an operand
 5 | }
   | ^ syntax error
 
-error[E0001]: expected ')', got '}'
- --> tests/phase2_diagnostics/syntax_error/main.odin:5:1
+error[E0001]: expected an operand
+ --> tests/phase2_diagnostics/syntax_error/main.odin:9:9
   |
-5 | }
-  | ^ syntax error
+9 |     if y = = 2 { y = 3 }
+  |            ^ syntax error
 
-error[E0001]: expected '}', got 'EOF'
- --> tests/phase2_diagnostics/syntax_error/main.odin:6:1
-  |
-6 | 
-  | ^ syntax error
+error[E0001]: expected ']', got 'identifier'
+  --> tests/phase2_diagnostics/syntax_error/main.odin:11:2
+   |
+11 |     w := y
+   |     ^ syntax error
 
-error: aborting due to 3 previous errors
+error[E0001]: expected '}', got 'identifier'
+  --> tests/phase2_diagnostics/syntax_error/main.odin:14:21
+   |
+14 | Point :: struct { x int }
+   |                     ^ syntax error
+
+error: aborting due to 4 previous errors

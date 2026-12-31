@@ -1,5 +1,6 @@
 package mir
 
+import "core:fmt"
 import "sema"
 
 @(private)
@@ -223,9 +224,9 @@ is_exclusive_slice :: proc(e: ^Expr) -> bool {
 // to right; `place` then only checks bounds. No user code can run between a bounds check and the
 // access it guards.
 @(private)
-lower_place :: proc(b: ^Builder, e: ^Expr) -> Place {
+lower_place :: proc(b: ^Builder, e: ^Expr, missing := Missing.Zero) -> Place {
 	prepare(b, e)
-	return place(b, e)
+	return place(b, e, missing)
 }
 
 @(private)
@@ -241,22 +242,41 @@ prepare :: proc(b: ^Builder, e: ^Expr) {
 	case .Deref: hold(b, e, e.a)
 	case .Index:
 		prepare(b, e.a)
-		hold(b, e, e.b)
+		if e.a.type.kind == .Map && needs_drop(e.b.type) { b.held[e] = borrow(b, lower_place(b, e.b), false, e.b.span) } else { hold(b, e, e.b) }
 	case: hold(b, e, e)
 	}
 }
 
+// Like `prepare`, but a map that is stored into takes over the key.
 @(private)
-place :: proc(b: ^Builder, e: ^Expr) -> Place {
+prepare_target :: proc(b: ^Builder, e: ^Expr) {
+	if e.kind != .Index || e.a.type.kind != .Map { prepare(b, e); return }
+	prepare(b, e.a)
+	t := temp(b, e.b.type, e.b.span)
+	lower_into(b, place_of(t), e.b)
+	b.held[e] = t
+}
+
+// `missing` is what becomes of a key that is not in its map.
+@(private)
+place :: proc(b: ^Builder, e: ^Expr, missing := Missing.Zero) -> Place {
+	inner := Missing.Zero if missing == .Zero else .Panic
 	#partial switch e.kind {
 	case .Local:
 		p := place_of(b.locals[e.local])
 		return p if e.local.ref == .None else extend(p, {kind = .Deref})
 	case .Global: return Place{local = GLOBAL, global = e.global}
-	case .Field:  return extend(place(b, e.a), {kind = .Field, index = e.index})
+	case .Field:  return extend(place(b, e.a, inner), {kind = .Field, index = e.index})
 	case .Deref:  return extend(place_of(held(b, e)), {kind = .Deref})
 	case .Index:
-		base, i := place(b, e.a), held(b, e)
+		base, i := place(b, e.a, inner), held(b, e)
+		if e.a.type.kind == .Map {
+			t := temp(b, sema.ref_to(e.type, missing != .Zero), e.span)
+			if s := describe(b.body, base); s[0] == '`' { b.body.locals[t].name = fmt.aprintf("%s[_]", s[1:len(s)-1]) }
+			key := move_of(b, place_of(i), e.b.span) if missing == .Insert else copy_of(b, place_of(i), e.b.span)
+			assign_value(b, place_of(t), {kind = .Lookup, type = b.body.locals[t].type, place = base, a = key, mut = missing != .Zero, missing = missing}, e.span)
+			return extend(place_of(t), {kind = .Deref})
+		}
 		if e.a.type.kind != .Multi_Pointer {
 			args := make([]Operand, 1)
 			args[0] = copy_of(b, place_of(i), e.b.span)
@@ -311,7 +331,7 @@ prepare_slice :: proc(b: ^Builder, e: ^Expr) -> (v: Rvalue) {
 @(private)
 cut :: proc(b: ^Builder, dest: Place, e: ^Expr, v: Rvalue) {
 	v := v
-	v.place = place(b, e.a)
+	v.place = place(b, e.a, .Panic if e.flag else .Zero)
 	assign_value(b, dest, v, e.span)
 }
 
@@ -325,7 +345,7 @@ lower_into :: proc(b: ^Builder, dest: Place, e: ^Expr) {
 		p := lower_place(b, e)
 		if is_exclusive_slice(e) { assign_value(b, dest, {kind = .Slice, type = e.type, place = p}, span) } else { assign(b, dest, move_of(b, p, span), span) }
 	case .Slice: lower_slice(b, dest, e)
-	case .Address: assign_value(b, dest, {kind = .Address, type = e.type, place = lower_place(b, e.a)}, span)
+	case .Address: assign_value(b, dest, {kind = .Address, type = e.type, place = lower_place(b, e.a, .Panic)}, span)
 	case .Unary: assign_value(b, dest, {kind = .Unary, type = e.type, op = e.op, a = lower_operand(b, e.a)}, span)
 	case .Binary:
 		if e.op == .Cmp_And || e.op == .Cmp_Or {
@@ -354,6 +374,17 @@ lower_into :: proc(b: ^Builder, dest: Place, e: ^Expr) {
 	case .Aggregate: lower_aggregate(b, dest, e)
 	case .Call:      lower_call(b, dest, true, e)
 	case .Builtin:   lower_builtin(b, dest, e.type.kind != .Void, e)
+	case .Lookup:
+		args := make([]Operand, 2)
+		at := new_clone(Expr{kind = .Index, type = e.type.fields[0].type, span = span, a = e.a, b = e.b})
+		prepare(b, at)
+		found := temp(b, sema.t_bool, span)
+		args[0] = copy_of(b, place_of(borrow(b, place(b, e.a), false, span)), span)
+		args[1] = copy_of(b, place_of(held(b, at)), e.b.span)
+		emit(b, {kind = .Builtin, builtin = .Contains, place = place_of(found), has_place = true, args = args, span = span})
+		pair := make([]Operand, 2)
+		pair[0], pair[1] = copy_of(b, place(b, at), span), copy_of(b, place_of(found), span)
+		assign_value(b, dest, {kind = .Aggregate, type = e.type, ops = pair}, span)
 	case .Assert:
 		u := lower_place(b, e.a)
 		hit, miss, done := new_block(b), new_block(b), new_block(b)
@@ -468,12 +499,30 @@ lower_aggregate :: proc(b: ^Builder, dest: Place, e: ^Expr) {
 		}
 		assign(b, dest, move_of(b, place_of(t), e.span), e.span)
 		return
+	case .Map:
+		t := temp(b, e.type, e.span)
+		args := make([]Operand, 1)
+		args[0] = const_int(i128(len(e.list)), sema.t_int, e.span)
+		emit(b, {kind = .Builtin, builtin = .Make, place = place_of(t), has_place = true, args = args, span = e.span})
+		for x, i in e.list {
+			key := lower_operand(b, e.keys[i])
+			map_set(b, place_of(t), key, lower_operand(b, x), x.span)
+		}
+		assign(b, dest, move_of(b, place_of(t), e.span), e.span)
+		return
 	}
 	ops := make([]Operand, len(e.list))
 	for x, i in e.list {
 		if x == nil { ops[i] = zero(e.type.fields[i].type, e.span) } else { ops[i] = lower_operand(b, x) }
 	}
 	assign_value(b, dest, {kind = .Aggregate, type = e.type, ops = ops}, e.span)
+}
+
+@(private)
+map_set :: proc(b: ^Builder, m: Place, key, value: Operand, span: Span) {
+	args := make([]Operand, 3)
+	args[0], args[1], args[2] = copy_of(b, place_of(borrow(b, m, true, span)), span), key, value
+	emit(b, {kind = .Builtin, builtin = .Map_Set, args = args, span = span})
 }
 
 // Arguments are evaluated left to right, except that `inout` borrows start last. That keeps
@@ -498,7 +547,7 @@ lower_args :: proc(b: ^Builder, args: []sema.Arg, params: []Param) -> (ops: []Op
 			p = place_of(t)
 		} else {
 			b.lending = arg.span
-			p = place(b, e)
+			p = place(b, e, .Panic)
 			b.lending = {}
 		}
 		ops[i] = copy_of(b, place_of(borrow(b, p, true, arg.span)), arg.span)
@@ -549,12 +598,17 @@ lower_builtin :: proc(b: ^Builder, dest: Place, has_dest: bool, e: ^Expr) {
 		s.args = make([]Operand, len(e.args))
 		prepare(b, e.args[0].expr)
 		for a, i in e.args[1:] { s.args[i+1] = lower_operand(b, a.expr) }
-		s.args[0] = copy_of(b, place_of(borrow(b, place(b, e.args[0].expr), true, e.args[0].span)), e.args[0].span)
+		s.args[0] = copy_of(b, place_of(borrow(b, place(b, e.args[0].expr, .Panic), true, e.args[0].span)), e.args[0].span)
+	case .Delete_Key:
+		s.args = make([]Operand, 2)
+		prepare(b, e.args[0].expr)
+		s.args[1] = lower_argument(b, e.args[1], .In, &keep)
+		s.args[0] = copy_of(b, place_of(borrow(b, place(b, e.args[0].expr, .Panic), true, e.args[0].span)), e.args[0].span)
 	case .Print_To:
 		s.args = make([]Operand, len(e.args))
 		prepare(b, e.args[0].expr)
 		for a, i in e.args[1:] { s.args[i+1] = lower_argument(b, a, .In, &keep) }
-		s.args[0] = copy_of(b, place_of(borrow(b, place(b, e.args[0].expr), true, e.args[0].span)), e.args[0].span)
+		s.args[0] = copy_of(b, place_of(borrow(b, place(b, e.args[0].expr, .Panic), true, e.args[0].span)), e.args[0].span)
 	case .Join:
 		// Joining is what dropping a thread handle does.
 		t := temp(b, e.args[0].expr.type, span)
@@ -628,20 +682,24 @@ lower_stmt :: proc(b: ^Builder, s: sema.Stmt) {
 	case .Assign:
 		push_brief(b, statement_end(s))
 		// Every target is located before anything is stored, so no store can redirect another.
-		for l in s.lhs { if l != nil { prepare(b, l) } }
+		for l in s.lhs { if l != nil { prepare_target(b, l) } }
 		for x in s.init { lower_stmt(b, x) }
 		values := make([]Operand, len(s.rhs))
 		for r, i in s.rhs { values[i] = lower_operand(b, r) }
 		for l, i in s.lhs {
 			if l == nil { continue }
-			p := place(b, l)
+			if l.kind == .Index && l.a.type.kind == .Map {
+				map_set(b, place(b, l.a, .Panic), move_of(b, place_of(held(b, l)), l.b.span), values[i], s.span)
+				continue
+			}
+			p := place(b, l, .Panic)
 			if needs_drop(l.type) { emit(b, {kind = .Drop, place = p, span = l.span, overwrites = true}) }
 			assign(b, p, values[i], s.span)
 		}
 		pop_scope(b)
 	case .Op_Assign:
 		push_brief(b, statement_end(s))
-		prepare(b, s.x)
+		prepare_target(b, s.x)
 		if s.op == .Cmp_And || s.op == .Cmp_Or {
 			value := temp(b, s.x.type, s.y.span)
 			assign(b, place_of(value), copy_of(b, place(b, s.x), s.x.span), s.x.span)
@@ -650,12 +708,12 @@ lower_stmt :: proc(b: ^Builder, s: sema.Stmt) {
 			if s.op == .Cmp_And { branch(b, c, more, done) } else { branch(b, c, done, more) }
 			b.at = more
 			lower_scoped_into(b, place_of(value), s.y)
-			assign(b, place(b, s.x), copy_of(b, place_of(value), s.y.span), s.span)
+			assign(b, place(b, s.x, .Insert), copy_of(b, place_of(value), s.y.span), s.span)
 			jump(b, done)
 			b.at = done
 		} else {
 			y := lower_operand(b, s.y)
-			p := place(b, s.x)
+			p := place(b, s.x, .Insert)
 			t := temp(b, s.x.type, s.x.span)
 			assign_value(b, place_of(t), {kind = .Binary, type = s.x.type, op = s.op, a = copy_of(b, p, s.x.span), b = y}, s.span)
 			assign(b, p, copy_of(b, place_of(t), s.span), s.span)
@@ -699,6 +757,7 @@ lower_stmt :: proc(b: ^Builder, s: sema.Stmt) {
 		pop_scope(b)
 	case .For_Range:   lower_range(b, s)
 	case .For_Each:    lower_each(b, s)
+	case .For_Map:     lower_each_entry(b, s)
 	case .Switch:      lower_switch(b, s)
 	case .Type_Switch: lower_type_switch(b, s)
 	case .Return:      lower_return(b, s)
@@ -822,8 +881,8 @@ bind_loop_value :: proc(b: ^Builder, l: ^sema.Local, op: Operand) {
 lower_each :: proc(b: ^Builder, s: sema.Stmt) {
 	push_scope(b, s.end)
 	for i in s.init { lower_stmt(b, i) }
-	seq := lower_place(b, s.x)
 	mut := s.local.ref == .Mut
+	seq := lower_place(b, s.x, .Panic if mut else .Zero)
 	// Borrow the sequence for the whole loop: it can neither change length nor move under it.
 	if mut || s.x.type.kind == .Array { seq = extend(place_of(borrow(b, seq, mut, s.x.span)), {kind = .Deref}) } else {
 		t := temp(b, sema.slice_of(s.x.type.elem), s.x.span)
@@ -864,12 +923,51 @@ lower_each :: proc(b: ^Builder, s: sema.Stmt) {
 	pop_scope(b)
 }
 
+// Entries come in the order they were put in.
+@(private)
+lower_each_entry :: proc(b: ^Builder, s: sema.Stmt) {
+	push_scope(b, s.end)
+	for i in s.init { lower_stmt(b, i) }
+	mut := s.index != nil && s.index.ref == .Mut
+	m := lower_place(b, s.x, .Panic if mut else .Zero)
+	m = extend(place_of(borrow(b, m, mut, s.x.span)), {kind = .Deref})
+	at := temp(b, sema.t_int, s.span)
+	assign(b, place_of(at), const_int(0, sema.t_int, s.span), s.span)
+	head, body, next, done := new_block(b), new_block(b), new_block(b), new_block(b)
+	b.targets[s.node] = {done, next, len(b.scopes)}
+	jump(b, head)
+	b.at = head
+	assign_value(b, place_of(at), {kind = .Next, type = sema.t_int, place = m, a = copy_of(b, place_of(at), s.span)}, s.x.span)
+	cond := new_local(b, {type = sema.t_bool, span = s.span})
+	assign_value(b, place_of(cond), {kind = .Binary, op = .Gt_Eq, type = sema.t_bool, a = copy_of(b, place_of(at), s.span), b = const_int(0, sema.t_int, s.span)}, s.span)
+	branch(b, copy_of(b, place_of(cond), s.span), body, done)
+	b.at = body
+	push_scope(b, s.end)
+	part :: proc(b: ^Builder, l: ^sema.Local, p: Place, span: Span) {
+		if l.ref == .None { bind_loop_value(b, l, copy_of(b, p, span)); return }
+		id := declare(b, l)
+		assign_value(b, place_of(id), {kind = .Ref, type = b.body.locals[id].type, place = p, mut = l.ref == .Mut}, span)
+		append(&b.scopes[len(b.scopes)-1].items, Scope_Item{local = id})
+	}
+	part(b, s.local, extend(m, {kind = .Key, local = at}), s.x.span)
+	if s.index != nil { part(b, s.index, extend(m, {kind = .Value, local = at}), s.x.span) }
+	lower_block(b, s.body, s.end)
+	pop_scope(b)
+	jump(b, next)
+	b.at = next
+	step(b, at, s.span)
+	jump(b, head)
+	b.at = done
+	pop_scope(b)
+}
+
 @(private)
 lower_switch :: proc(b: ^Builder, s: sema.Stmt) {
 	push_scope(b, s.end)
 	for i in s.init { lower_stmt(b, i) }
 	x := temp(b, s.x.type, s.x.span)
-	lower_scoped_into(b, place_of(x), s.x)
+	// Text that is looked at lives as long as the switch.
+	if sema.has_borrow(s.x.type) { lower_into(b, place_of(x), s.x) } else { lower_scoped_into(b, place_of(x), s.x) }
 	done := new_block(b)
 	b.targets[s.node] = {break_to = done, depth = len(b.scopes)}
 	bodies := make([]Block_Id, len(s.cases))
@@ -911,7 +1009,9 @@ lower_switch :: proc(b: ^Builder, s: sema.Stmt) {
 @(private)
 lower_type_switch :: proc(b: ^Builder, s: sema.Stmt) {
 	push_scope(b, s.end)
-	u := lower_place(b, s.x)
+	changes := false
+	for c in s.cases { if c.binding != nil && c.binding.ref == .Mut { changes = true } }
+	u := lower_place(b, s.x, .Panic if changes else .Zero)
 	tag := tag_of(b, u, s.x.span)
 	done := new_block(b)
 	b.targets[s.node] = {break_to = done, depth = len(b.scopes)}

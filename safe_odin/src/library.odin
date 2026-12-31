@@ -17,6 +17,7 @@ Library_Package :: struct {
 library_packages := [?]Library_Package{
 	{"fmt", #load_directory("library/fmt")},
 	{"fs", #load_directory("library/fs")},
+	{"hash", #load_directory("library/hash")},
 	{"mem", #load_directory("library/mem")},
 	{"os", #load_directory("library/os")},
 	{"strings", #load_directory("library/strings")},

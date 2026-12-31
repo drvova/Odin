@@ -16,12 +16,36 @@
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <fcntl.h>
+#include <io.h>
 #else
 #include <pthread.h>
 #endif
 
+// An allocation that is too large ends in our own panic in checked builds as well.
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define ODIN_ASAN
+#endif
+#elif defined(__SANITIZE_ADDRESS__)
+#define ODIN_ASAN
+#endif
+#if defined(ODIN_ASAN)
+const char *__asan_default_options(void);
+__attribute__((weak, used)) const char *__asan_default_options(void) { return "allocator_may_return_null=1"; }
+#endif
+
 typedef struct { const uint8_t *data; int64_t len; } odin_string;
+typedef struct { uint8_t *data; int64_t len, cap; } odin_owned_string;
 typedef void (*odin_fn)(void);
+
+// Text goes out byte for byte, on Windows as well.
+static void odin_open_output(void) {
+#if defined(_WIN32)
+	_setmode(1, _O_BINARY);
+	_setmode(2, _O_BINARY);
+#endif
+}
 
 // Every owned allocation is counted. Debug and test builds check that none is left at exit.
 static _Atomic int64_t __odin_live_allocs;
@@ -136,17 +160,23 @@ static void odin_free(void *p) {
 	atomic_fetch_sub_explicit(&__odin_live_allocs, 1, memory_order_relaxed);
 	free(p);
 }
-// Strings are plain values that anything may keep, so text made at run time lives until exit. The
-// blocks form a list, which is all that ever happens to them.
-static _Atomic uintptr_t __odin_permanent;
-static odin_string odin_keep(const void *data, size_t size) {
-	if (size == 0) return (odin_string){};
-	uintptr_t *block = size > INT64_MAX/2 ? nullptr : malloc(sizeof *block + size);
-	if (block == nullptr) odin_panic("out of memory", "a string", 0);
-	uintptr_t next = atomic_load(&__odin_permanent);
-	do *block = next; while (!atomic_compare_exchange_weak(&__odin_permanent, &next, (uintptr_t)block));
-	memcpy(block + 1, data, size);
-	return (odin_string){(uint8_t *)(block + 1), (int64_t)size};
+static odin_owned_string odin_own(const void *data, int64_t len, const char *file, int line) {
+	odin_owned_string s = {odin_alloc(len, 1, file, line), len, len};
+	if (len > 0) memcpy(s.data, data, (size_t)len);
+	return s;
+}
+// `strings.leak` hands memory over to the process: it is no longer counted, and never freed. The
+// blocks stay in a list, so that no leak checker takes them for lost.
+typedef struct odin_leaked { void *data; uintptr_t next; } odin_leaked;
+static _Atomic uintptr_t __odin_leaked;
+void odin_leak(void *data) {
+	if (data == nullptr) return;
+	odin_leaked *block = malloc(sizeof *block);
+	if (block == nullptr) odin_panic("out of memory", "strings.leak", 0);
+	block->data = data;
+	block->next = atomic_load(&__odin_leaked);
+	while (!atomic_compare_exchange_weak(&__odin_leaked, &block->next, (uintptr_t)block)) {}
+	atomic_fetch_sub_explicit(&__odin_live_allocs, 1, memory_order_relaxed);
 }
 
 // The command line.
@@ -167,6 +197,80 @@ static void *odin_grow(void *data, int64_t len, int64_t *cap, int64_t extra, siz
 	odin_free(data);
 	*cap = want;
 	return p;
+}
+
+// Maps. The entries stand one after the other in the order they were added, so the order they are
+// visited in depends on nothing else. `index` finds them by their hash: 0 is a free slot, i+1 the
+// entry i, with collisions in the slots behind. Removed entries stay, with the hash 0, until the
+// table is laid out anew. The hash comes first in every entry.
+typedef struct { void *data; int64_t *index; int64_t len, used, cap; uint64_t slots; } odin_map;
+
+#define ODIN_HASH_START 0xcbf29ce484222325u
+static inline uint64_t odin_hash_word(uint64_t h, uint64_t v) {
+	h = (h ^ v) * 0x9e3779b97f4a7c15u;
+	return h ^ h >> 32;
+}
+static inline uint64_t odin_hash_bytes(uint64_t h, const uint8_t *data, int64_t len) {
+	for (int64_t i = 0; i < len; i++) h = (h ^ data[i]) * 0x100000001b3u;
+	return odin_hash_word(h, (uint64_t)len);
+}
+static inline uint64_t odin_hash_end(uint64_t h) { return (h ^ h >> 29) | (uint64_t)1 << 63; }
+static inline bool odin_same_bytes(const uint8_t *a, int64_t n, const uint8_t *b, int64_t m) { return n == m && (n == 0 || memcmp(a, b, (size_t)n) == 0); }
+
+static inline uint64_t odin_map_hash(const odin_map *m, int64_t i, size_t size) {
+	uint64_t h;
+	memcpy(&h, (const char *)m->data + (size_t)i*size, sizeof h);
+	return h;
+}
+static inline int64_t odin_map_next(const odin_map *m, int64_t i, size_t size) {
+	while (i < m->used && odin_map_hash(m, i, size) == 0) i++;
+	return i < m->used ? i : -1;
+}
+static void odin_map_link(odin_map *m, uint64_t h, int64_t i) {
+	uint64_t at = h;
+	while (m->index[at & (m->slots-1)] != 0) at++;
+	m->index[at & (m->slots-1)] = i + 1;
+}
+static void odin_map_free(odin_map *m) { odin_free(m->data); odin_free(m->index); }
+// Lays the table out anew, with room for at least `want` entries.
+static void odin_map_reserve(odin_map *m, int64_t want, size_t size, const char *file, int line) {
+	if (want < 0) odin_panic("negative length", file, line);
+	if (want == 0) return;
+	if (want > INT64_MAX/32) odin_panic("out of memory", file, line);
+	odin_map to = {.cap = 8};
+	while (to.cap < want) to.cap *= 2;
+	to.slots = (uint64_t)to.cap * 2;
+	to.data = odin_alloc(to.cap, size, file, line);
+	to.index = odin_alloc((int64_t)to.slots, sizeof *to.index, file, line);
+	for (int64_t i = 0; (i = odin_map_next(m, i, size)) >= 0; i++) {
+		memcpy((char *)to.data + (size_t)to.used*size, (const char *)m->data + (size_t)i*size, size);
+		odin_map_link(&to, odin_map_hash(m, i, size), to.used++);
+	}
+	to.len = to.used;
+	odin_map_free(m);
+	*m = to;
+}
+// The number of a new entry, which the caller fills in.
+static int64_t odin_map_add(odin_map *m, uint64_t h, size_t size, const char *file, int line) {
+	if (m->used == m->cap) odin_map_reserve(m, m->len < m->cap/2 ? m->cap : m->cap*2 + 1, size, file, line);
+	odin_map_link(m, h, m->used);
+	m->len++;
+	return m->used++;
+}
+// Forgets the removed entries of an empty map, once there are enough of them to be worth it.
+static void odin_map_forget(odin_map *m) {
+	if ((uint64_t)m->used < m->slots/16) return;
+	memset(m->index, 0, m->slots*sizeof *m->index);
+	m->used = 0;
+}
+static void odin_map_clear(odin_map *m, size_t size) {
+	if (m->used == 0) return;
+	memset(m->data, 0, (size_t)m->used*size);
+	m->len = 0;
+	odin_map_forget(m);
+}
+static void odin_map_removed(odin_map *m) {
+	if (--m->len == 0) odin_map_forget(m);
 }
 
 // Threads.
@@ -332,6 +436,12 @@ static void odin_text_append(odin_text *t, uint8_t **data, int64_t *len, int64_t
 		*len += (int64_t)t->len;
 	}
 	free(t->data);
+}
+
+static odin_owned_string odin_text_owned(odin_text *t) {
+	if (t->len == 0) { free(t->data); return (odin_owned_string){}; }
+	atomic_fetch_add_explicit(&__odin_live_allocs, 1, memory_order_relaxed);
+	return (odin_owned_string){(uint8_t *)t->data, (int64_t)t->len, (int64_t)t->cap};
 }
 
 static void odin_finish(void) {

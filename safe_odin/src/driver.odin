@@ -33,8 +33,8 @@ load_tree :: proc(s: ^Session) -> (^backend.Tree, bool) {
 
 // Prints whatever was reported and turns it into an exit code.
 finish :: proc(s: ^Session) -> int {
-	if backend.error_count(s.sink) == 0 { return 0 }
-	fmt.eprint(backend.render_all(s.sink))
+	if backend.error_count(s.sink^) == 0 { return 0 }
+	fmt.eprint(backend.render_all(s.sink^))
 	return 1
 }
 
@@ -70,14 +70,14 @@ compile :: proc(command, dir: string, opt: Options) -> int {
 			}
 		}
 		status("Checking" if command == "check" else "Compiling", backend.tree_path(p))
-		errors := backend.error_count(s.sink)
+		errors := backend.error_count(s.sink^)
 		info := backend.check_package(checker, p)
 		if opt.dump_symbols {
 			for i in info.insts { fmt.println(i.link_name if i.is_foreign else i.cname) }
 		}
-		if backend.error_count(s.sink) > errors { continue }
+		if backend.error_count(s.sink^) > errors { continue }
 		module := backend.build_module(checker, info)
-		if backend.error_count(s.sink) > errors { continue } // its arena holds the diagnostics
+		if backend.error_count(s.sink^) > errors { continue } // its arena holds the diagnostics
 		mir := backend.dump_mir(module)
 		if opt.dump_mir { fmt.print(mir) }
 		remember(&entries, key, "mir", backend.unplace_text(p, mir))

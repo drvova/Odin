@@ -38,7 +38,7 @@ join_fragments :: proc(p: Program) -> (text: string, err: string) {
 		fmt.sbprintf(&b, "\n// %v\n", s)
 		strings.write_string(&b, strings.to_string(sections[s]))
 	}
-	fmt.sbprintf(&b, "\nstatic void odin_init(void) {{\n%s}}\n\n", strings.to_string(sections[.Init]))
+	fmt.sbprintf(&b, "\nstatic void odin_init(void) {{\n\todin_open_output();\n%s}}\n\n", strings.to_string(sections[.Init]))
 	if !p.test {
 		fmt.sbprintf(&b, "int main(int argc, char **argv) {{\n\todin_argc = argc; odin_argv = argv;\n\todin_init();\n\t%s();\n\todin_finish();\n\treturn 0;\n}}\n", main_name)
 		return strings.to_string(b), ""

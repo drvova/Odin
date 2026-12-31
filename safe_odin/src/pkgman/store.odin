@@ -1,94 +1,78 @@
 package pkgman
 
-import "core:crypto/sha2"
-import "core:encoding/hex"
-import "core:fmt"
-import "core:os"
-import "core:slice"
-import "core:strings"
+import "std:fmt"
+import "std:fs"
+import "std:hash"
+import "std:os"
+import "std:strings"
 
 // `~/.odin/cache` layout:
 //   git/<sha256 of url>.git   bare clones
 //   pkg/<sha256 of tree>/     immutable, content-addressed package sources
 //   origin/<sha256>           for a url and commit: the tree it was found to contain
 //   build/<key>.*             compiler outputs, owned by the `cache` package
-cache_root :: proc() -> string {
-	if dir := os.get_env("ODIN_CACHE_DIR", context.allocator); dir != "" { return dir }
-	home, err := os.user_home_dir(context.allocator)
-	if err != nil || home == "" { home = "." }
+cache_root :: proc() -> String {
+	dir, given := os.get_env("ODIN_CACHE_DIR")
+	if given && dir != "" { return dir }
+	home, known := os.get_env(HOME)
+	if !known || home == "" { home = String(".") }
 	return strings.concatenate({home, "/.odin/cache"})
 }
 
 @(private)
-sha256_text :: proc(s: string) -> string {
-	ctx: sha2.Context_256
-	sha2.init_256(&ctx)
-	sha2.update(&ctx, transmute([]byte)s)
-	sum: [32]byte
-	sha2.final(&ctx, sum[:])
-	return string(hex.encode(sum[:]))
-}
+HOME :: "USERPROFILE" when ODIN_OS == .Windows else "HOME"
 
 // Hash of a source tree: sorted relative paths, entry kinds, sizes and contents.
-hash_tree :: proc(dir: string) -> (sum: string, ok: bool) {
-	ctx: sha2.Context_256
-	sha2.init_256(&ctx)
-	hash_directory(&ctx, dir, "") or_return
-	out: [32]byte
-	sha2.final(&ctx, out[:])
-	return string(hex.encode(out[:])), true
+hash_tree :: proc(dir: string) -> (sum: String, ok: bool) {
+	h := hash.sha256_start()
+	if !hash_directory(inout h, dir, "") { return String{}, false }
+	return hash.sha256_hex(h), true
 }
 
 @(private)
-hash_directory :: proc(ctx: ^sha2.Context_256, dir, rel: string) -> bool {
-	infos, err := os.read_all_directory_by_path(dir, context.allocator)
-	if err != nil { return false }
-	slice.sort_by(infos, proc(a, b: os.File_Info) -> bool { return a.name < b.name })
-	for info in infos {
-		full := strings.concatenate({dir, "/", info.name})
-		name := strings.concatenate({rel, info.name})
-		feed :: proc(ctx: ^sha2.Context_256, s: string) { sha2.update(ctx, transmute([]byte)s) }
-		#partial switch info.type {
+hash_directory :: proc(inout h: hash.Sha256, dir, rel: string) -> bool {
+	entries, err := fs.read_directory(dir) // sorted by name
+	if err != .None { return false }
+	for entry in entries {
+		full := strings.concatenate({dir, "/", entry.name})
+		name := strings.concatenate({rel, entry.name})
+		#partial switch entry.kind {
 		case .Directory:
-			feed(ctx, fmt.tprintf("dir %s\x00", name))
-			hash_directory(ctx, full, strings.concatenate({name, "/"})) or_return
+			hash.sha256_text(inout h, fmt.aprintf("dir %s\x00", name))
+			if !hash_directory(inout h, full, strings.concatenate({name, "/"})) { return false }
 		case .Symlink:
-			target, link_err := os.read_link(full, context.allocator)
-			if link_err != nil { return false }
-			feed(ctx, fmt.tprintf("link %s\x00%s\x00", name, target))
+			target, unread := fs.read_link(full)
+			if unread != .None { return false }
+			hash.sha256_text(inout h, fmt.aprintf("link %s\x00%s\x00", name, target))
 		case:
-			data, read_err := os.read_entire_file(full, context.allocator)
-			if read_err != nil { return false }
-			feed(ctx, fmt.tprintf("file %s\x00%d\x00", name, len(data)))
-			sha2.update(ctx, data)
+			data, unread := fs.read_entire_file(full)
+			if unread != .None { return false }
+			hash.sha256_text(inout h, fmt.aprintf("file %s\x00%d\x00", name, len(data)))
+			hash.sha256_bytes(inout h, data[:])
 		}
 	}
 	return true
 }
 
+// What git wrote to standard output, or what it complained about.
 @(private)
-git :: proc(args: ..string) -> (out: string, err: string) {
-	command: [dynamic]string
-	append(&command, "git", "-c", "core.autocrlf=false", "-c", "advice.detachedHead=false")
-	append(&command, ..args)
+git :: proc(args: []string) -> (out: String, err: String) {
 	// Run from a git hook, the compiler inherits variables that point git at the user's repository.
-	env: [dynamic]string
-	all, env_err := os.environ(context.allocator)
-	if env_err != nil { return "", "cannot read the environment" }
-	for v in all {
-		switch v[:max(strings.index_byte(v, '='), 0)] {
-		case "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_OBJECT_DIRECTORY",
-		     "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE", "GIT_IMPLICIT_WORK_TREE":
-		case: append(&env, v)
-		}
+	// Programs are run with the environment of this process, so they have to go from there.
+	for name in ([]string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_OBJECT_DIRECTORY",
+	                      "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE", "GIT_IMPLICIT_WORK_TREE"}) {
+		os.unset_env(name)
 	}
-	state, stdout, stderr, exec_err := os.process_exec({command = command[:], env = env[:]}, context.allocator)
-	if exec_err != nil { return "", "could not run `git`; is it installed?" }
-	if !state.success {
-		text := strings.trim_space(string(stderr))
-		return "", text if text != "" else "git failed"
+	command: [dynamic]string
+	append(inout command, "git", "-c", "core.autocrlf=false", "-c", "advice.detachedHead=false")
+	for a in args { append(inout command, a) }
+	result, failed := os.run_split(command[:])
+	if failed != .None { return String{}, String("could not run `git`; is it installed?") }
+	if result.code != 0 {
+		text := strings.trim_space(result.errors)
+		return String{}, String(text if text != "" else "git failed")
 	}
-	return strings.trim_space(string(stdout)), ""
+	return String(strings.trim_space(result.out)), String{}
 }
 
 // `scheme://...`, an absolute path, or ssh's `host:path`.
@@ -99,95 +83,99 @@ is_absolute_url :: proc(url: string) -> bool {
 	return colon > 0 && strings.index_any(url[:colon], "/\\") < 0
 }
 
+// The commit `rev` stands for, "" if there is none.
+@(private)
+resolve :: proc(repo, rev: string) -> String {
+	commit, err := git({"--git-dir", repo, "rev-parse", "--verify", "--quiet", "--end-of-options", strings.concatenate({rev if rev != "" else "HEAD", "^{commit}"})})
+	return commit if err == "" else String{}
+}
+
 // Clones or refreshes `url`, resolves `rev` and exports that commit into the content store.
-fetch_git :: proc(url, rev: string, refresh: bool) -> (locked: Locked, err: string) {
+fetch_git :: proc(url, rev: string, refresh: bool) -> (locked: Locked, err: String) {
 	if strings.has_prefix(url, "-") || strings.has_prefix(rev, "-") {
-		return {}, "a git url or revision may not start with `-`"
+		return {}, String("a git url or revision may not start with `-`")
 	}
 	if !is_absolute_url(url) {
-		return {}, "a git url has to be absolute: a relative one means something else in every directory"
+		return {}, String("a git url has to be absolute: a relative one means something else in every directory")
 	}
 	root := cache_root()
-	repo := fmt.aprintf("%s/git/%s.git", root, sha256_text(url))
+	repo := fmt.aprintf("%s/git/%s.git", root, hash.sha256(url))
 	fresh := false
-	if !os.exists(repo) {
-		if make_err := os.make_directory_all(fmt.aprintf("%s/git", root)); make_err != nil && make_err != .Exist {
+	if !fs.exists(repo) {
+		if fs.make_directory_all(fmt.aprintf("%s/git", root)) != .None {
 			return {}, fmt.aprintf("cannot create `%s/git`", root)
 		}
 		staging := fmt.aprintf("%s.tmp%d", repo, os.get_pid())
-		if _, e := git("clone", "--quiet", "--bare", "--", url, staging); e != "" {
-			os.remove_all(staging)
+		_, e := git({"clone", "--quiet", "--bare", "--", url, staging})
+		if e != "" {
+			fs.remove_all(staging)
 			return {}, e
 		}
-		if os.rename(staging, repo) != nil && !os.exists(repo) {
+		if fs.rename(staging, repo) != .None && !fs.exists(repo) {
 			return {}, fmt.aprintf("cannot create `%s`", repo)
 		}
 		fresh = true
 	}
-	resolve :: proc(repo, rev: string) -> string {
-		want := strings.concatenate({rev if rev != "" else "HEAD", "^{commit}"})
-		commit, e := git("--git-dir", repo, "rev-parse", "--verify", "--quiet", "--end-of-options", want)
-		return commit if e == "" else ""
-	}
 	commit := resolve(repo, rev)
 	if !fresh && (refresh || commit == "") {
-		if _, e := git("--git-dir", repo, "fetch", "--quiet", "--tags", "--force", "origin", "+refs/heads/*:refs/heads/*"); e != "" {
-			return {}, e
-		}
+		_, e := git({"--git-dir", repo, "fetch", "--quiet", "--tags", "--force", "origin", "+refs/heads/*:refs/heads/*"})
+		if e != "" { return {}, e }
 		commit = resolve(repo, rev)
 	}
 	if !is_hex(commit) { return {}, fmt.aprintf("revision `%s` not found in `%s`", rev if rev != "" else "HEAD", url) }
 
 	store := fmt.aprintf("%s/pkg", root)
-	if make_err := os.make_directory_all(store); make_err != nil && make_err != .Exist { return {}, fmt.aprintf("cannot create `%s`", store) }
+	if fs.make_directory_all(store) != .None { return {}, fmt.aprintf("cannot create `%s`", store) }
 	staging := fmt.aprintf("%s/tmp-%s-%d", store, commit, os.get_pid())
-	os.remove_all(staging)
-	defer os.remove_all(staging)
-	if _, e := git("clone", "--quiet", "--no-checkout", "--shared", "--", repo, staging); e != "" { return {}, e }
-	if _, e := git("-C", staging, "checkout", "--quiet", "--detach", commit); e != "" { return {}, e }
-	if os.remove_all(fmt.aprintf("%s/.git", staging)) != nil { return {}, "cannot strip repository metadata" }
+	fs.remove_all(staging)
+	defer fs.remove_all(staging)
+	_, not_cloned := git({"clone", "--quiet", "--no-checkout", "--shared", "--", repo, staging})
+	if not_cloned != "" { return {}, not_cloned }
+	_, not_checked_out := git({"-C", staging, "checkout", "--quiet", "--detach", commit})
+	if not_checked_out != "" { return {}, not_checked_out }
+	if fs.remove_all(fmt.aprintf("%s/.git", staging)) != .None { return {}, String("cannot strip repository metadata") }
 	sum, ok := hash_tree(staging)
-	if !ok { return {}, "cannot hash the exported sources" }
+	if !ok { return {}, String("cannot hash the exported sources") }
 	final := fmt.aprintf("%s/%s", store, sum)
-	if !os.exists(final) && os.rename(staging, final) != nil && !os.exists(final) {
+	if !fs.exists(final) && fs.rename(staging, final) != .None && !fs.exists(final) {
 		return {}, fmt.aprintf("cannot create `%s`", final)
 	}
 	if !remember_origin(url, commit, sum) { return {}, fmt.aprintf("cannot write to `%s`", root) }
-	return Locked{git = url, rev = rev, commit = commit, sha256 = sum}, ""
+	return Locked{git = keep(url), rev = keep(rev), commit = strings.leak(sink commit), sha256 = strings.leak(sink sum)}, String{}
 }
 
 // A tree in the store is only as good as the claim about where it came from, so what each fetched
 // commit contained is written down: a lockfile cannot pair a commit with somebody else's sources.
 @(private)
-origin_path :: proc(url, commit: string) -> string {
-	return fmt.aprintf("%s/origin/%s", cache_root(), sha256_text(fmt.aprintf("%s\n%s", url, commit)))
+origin_path :: proc(url, commit: string) -> String {
+	return fmt.aprintf("%s/origin/%s", cache_root(), hash.sha256(fmt.aprintf("%s\n%s", url, commit)))
 }
 
 @(private)
 remember_origin :: proc(url, commit, sum: string) -> bool {
-	dir := fmt.aprintf("%s/origin", cache_root())
-	if err := os.make_directory_all(dir); err != nil && err != .Exist { return false }
-	return os.write_entire_file(origin_path(url, commit), sum) == nil
+	if fs.make_directory_all(fmt.aprintf("%s/origin", cache_root())) != .None { return false }
+	return fs.write_text(origin_path(url, commit), sum) == .None
 }
 
 @(private)
 known_origin :: proc(e: Locked) -> bool {
-	data, err := os.read_entire_file(origin_path(e.git, e.commit), context.allocator)
-	return err == nil && string(data) == e.sha256
+	sum, err := fs.read_text(origin_path(e.git, e.commit))
+	return err == .None && sum == e.sha256
 }
 
 // The store directory for a locked package, fetched again if missing and always verified.
-materialize :: proc(e: Locked) -> (dir: string, err: string) {
-	dir = fmt.aprintf("%s/pkg/%s", cache_root(), e.sha256)
-	if !os.exists(dir) || !known_origin(e) {
-		got, fetch_err := fetch_git(e.git, e.commit, false)
-		if fetch_err != "" { return "", fetch_err }
+materialize :: proc(e: Locked) -> (dir: String, err: String) {
+	store := fmt.aprintf("%s/pkg/%s", cache_root(), e.sha256)
+	if !fs.exists(store) || !known_origin(e) {
+		got, failed := fetch_git(e.git, e.commit, false)
+		if failed != "" { return String{}, failed }
 		if got.sha256 != e.sha256 {
-			return "", fmt.aprintf("checksum mismatch for `%s` at %s: odin.lock has %s, the repository has %s", e.git, e.commit, e.sha256, got.sha256)
+			return String{}, fmt.aprintf("checksum mismatch for `%s` at %s: odin.lock has %s, the repository has %s", e.git, e.commit, e.sha256, got.sha256)
 		}
 	}
-	if sum, ok := hash_tree(dir); !ok || sum != e.sha256 {
-		return "", fmt.aprintf("cached sources in `%s` were modified; delete that directory to fetch them again", dir)
+	sum, ok := hash_tree(store)
+	if !ok || sum != e.sha256 {
+		return String{}, fmt.aprintf("cached sources in `%s` were modified; delete that directory to fetch them again", store)
 	}
-	return
+	return store, String{}
 }

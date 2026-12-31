@@ -207,8 +207,8 @@ check_access :: proc(m: ^Moves, a: Access, state: Bits, block: Block_Id, index: 
 		if a.place.local == GLOBAL || !m.reported[a.place.local] {
 			if a.place.local != GLOBAL { m.reported[a.place.local] = true }
 			d := error(m.sink, "E0507", a.span, fmt.aprintf("cannot move out of %s", describe(m.body, a.place)), "would leave a hole in a value owned by someone else")
-			label(d, declared(m.body, a.place), "owner declared here" if !is_indirect(root_type(m.body, a.place), a.place.proj) else "borrowed here")
-			help(d, "take the element out with `pop`, borrow it with `in`, or copy it with `clone`")
+			label(d, m.sink, declared(m.body, a.place), "owner declared here" if !is_indirect(root_type(m.body, a.place), a.place.proj) else "borrowed here")
+			help(d, m.sink, "take the element out with `pop`, borrow it with `in`, or copy it with `clone`")
 		}
 		return
 	}
@@ -311,7 +311,7 @@ report_moved :: proc(m: ^Moves, a: Access, leaf: int, block: Block_Id, index: in
 	partial := site.found && len(site.place.proj) > len(a.place.proj)
 	previous := site.found && (site.same || a.span.start <= site.span.start && leads_to(m.body, block, site.block))
 	verb := "moved" if a.kind == .Move else "borrowed" if a.kind == .Borrow || a.kind == .Borrow_Mut else "used"
-	d: ^Diagnostic
+	d: Diag_Id
 	moved_text := "value moved here"
 	switch {
 	case partial:
@@ -325,9 +325,9 @@ report_moved :: proc(m: ^Moves, a: Access, leaf: int, block: Block_Id, index: in
 	case:
 		d = error(m.sink, "E0382", a.span, fmt.aprintf("use of moved value: %s", name), fmt.aprintf("value %s here after move", verb))
 	}
-	if site.found && !(previous && site.span == a.span) { label(d, site.span, moved_text) }
-	label(d, declared(m.body, a.place), fmt.aprintf("declared here; `%s` is owned, so passing it on moves it", l.type.elem.name if l.type.kind == .Ref else l.type.name))
-	if partial { help(d, "assign a new value to the moved field first, or move the whole struct") } else { help(d, "borrow with `in` or `inout` instead of moving, or pass a `clone`") }
+	if site.found && !(previous && site.span == a.span) { label(d, m.sink, site.span, moved_text) }
+	label(d, m.sink, declared(m.body, a.place), fmt.aprintf("declared here; `%s` is owned, so passing it on moves it", l.type.elem.name if l.type.kind == .Ref else l.type.name))
+	if partial { help(d, m.sink, "assign a new value to the moved field first, or move the whole struct") } else { help(d, m.sink, "borrow with `in` or `inout` instead of moving, or pass a `clone`") }
 }
 
 // Whatever an `inout` parameter lent out has to be there again when the caller looks.
@@ -339,7 +339,7 @@ check_returned :: proc(m: ^Moves, state: Bits, block: Block_Id, index: int) {
 		site := find_move(m, i, block, index)
 		p := leaf_place(l)
 		d := error(m.sink, "E0381", site.span, fmt.aprintf("%s is moved out of an `inout` parameter and not replaced", describe(m.body, p)), "value moved here")
-		label(d, declared(m.body, p), "the caller still owns this value after the call")
-		help(d, "assign a new value before returning, or take the parameter as `sink`")
+		label(d, m.sink, declared(m.body, p), "the caller still owns this value after the call")
+		help(d, m.sink, "assign a new value before returning, or take the parameter as `sink`")
 	}
 }

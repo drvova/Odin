@@ -6,9 +6,9 @@ external linker, and with the system's Clang or GCC everywhere else.
 
 ```
 ./build_odin.sh release                                    # host compiler, once
-./odin build safe_odin/src -out:safe_odin/build/odin       # Safe Odin
+tools/check.sh 1                                           # Safe Odin, into safe_odin/build/odin
 safe_odin/build/odin new hello && safe_odin/build/odin run hello
-tools/check.sh                                             # all eight gates; `tools/check.sh 4` for one
+tools/check.sh                                             # all eight gates
 ```
 
 `ftlc` must be on `PATH` or named by `$FTLC`; `--backend=cc|clang|gcc` does without it. `odin --help` lists the commands.
@@ -24,7 +24,7 @@ together with parameters, procedure pointers and generics, or re-exports what th
 
 | | |
 |---|---|
-| Ownership | `[dynamic]T` and `Thread`, and anything containing them, move. Use after move E0382, uninitialized E0381, no manual `free`/`delete` E0133 |
+| Ownership | `[dynamic]T`, `map[K]V`, `String` and `Thread`, and anything containing them, move. Use after move E0382, uninitialized E0381, no manual `free`/`delete` E0133 |
 | Parameters | `in` (default) lends, `inout` lends exclusively, `sink` takes. `inout` and `sink` are repeated at the call |
 | Borrows | Checked on the control-flow graph, ending at the last use: E0499, E0502, E0505, E0506, E0597 |
 | Raw memory | Pointer types, `transmute`, `new`, foreign calls: E0133 |
@@ -34,6 +34,21 @@ together with parameters, procedure pointers and generics, or re-exports what th
 
 At run time, bounds, nil, division, negative shifts and allocation failure panic with `panic: <what> at <file>:<line>`
 and exit code 101. Signed arithmetic wraps; `INT_MIN / -1` panics; shifts by the width or more give 0 (or the sign).
+
+**Maps.** `map[K]V` owns its table, its keys and its values. A key is an integer, rune, boolean, enum, text, or an array or struct of these.
+
+- `v := m[k]` and `v, ok := m[k]` read, and give the zero value for a key that is not there; `k in m` tests. A value that owns memory is borrowed
+  where it lies: moving it out of the map is E0507.
+- `m[k] = v` and `m[k] += v` insert. `inout m[k]` and `m[k].field = v` need the key to be there, and panic otherwise.
+- `delete_key(inout m, k)` returns the entry, `clear(inout m)` drops them all, `make(map[K]V, n)` makes room, and `map[K]V{k = v}` is a literal.
+- `for k, v in m` visits the entries in the order they were added, `for k, inout v in m` may change the values. Until the loop ends, inserting and deleting are E0502.
+- A `map[String]V` owns its keys and is searched with any `string`. A `map[string]V` borrows the text of its keys, so that text has to outlive it.
+
+**Text.** `String` owns its bytes and is freed with its scope. `string` is a view of text somewhere else, checked like any other borrow, and passing a `String` where
+a `string` is expected lends it at no cost. `clone(s)` and `String(s)` copy; a literal is copied where a `String` is expected, and nothing else is copied unasked.
+`String(sink bytes)` and `strings.finish(sink b)` turn a buffer into text without copying. `append` adds to a `String`; its bytes cannot be changed in place.
+
+Two rules are stricter than Odin's: names are ASCII, and two statements on one line need a `;` between them.
 
 ## C inside `unsafe`
 
@@ -54,11 +69,12 @@ Calls, raw pointers (`^T`, `[^]T`, `rawptr`, `cstring`) and `raw_data` need `uns
 
 | Package | |
 |---|---|
-| `std:fmt` | `print`, `aprint` (returns a string), `sbprint` (appends to a `[dynamic]u8` or `strings.Builder`), each with `ln`, `f` and `fln`; `append_uint`, `append_int`, `hex`, `parse_float` |
+| `std:fmt` | `print`, `aprint` (returns a `String`), `sbprint` (appends to a `[dynamic]u8` or `strings.Builder`), each with `ln`, `f` and `fln`; `append_uint`, `append_int`, `hex`, `parse_float` |
 | `std:strings` | `Builder`, `split`, `join`, `replace_all`, `index`, `trim`, `parse_int`, `decode_rune`, ... |
 | `std:mem` | `copy`, `fill`, `compare`, `equal`, `hash` over slices |
-| `std:fs` | whole files, directories, `rename`, `absolute`, path arithmetic |
-| `std:os` | `args`, `get_env`, `run`, `run_captured`, `read_line`, `exit` |
+| `std:fs` | whole files, directories, `rename`, `remove_all`, `read_link`, `absolute`, path arithmetic |
+| `std:os` | `args`, `get_env`, `unset_env`, `executable_path`, `is_terminal`, `run`, `run_captured`, `run_split`, `read_line`, `exit` |
+| `std:hash` | SHA-256 |
 
 The sources travel inside the compiler. They are unpacked into the cache and compared with the embedded copy before each use. The packages are the bottom of
 the tree: any package may import them, and they cannot import one another. `core:x` is accepted as a spelling of `std:x`.
@@ -69,7 +85,7 @@ place an `inout` argument names among them.
 
 What `os.read_line` has read ahead from a pipe or a terminal is not there for a program started afterwards; a file is wound back.
 
-A `string` is a plain value without an owner, so text made at run time stays until the program ends. Use a `Builder` for what is temporary.
+What makes text returns a `String`. `strings.leak` gives up its owner, for text that is to stay until the program ends.
 
 ## Pipeline
 
@@ -84,13 +100,15 @@ src/                    commands; wires the three subtrees below
     mir/                control-flow graph, move check, drop elaboration, borrow check
       sema/             types, generics, exhaustiveness, unsafe and thread checks, symbol names
         tree/           strict package tree, E0101
-          frontend/     core:odin/parser plus the `in`/`inout`/`sink`/`unsafe` annotations
+          frontend/     lexer, parser, the `in`/`inout`/`sink`/`unsafe` annotations
             syntax/     the compiler's own syntax tree: flat arrays and indices
             diag/       diagnostics
 ```
 
-- **Syntax tree.** Nodes are entries of one array per file and refer to each other by `Node_Id :: distinct u32`, never by pointer. `frontend/ingest.odin`
-  is the only file that knows `core:odin/ast`; what it cannot translate becomes an `Unsupported` node and an E0658.
+- **Syntax tree.** Nodes are entries of one array per file and refer to each other by `Node_Id :: distinct u32`, never by pointer. What the language does not have
+  becomes an `Unsupported` node and an E0658. After a syntax error the parser goes on with the next statement.
+- **Maps** keep their entries in one array in the order of insertion, next to an index of open addressing. All maps share the code that grows and probes; hashing
+  and comparing keys is generated for each type.
 - **MIR** (`check --dump-mir`). Drops are explicit on every exit. Where paths disagree on whether a value was moved, the
   drop sits on the edge, so there are no run-time drop flags.
 - **C23.** One file per program, assembled from per-package fragments; locals are zeroed, signed arithmetic goes through unsigned, reinterpretation uses `memcpy`.
@@ -119,26 +137,37 @@ src/                    commands; wires the three subtrees below
 
 ## Limits
 
-Unsupported Odin is rejected with E0658, never ignored: `map`, `bit_set`, `matrix`, `using`, `or_return`/`or_break`/`or_continue`, `in` tests,
+Unsupported Odin is rejected with E0658, never ignored: `bit_set`, `matrix`, `using`, `or_return`/`or_break`/`or_continue`, `in` tests on anything but a map,
 variadic parameters, spreading, procedure groups, `context`, default values of results, compile-time value parameters, `where` clauses, explicit struct layout, iterating over runes, `distinct` types that are
 not numbers. Structs cannot declare lifetimes; a struct that holds a slice is checked as borrowing what the slice borrows.
 
 - The borrow checker rejects some correct programs. The result of a procedure given a `[][]T` counts as borrowing the outer slice too, as does what
   `append` stores of a slice; a slice literal with owned elements cannot be one arm of a conditional that is given a name.
 - Checking time grows faster than linearly with the number of simultaneous borrows: about 15 seconds for one procedure with 1,400 of them.
+- One value takes at most 4 GiB, one in a map at most 16 MiB.
 - Stack overflow ends in the operating system's signal, not a panic message.
-- **Platforms.** Everything is tested on x86-64 Linux. Generated programs were also run as arm64 Linux binaries under QEMU. For Windows they were only
-  compiled and linked with MinGW, and the compiler was only type-checked for macOS, Windows and arm64. `std:os` cannot run programs on Windows yet, and `std:fs`
-  takes paths there in the system's code page.
+- **Platforms.** Everything is tested on x86-64 Linux. Generated programs were also run as arm64 Linux binaries under QEMU. For Windows,
+  `tools/check_windows.sh` builds some of the tests with MinGW and runs them under Wine, not on Windows itself. The compiler was only type-checked for
+  macOS, Windows and arm64. On Windows `std:os` refuses to run batch files.
 - FTLC 0.5.9 has one fixed target per binary, so there is no cross-compilation option.
 - FTLC reports undefined behaviour on standard error but keeps exit code 0, so the gates search for `runtime error`.
 - FTLC does not bind `__asm__` labels to libc symbols, so foreign calls go through generated files, `<package>.foreign.c` and one for each vendored source.
 
 ## Towards self-hosting
 
-The compiler is not self-hosting: a stock `odin` builds it. `safe_odin/build/odin check safe_odin` accepts its package tree and then reports
-5,239 errors. `tools/selfhost.txt` records that number by category, and gate 6 fails if it rises or if a package was left out;
-`UPDATE_SELFHOST=1 tools/check.sh 6` records a lower number, never a higher one.
+The compiler is being rewritten in the language it compiles, from the leaves of its tree upwards. The packages `frontend`, `diag`, `syntax`, `pkgman` and `cache` are
+done; the rest is still stock Odin. Until all of it is done, a stock `odin` builds it in two steps, which `tools/check.sh` does:
+
+```
+odin build tools/bootstrap -out:bootstrap
+./bootstrap safe_odin/src stage0 tools/bootstrap                        # Safe Odin source in, stock Odin source out
+odin build stage0/src -collection:safe=stage0/std -out:safe_odin/build/odin
+```
+
+`tools/bootstrap` turns `inout x: T` into `x: ^T` and `inout e` into `&e`, and leaves `in`, `sink` and `unsafe` out. It checks nothing, and what it builds frees nothing.
+
+`safe_odin/build/odin check safe_odin` accepts the compiler's package tree and then reports 5,203 errors. `tools/selfhost.txt` records that number by category, and
+gate 6 fails if it rises or if a package was left out; `UPDATE_SELFHOST=1 tools/check.sh 6` records a lower number, never a higher one.
 
 | | Errors |
 |---|---|
@@ -147,17 +176,8 @@ The compiler is not self-hosting: a stock `odin` builds it. `safe_odin/build/odi
 | After it | 5,154 |
 | With `std:` | 5,319 |
 | With statements as values that name each other by syntax node | 5,239 |
+| With `map` and `String`, which uncover what an E0658 for every map had hidden | 5,672 |
+| With the parser, diagnostics, package manager and cache in Safe Odin | 5,203 |
 
-`std:` made it go up because more of the compiler is now checked, not less: names in `std:fmt` and `std:strings` that did not exist hid the errors in
-the arguments of about 670 calls. Undeclared names fell from 813 to 128 in that step.
-
-What is left, largest first:
-
-1. **Raw pointers** (E0133, about 3,300, and most of the 1,000 E0282, which follow from them). The syntax tree and statements are free of them; types, entities, HIR, MIR and the checker's
-   context are still pointers. *Next wave:* the same treatment, first for `Type` and `Expr`, then `Entity`, `Local` and `Ctx`, in tables that one `Checker` owns.
-2. **Modes.** Procedures that change what they are given take `^T`, because the stock compiler has no `inout`. The sources need a form that both compilers
-   accept, or one bootstrap build from a tagged version; from then on the compiler can be written in the language it compiles.
-3. **Globals** (E0277, about 200): built-in types and caches are filled in at start. They move into the `Checker` too.
-4. **Language** (E0658, about 140): `map` first, then `context`, spreading, `or_return`, `in` tests and variadic parameters; `i128`, which holds constants.
-5. **Library:** a parser of our own in place of `core:odin/parser`, SHA-256, sorting. The compiler's calls to `core:os` move to `std:fs`.
-
+What is left are the packages that hold types, entities, HIR and MIR: raw pointers (E0133) and what follows from them (E0282), globals (E0277),
+and a few features that have to be written differently, such as `context`, spreading and `i128`.

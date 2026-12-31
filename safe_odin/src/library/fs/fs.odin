@@ -13,12 +13,14 @@ foreign impl {
 	fs_close          :: proc(file: rawptr) -> c.int ---
 	fs_make_directory :: proc(path: cstring) -> c.int ---
 	fs_remove         :: proc(path: cstring) -> c.int ---
+	fs_remove_all     :: proc(path: cstring) -> c.int ---
 	fs_rename         :: proc(from, to: cstring) -> c.int ---
 	fs_list           :: proc(path: cstring, error: ^c.int) -> rawptr ---
 	fs_list_next      :: proc(listing: rawptr, error: ^c.int) -> cstring ---
 	fs_list_end       :: proc(listing: rawptr) ---
+	fs_read_link      :: proc(path: cstring, error: ^c.int) -> cstring ---
 	fs_absolute       :: proc(path: cstring, error: ^c.int) -> cstring ---
-	fs_release        :: proc(path: cstring) ---
+	fs_release        :: proc(text: cstring) ---
 }
 
 // In the order of the codes in fs.c.
@@ -27,7 +29,7 @@ Error :: enum { None, Not_Found, Permission_Denied, Exists, Is_A_Directory, Not_
 Kind :: enum { None, File, Directory, Symlink, Other }
 
 Entry :: struct {
-	name: string,
+	name: String,
 	kind: Kind, // of the entry itself: a link is a `Symlink`, whatever it leads to
 }
 
@@ -44,6 +46,14 @@ c_path :: proc(path: string) -> (text: [dynamic]u8, ok: bool) {
 	}
 	append(inout out, 0)
 	return out, len(path) > 0
+}
+
+// A copy made byte by byte, for text that C is about to change or free. (In stage 0, `String(x)` is `x` itself.)
+@(private)
+copy_text :: proc(s: string) -> String {
+	out := make([dynamic]u8, 0, len(s))
+	for i in 0..<len(s) { append(inout out, s[i]) }
+	return String(sink out)
 }
 
 @(private)
@@ -102,9 +112,9 @@ write_entire_file :: proc(path: string, data: []u8) -> Error {
 	return error_of(code)
 }
 
-read_text :: proc(path: string) -> (text: string, err: Error) {
+read_text :: proc(path: string) -> (text: String, err: Error) {
 	data, failed := read_entire_file(path)
-	return string(data[:]), failed
+	return String(sink data), failed
 }
 
 write_text :: proc(path, text: string) -> Error {
@@ -142,6 +152,32 @@ remove :: proc(path: string) -> Error {
 	return error_of(code)
 }
 
+// Along with everything inside of it. Links are removed, never followed, even if `path` is one and
+// ends in a slash. If there is nothing, that is fine. The root, `.` and `..` are an Invalid_Path.
+remove_all :: proc(path: string) -> Error {
+	text, ok := c_path(path)
+	if !ok { return .Invalid_Path }
+	code: c.int
+	unsafe { code = fs_remove_all(cstring(raw_data(text))) }
+	return error_of(code)
+}
+
+// Where a link leads, as it is written in it. `Other` if there is something else than a link.
+read_link :: proc(path: string) -> (target: String, err: Error) {
+	text, ok := c_path(path)
+	if !ok { return String{}, .Invalid_Path }
+	code: c.int
+	found := String{}
+	unsafe {
+		p := fs_read_link(cstring(raw_data(text)), &code)
+		if code == 0 {
+			found = copy_text(string(p))
+			fs_release(p)
+		}
+	}
+	return found, error_of(code)
+}
+
 // Replaces a file that has the new name already.
 rename :: proc(from, to: string) -> Error {
 	a, a_ok := c_path(from)
@@ -164,7 +200,7 @@ read_directory :: proc(path: string) -> (entries: [dynamic]Entry, err: Error) {
 			for {
 				name := fs_list_next(listing, &code)
 				if name == nil { break }
-				append(inout out, Entry{string(name), .None})
+				append(inout out, Entry{copy_text(string(name)), .None})
 			}
 			fs_list_end(listing)
 		}
@@ -196,21 +232,29 @@ sort :: proc(inout list: []Entry) {
 
 @(private)
 swap :: proc(inout list: []Entry, i, j: int) {
-	held := list[i]
-	list[i] = list[j]
-	list[j] = held
+	held := Entry{}
+	exchange(inout list[i], inout held)
+	exchange(inout list[j], inout held)
+	exchange(inout list[i], inout held)
+}
+
+@(private)
+exchange :: proc(inout a: Entry, inout b: Entry) {
+	held := a
+	a = b
+	b = held
 }
 
 // Where `path` really is: absolute, with every link followed.
-absolute :: proc(path: string) -> (full: string, err: Error) {
+absolute :: proc(path: string) -> (full: String, err: Error) {
 	text, ok := c_path(path)
-	if !ok { return "", .Invalid_Path }
+	if !ok { return String{}, .Invalid_Path }
 	code: c.int
-	found := ""
+	found := String{}
 	unsafe {
 		p := fs_absolute(cstring(raw_data(text)), &code)
 		if code == 0 {
-			found = string(p)
+			found = copy_text(string(p))
 			fs_release(p)
 		}
 	}
@@ -219,13 +263,13 @@ absolute :: proc(path: string) -> (full: string, err: Error) {
 
 // Paths as text.
 
-join :: proc(dir, name: string) -> string {
-	if dir == "" { return name }
+join :: proc(dir, name: string) -> String {
+	if dir == "" { return String(name) }
 	out := make([dynamic]u8, 0, len(dir)+len(name)+1)
 	for i in 0..<len(dir) { append(inout out, dir[i]) }
 	if dir[len(dir)-1] != '/' { append(inout out, '/') }
 	for i in 0..<len(name) { append(inout out, name[i]) }
-	return string(out[:])
+	return String(sink out)
 }
 
 base :: proc(path: string) -> string { return path[last_slash(path)+1:] }

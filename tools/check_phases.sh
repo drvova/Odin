@@ -193,9 +193,12 @@ phase1_origin() {
 
 phase2() {
 	local T=tests/phase2_diagnostics d n rc
-	# Unit tests of the frontend and the diagnostic renderer, run by the host toolchain.
+	# Unit tests of the frontend and the diagnostic renderer, run by the host toolchain on stage 0's source.
+	cp -R "$WORK/../stage0" "$WORK/unit_src"
+	cp tools/unit/frontend_test.odin "$WORK/unit_src/src/backend/mir/sema/tree/frontend/"
+	cp tools/unit/diag_test.odin "$WORK/unit_src/src/backend/mir/sema/tree/frontend/diag/"
 	for d in frontend frontend/diag; do
-		"$HOST_ODIN" test safe_odin/src/backend/mir/sema/tree/$d -out:"$WORK/unit" -define:ODIN_TEST_LOG_LEVEL=warning >"$WORK/unit.log" 2>&1
+		"$HOST_ODIN" test "$WORK/unit_src/src/backend/mir/sema/tree/$d" -collection:safe="$WORK/unit_src/std" -out:"$WORK/unit" -define:ODIN_TEST_LOG_LEVEL=warning >"$WORK/unit.log" 2>&1
 		rc=$?
 		want "unit tests: $d ($(grep -o 'Finished [0-9]* tests' "$WORK/unit.log"))" "$WORK/unit.log" test $rc = 0
 	done
@@ -399,7 +402,7 @@ phase6() {
 	run greedy check --no-cache "$T/greedy"
 	want "a program may import std:strings where std:mem may not" "$WORK/greedy.err" passes greedy
 	mkdir "$T/other"; cp -R safe_odin/src "$T/other/src"; cp "$T/greedy/mem.odin" "$T/other/src/library/mem/mem.odin"
-	"$HOST_ODIN" build "$T/other/src" -out:"$T/other/odin" -o:none >"$WORK/log" 2>&1
+	stage0 "$T/other/src" "$T/other/stage0" "$T/other/odin" >"$WORK/log" 2>&1
 	printf 'package main\n\nimport "std:mem"\n\nmain :: proc() { mem.hash(nil) }\n' >"$T/other/main.odin"; mkdir "$T/uses_mem"; mv "$T/other/main.odin" "$T/uses_mem/"
 	( ODIN="$T/other/odin"; run sibling check --no-cache "$T/uses_mem" )
 	want "std: packages cannot see one another" "$WORK/sibling.err" rejects sibling E0101
@@ -415,10 +418,10 @@ phase6() {
 
 	rm "$unpacked/extra.odin"
 	# Several compilers may need the same packages for the first time at once.
-	run many check --no-cache tests/phase5_codegen/E16_files
+	run many check --no-cache tests/phase5_codegen/E22_files
 	local r k; : >"$WORK/crowd"
 	for r in $(seq 25); do
-		for k in 1 2 3 4; do ODIN_CACHE_DIR="$T/crowd/$r" "$ODIN" check --no-cache tests/phase5_codegen/E16_files >/dev/null 2>"$WORK/crowd.$k" || { echo "exit code $?"; cat "$WORK/crowd.$k"; } >>"$WORK/crowd" & done; wait
+		for k in 1 2 3 4; do ODIN_CACHE_DIR="$T/crowd/$r" "$ODIN" check --no-cache tests/phase5_codegen/E22_files >/dev/null 2>"$WORK/crowd.$k" || { echo "exit code $?"; cat "$WORK/crowd.$k"; } >>"$WORK/crowd" & done; wait
 	done
 	want "100 first uses of std:, four at a time" "$WORK/crowd" test "$(rc many)" = 0 -a ! -s "$WORK/crowd"
 	# No name of a program's own can meet the symbols of std:.
@@ -499,7 +502,7 @@ phase7() {
 	want "an unknown backend is an error" "$WORK/bogus.err" grep -q 'unknown backend `llvm`' "$WORK/bogus.err"
 	# The compiler itself is one source for every OS; it picks `cc` where FTLC does not run.
 	for t in darwin_arm64 windows_amd64 linux_arm64; do
-		"$HOST_ODIN" check safe_odin/src -target:$t -vet >"$WORK/$t.log" 2>&1
+		"$HOST_ODIN" check "$WORK/../stage0/src" -collection:safe="$WORK/../stage0/std" -target:$t -vet >"$WORK/$t.log" 2>&1
 		want "the compiler type-checks for $t" "$WORK/$t.log" test $? = 0
 	done
 }

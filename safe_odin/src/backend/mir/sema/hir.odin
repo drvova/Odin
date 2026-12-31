@@ -25,11 +25,13 @@ Expr_Kind :: enum {
 	Unwrap,        // a.?, panics on nil
 	Ternary,       // b if a else c
 	Or_Else,       // a yields (T, bool)
+	Lookup,        // a[b] of a map as (V, bool)
 }
 
 Builtin :: enum {
 	None, Len, Cap, Append, Pop, Clear, Clone, Make, New, Delete, Free, Raw_Data,
 	Print, Text, Print_To, To_String, Clamp, Assert, Panic, Exit, Spawn, Join, Min, Max, Abs,
+	Contains, Delete_Key, Map_Set,
 }
 
 // The part of a format verb between `%` and its letter.
@@ -57,6 +59,7 @@ Expr :: struct {
 	args:    []Arg,
 	op:      Op,
 	index:   int,
+	keys:    []^Expr, // Aggregate of a map; `list` has the values
 	int_val: i128,
 	flt_val: f64,
 	str_val: string,
@@ -81,7 +84,7 @@ Local :: struct {
 }
 
 Stmt_Kind :: enum {
-	Expr, Let, Assign, Op_Assign, Block, If, For, For_Range, For_Each, Switch, Type_Switch, Return, Break, Continue, Defer,
+	Expr, Let, Assign, Op_Assign, Block, If, For, For_Range, For_Each, For_Map, Switch, Type_Switch, Return, Break, Continue, Defer,
 }
 
 Case :: struct {
@@ -104,7 +107,7 @@ Stmt :: struct {
 	span:     Span,
 	end:      Span,     // closing brace, where the scope's owners are dropped
 	local:    ^Local,   // Let, loop element
-	index:    ^Local,   // loop index
+	index:    ^Local,   // loop index, or the value of a map's entry
 	x, y:     ^Expr,
 	lhs, rhs: []^Expr,
 	op:       Op,

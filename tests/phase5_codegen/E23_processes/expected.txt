@@ -1,0 +1,36 @@
+executable true true
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1
+cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0
+in pieces true
+split true true 3 None
+captured 120001 3 None
+one true only errors 0 None
+nested ["<from below>", "0 None", ""] true 0 None
+terminal false false false false
+arguments 0 true
+a long one true 0 None
+<>
+<two words>
+<"q\>
+0 None
+0 None 0 None
+1 None 1 None
+7 None 7 None
+255 None 255 None
+101 true
+-1 true true
+-1 true true
+-1 true true
+Invalid_Argument Invalid_Argument
+missing None
+no link Other Not_Found
+links true
+a link None None true
+links true
+tree None false None
+kept None
+refused Invalid_Path Invalid_Path Invalid_Path true
+a file None false None false
+PATH true false true false true false

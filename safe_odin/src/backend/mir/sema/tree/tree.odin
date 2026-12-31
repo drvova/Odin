@@ -119,7 +119,7 @@ load :: proc(config: Config, dir: string) -> (t: ^Tree, ok: bool) {
 		return t, false
 	}
 	mark_reachable(t.root)
-	return t, error_count(l.sink) == 0
+	return t, error_count(l.sink^) == 0
 }
 
 @(private)
@@ -309,7 +309,7 @@ load_files :: proc(l: ^Loader, p: ^Package) -> bool {
 		} else if !file.for_host {
 			continue
 		}
-		append(&p.files, file)
+		append(&p.files, new_clone(file))
 	}
 	p.source_hash = digest_string(strings.to_string(digest))
 	return ok
@@ -376,7 +376,7 @@ follow_includes :: proc(l: ^Loader, p: ^Package, path, display, text: string, di
 		span := Span{display, inc.name.start, inc.name.end}
 		if inc.opaque {
 			add_source(l.sink, display, display, text)
-			help(error(l.sink, "E0658", span, "the file name is computed by a macro", "cannot be checked to lie inside the package"), "write the file name out")
+			help(error(l.sink, "E0658", span, "the file name is computed by a macro", "cannot be checked to lie inside the package"), l.sink, "write the file name out")
 			ok = false
 			continue
 		}
@@ -419,8 +419,8 @@ digest_string :: proc(s: string) -> string {
 	return string(hex.encode(hash.hash_string(.SHA256, s)))
 }
 
-violation :: proc(sink: ^Sink, span: Span, message, label_text, help_text: string) -> ^Diagnostic {
-	return help(error(sink, "E0101", span, message, label_text), help_text)
+violation :: proc(sink: ^Sink, span: Span, message, label_text, help_text: string) -> Diag_Id {
+	return help(error(sink, "E0101", span, message, label_text), sink, help_text)
 }
 
 // Every `path` dependency must stay inside the declaring package, whether or not it is imported.
@@ -489,7 +489,7 @@ resolve_imports :: proc(l: ^Loader, p: ^Package, file: ^File) {
 			imp.pkg = load_library(l, p, file, imp.bottom[strings.index_byte(imp.bottom, ':')+1:], imp.name, span) or_continue
 		}
 		if previous, dup := names[imp.name]; dup && imp.name != "_" {
-			label(error(l.sink, "E0428", span, fmt.aprintf("the name `%s` is imported twice in this file", imp.name), "imported again here"),
+			label(error(l.sink, "E0428", span, fmt.aprintf("the name `%s` is imported twice in this file", imp.name), "imported again here"), l.sink,
 				previous, "first imported here")
 			continue
 		}
@@ -515,7 +515,7 @@ reject_conditional_foreign :: proc(l: ^Loader, file: ^File, s: Node_Id, inside: 
 	case Block_Stmt: if inside { for y in nodes(file, x.stmts) { reject_conditional_foreign(l, file, y, true) } }
 	case Foreign_Import_Decl:
 		if inside {
-			help(error(l.sink, "E0658", node_span(file, s), "`foreign import` inside `when`: not supported by Safe Odin yet", "unsupported"),
+			help(error(l.sink, "E0658", node_span(file, s), "`foreign import` inside `when`: not supported by Safe Odin yet", "unsupported"), l.sink,
 				"move it into a file of its own with a suffix such as `_linux.odin` or `_windows.odin`")
 		}
 	}
@@ -567,7 +567,7 @@ resolve_import :: proc(l: ^Loader, p: ^Package, text: string, span: Span) -> (im
 			dir = path_dependency(l, p, dep) or_return
 		}
 		if local_dir != "" && dir != join(p.dir, local_dir) {
-			label(error(l.sink, "E0428", span, fmt.aprintf("`%s` is both a subpackage and a manifest dependency", name), "ambiguous import"),
+			label(error(l.sink, "E0428", span, fmt.aprintf("`%s` is both a subpackage and a manifest dependency", name), "ambiguous import"), l.sink,
 				dep.name_span, "dependency declared here")
 			return
 		}
@@ -578,7 +578,7 @@ resolve_import :: proc(l: ^Loader, p: ^Package, text: string, span: Span) -> (im
 	}
 	if local_dir == "" {
 		d := error(l.sink, "E0432", span, fmt.aprintf("unresolved import `%s`", text), fmt.aprintf("no subpackage `%s` in `%s`", name, self))
-		help(d, fmt.aprintf("create `%s/`, or add `%s` with `odin add`", join(p.display, name), name))
+		help(d, l.sink, fmt.aprintf("create `%s/`, or add `%s` with `odin add`", join(p.display, name), name))
 		return
 	}
 	dir := join(p.dir, name)
@@ -641,7 +641,7 @@ mount :: proc(l: ^Loader, p: ^Package, name, dir, display, rel: string, span: Sp
 	for &c in p.children {
 		if c.name != name { continue }
 		if c.pkg.home != dir {
-			label(error(l.sink, "E0428", span, fmt.aprintf("two different packages would be mounted as `%s.%s`", tree_path(p), name), fmt.aprintf("this is `%s`", display)),
+			label(error(l.sink, "E0428", span, fmt.aprintf("two different packages would be mounted as `%s.%s`", tree_path(p), name), fmt.aprintf("this is `%s`", display)), l.sink,
 				c.at, fmt.aprintf("already taken by `%s`", c.pkg.display))
 			return
 		}
@@ -666,7 +666,7 @@ resolve_collection :: proc(l: ^Loader, p: ^Package, collection, path, text: stri
 		d := violation(l.sink, span, fmt.aprintf("undeclared collection `%s` in subpackage `%s`", collection, self),
 			"only the root package may use `-collection:` mappings",
 			fmt.aprintf("declare `%s` under [dependencies] in `%s`", base_name(path), join(p.display, "odin.toml")))
-		if known { note(d, fmt.aprintf("`-collection:%s=%s` is visible to the root package only", collection, dir)) }
+		if known { note(d, l.sink, fmt.aprintf("`-collection:%s=%s` is visible to the root package only", collection, dir)) }
 		return
 	}
 	if !known {
@@ -773,7 +773,7 @@ report_upward :: proc(l: ^Loader, p: ^Package, text: string, parts: []string, sp
 			self, tree_path(common), self)
 	}
 	d := violation(l.sink, span, fmt.aprintf("%s: `%s`", kind, text), label_text, remedy)
-	note(d, fmt.aprintf("`%s` may only import its own subpackages, its manifest dependencies and `std:`/`base:`", self))
+	note(d, l.sink, fmt.aprintf("`%s` may only import its own subpackages, its manifest dependencies and `std:`/`base:`", self))
 }
 
 @(private)
@@ -782,7 +782,7 @@ resolve_foreign :: proc(l: ^Loader, p: ^Package, file: ^File, fi: Foreign_Import
 		lit, is_lit := data(file, expr).(Basic_Lit)
 		span := node_span(file, expr)
 		if !is_lit || len(lit.text) < 2 {
-			help(error(l.sink, "E0658", span, "the path of a `foreign import` has to be a string literal", "not supported by Safe Odin yet"), "write the path out")
+			help(error(l.sink, "E0658", span, "the path of a `foreign import` has to be a string literal", "not supported by Safe Odin yet"), l.sink, "write the path out")
 			continue
 		}
 		text := lit.text[1:len(lit.text)-1]
@@ -798,7 +798,7 @@ resolve_foreign :: proc(l: ^Loader, p: ^Package, file: ^File, fi: Foreign_Import
 			continue
 		}
 		if !strings.has_suffix(text, ".c") {
-			help(error(l.sink, "E0432", span, fmt.aprintf("cannot link prebuilt library `%s`", text), "only vendored `.c` sources can be linked"),
+			help(error(l.sink, "E0432", span, fmt.aprintf("cannot link prebuilt library `%s`", text), "only vendored `.c` sources can be linked"), l.sink,
 				"FTLC links only what it compiles: vendor the library's C sources inside this package")
 			continue
 		}
@@ -835,7 +835,7 @@ discover_unimported :: proc(l: ^Loader, p: ^Package) {
 		for c in p.children {
 			if c.name != info.name { continue }
 			taken = true
-			help(error(l.sink, "E0428", c.at, fmt.aprintf("two different packages would be mounted as `%s.%s`", tree_path(p), info.name), fmt.aprintf("this is `%s`", c.pkg.display)),
+			help(error(l.sink, "E0428", c.at, fmt.aprintf("two different packages would be mounted as `%s.%s`", tree_path(p), info.name), fmt.aprintf("this is `%s`", c.pkg.display)), l.sink,
 				fmt.aprintf("the subpackage `%s` already has that name; rename one of them", join(p.display, info.name)))
 		}
 		if taken { continue }

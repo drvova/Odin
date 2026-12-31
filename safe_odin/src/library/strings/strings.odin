@@ -1,12 +1,14 @@
-// Text. A `string` is a plain value: it can be kept, returned and sent to other threads without an
-// owner. Text made at run time therefore lives until the program ends. To put something together,
-// collect it in a `Builder`, which owns its memory, and turn only the result into a string.
+// Text. A `string` is a view: it borrows bytes that something else owns, or that are part of the
+// program. A `String` owns its text and frees it at the end of its scope; wherever a `string` is
+// expected, it lends a view of itself. To put something together, collect it in a `Builder`.
 package strings
 
 foreign import libc "system:c"
 @(private)
 foreign libc {
 	memcpy :: proc(to, from: rawptr, size: uint) -> rawptr ---
+	// The compiler's own runtime.
+	odin_leak :: proc(data: rawptr) ---
 }
 
 from_bytes :: proc(bytes: []u8) -> string { return string(bytes) }
@@ -17,7 +19,23 @@ to_bytes :: proc(s: string) -> [dynamic]u8 {
 	return out
 }
 
-clone :: proc(s: string) -> string { return s }
+// A copy that belongs to the caller.
+copy_of :: proc(s: string) -> String { return String(s) }
+
+// The same text for the rest of the program's life, for tables that are never taken down. Its memory
+// is given up for good; do not do this over and over.
+leak :: proc(sink s: String) -> string {
+	view := ""
+	unsafe {
+		data, n := raw_data(s), len(s)
+		if n > 0 { view = string(data[:n]) }
+		keep := new(String)
+		keep^ = s
+		odin_leak(data)
+		odin_leak(keep)
+	}
+	return view
+}
 
 // Building.
 
@@ -54,7 +72,9 @@ write_rune :: proc(inout b: Builder, r: rune) {
 	}
 }
 
-to_string :: proc(b: Builder) -> string { return from_bytes(b.buf[:]) }
+// What is in it so far, and the finished text itself, without copying either.
+to_string :: proc(b: Builder) -> string { return string(b.buf[:]) }
+finish    :: proc(sink b: Builder) -> String { return String(sink b.buf) }
 
 // `n` more bytes at the end, for the caller to fill.
 @(private)
@@ -67,25 +87,25 @@ reserve :: proc(inout b: Builder, n: int) {
 	for _ in 0..<n { append(inout b.buf, 0) }
 }
 
-concatenate :: proc(parts: []string) -> string {
+concatenate :: proc(parts: []string) -> String {
 	b: Builder
 	for s in parts { write_string(inout b, s) }
-	return to_string(b)
+	return finish(sink b)
 }
 
-join :: proc(parts: []string, separator: string) -> string {
+join :: proc(parts: []string, separator: string) -> String {
 	b: Builder
 	for s, i in parts {
 		if i > 0 { write_string(inout b, separator) }
 		write_string(inout b, s)
 	}
-	return to_string(b)
+	return finish(sink b)
 }
 
-repeat :: proc(s: string, count: int) -> string {
+repeat :: proc(s: string, count: int) -> String {
 	b: Builder
 	for _ in 0..<count { write_string(inout b, s) }
-	return to_string(b)
+	return finish(sink b)
 }
 
 // Searching. Positions count bytes; -1 means that there is none.
@@ -186,8 +206,8 @@ split_lines :: proc(s: string) -> [dynamic]string {
 	return out
 }
 
-replace_all :: proc(s, old, new: string) -> (result: string, changed: bool) {
-	if len(old) == 0 || !contains(s, old) { return s, false }
+replace_all :: proc(s, old, new: string) -> (result: String, changed: bool) {
+	if len(old) == 0 || !contains(s, old) { return String(s), false }
 	b: Builder
 	for i := 0; i < len(s); {
 		if has_prefix(s[i:], old) {
@@ -198,20 +218,20 @@ replace_all :: proc(s, old, new: string) -> (result: string, changed: bool) {
 			i += 1
 		}
 	}
-	return to_string(b), true
+	return finish(sink b), true
 }
 
 // ASCII letters only; everything else stays as it is.
-to_lower :: proc(s: string) -> string {
+to_lower :: proc(s: string) -> String {
 	bytes := to_bytes(s)
 	for inout x in bytes { x = lower(x) }
-	return from_bytes(bytes[:])
+	return String(sink bytes)
 }
 
-to_upper :: proc(s: string) -> string {
+to_upper :: proc(s: string) -> String {
 	bytes := to_bytes(s)
 	for inout x in bytes { if x >= 'a' && x <= 'z' { x -= 32 } }
-	return from_bytes(bytes[:])
+	return String(sink bytes)
 }
 
 @(private)

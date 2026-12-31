@@ -5,51 +5,48 @@
 // edited package and its ancestors and of nothing else.
 package cache
 
-import "core:crypto/hash"
-import "core:encoding/hex"
-import "core:fmt"
-import "core:os"
-import "core:strings"
+import "std:fmt"
+import "std:fs"
+import "std:hash"
+import "std:os"
+import "std:strings"
 
 Child :: struct {
 	name: string,
 	key:  string,
 }
 
-key :: proc(compiler, target, flags, source_hash: string, children: []Child) -> string {
-	b := strings.builder_make()
-	fmt.sbprintf(&b, "safe-odin-1\ncompiler %s\ntarget %s\nflags %s\nsource %s\n", compiler, target, flags, source_hash)
-	for c in children { fmt.sbprintf(&b, "child %s %s\n", c.name, c.key) }
+key :: proc(compiler, target, flags, source_hash: string, children: []Child) -> String {
+	b: strings.Builder
+	fmt.sbprintf(inout b, "safe-odin-1\ncompiler %s\ntarget %s\nflags %s\nsource %s\n", compiler, target, flags, source_hash)
+	for c in children { fmt.sbprintf(inout b, "child %s %s\n", c.name, c.key) }
 	return digest(strings.to_string(b))
 }
 
-digest :: proc(s: string) -> string {
-	return string(hex.encode(hash.hash_string(.SHA256, s)))
-}
+digest :: proc(s: string) -> String { return hash.sha256(s) }
 
-file_digest :: proc(path: string) -> string {
-	data, err := os.read_entire_file(path, context.allocator)
-	if err != nil { return "unknown" }
-	return digest(string(data))
+file_digest :: proc(path: string) -> String {
+	text, err := fs.read_text(path)
+	if err != .None { return String("unknown") }
+	return digest(text)
 }
 
 // Entries end with their own digest; a truncated or corrupted one reads as a miss.
-load :: proc(root, k, kind: string) -> (text: string, ok: bool) {
-	data, err := os.read_entire_file(entry_path(root, k, kind), context.allocator)
-	if err != nil || len(data) < 64 { return }
-	text = string(data[64:])
-	return text, digest(text) == string(data[:64])
+load :: proc(root, k, kind: string) -> (text: String, ok: bool) {
+	data, err := fs.read_text(entry_path(root, k, kind))
+	if err != .None || len(data) < 64 || digest(data[64:]) != data[:64] { return String{}, false }
+	return String(data[64:]), true
 }
 
 store :: proc(root, k, kind, text: string) {
 	path := entry_path(root, k, kind)
-	if err := os.make_directory_all(fmt.aprintf("%s/build", root)); err != nil && err != .Exist { return }
+	if fs.make_directory_all(fmt.aprintf("%s/build", root)) != .None { return }
 	tmp := fmt.aprintf("%s.tmp%d", path, os.get_pid())
-	if os.write_entire_file(tmp, strings.concatenate({digest(text), text})) != nil { return }
-	if os.rename(tmp, path) != nil { os.remove(tmp) }
+	if fs.write_text(tmp, strings.concatenate({digest(text), text})) != .None { return }
+	if fs.rename(tmp, path) != .None { fs.remove(tmp) }
 }
 
 @(private)
-entry_path :: proc(root, k, kind: string) -> string {
+entry_path :: proc(root, k, kind: string) -> String {
 	return fmt.aprintf("%s/build/%s.%s", root, k, kind)
 }

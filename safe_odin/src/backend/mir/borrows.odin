@@ -1,6 +1,7 @@
 package mir
 
 import "core:fmt"
+import "sema"
 
 // Non-lexical borrow checking. A loan is one borrow expression. Every local that can hold borrows
 // carries the set of loans its value may stem from, and a loan is live while such a local is.
@@ -140,14 +141,14 @@ copy_held :: proc(c: ^Borrows, from: Held) -> Held {
 // shared slice of a shared slice borrows from the same owner, so it needs no loan of its own.
 @(private)
 makes_loan :: proc(body: ^Body, v: Rvalue) -> bool {
-	if v.kind != .Ref && v.kind != .Slice || v.place.local == GLOBAL { return false }
+	if v.kind != .Ref && v.kind != .Slice && v.kind != .Lookup || v.place.local == GLOBAL { return false }
 	t := root_type(body, v.place)
 	for p in v.place.proj {
 		if p.kind == .Deref && t.kind != .Ref || t.kind == .Multi_Pointer { return false }
 		t = project_type(t, p)
 	}
-	if v.kind == .Ref { return true }
-	if t.kind == .String { return false }
+	if v.kind != .Slice { return true }
+	if t.kind == .String || t.kind == .Multi_Pointer { return false }
 	return t.kind != .Slice || is_lent_slice(body, v.place)
 }
 
@@ -256,6 +257,9 @@ transfer :: proc(c: ^Borrows, s: Stmt, state: Held, loan: int) {
 				fits := is_lent_slice(c.body, l.place) if t.kind == .Slice else can_point_into(to, t)
 				if !fits { continue }
 			}
+			// A slice reaches its elements and nothing around them; text reaches bytes.
+			if o.type.kind == .Slice && !can_point_into(to, sema.dynamic_of(o.type.elem)) { continue }
+			if o.type.kind == .String && !can_point_into(to, sema.t_owned) { continue }
 			set(into, i)
 			set(into, len(c.loans)+i)
 		}
@@ -273,11 +277,17 @@ transfer :: proc(c: ^Borrows, s: Stmt, state: Held, loan: int) {
 		loans := make_loans(c)
 		v := s.value
 		#partial switch v.kind {
-		case .Ref, .Slice:
+		case .Ref, .Slice, .Lookup:
+			if v.missing == .Insert {
+				// The map keeps the key.
+				key := make_loans(c)
+				gather_argument(c, state, v.a, place_type(c.body, v.place), key)
+				absorb(c, state, v.place, key)
+			}
 			if from := slot_of(c, v.place); from >= 0 {
 				depth := crossings(c.body, v.place)
 				if v.kind == .Slice && place_type(c.body, v.place).kind == .Slice { depth += 1 }
-				if depth == 0 { pour(c, loans, state[from], false, true) } else if depth == 1 || v.kind == .Ref { pour(c, loans, state[from], false, false) }
+				if depth == 0 { pour(c, loans, state[from], false, true) } else if depth == 1 || v.kind != .Slice { pour(c, loans, state[from], false, false) }
 				if depth > 1 { pour(c, loans, state[from], true, false) }
 				pour(c, loans, state[from], true, true)
 			}
@@ -290,7 +300,7 @@ transfer :: proc(c: ^Borrows, s: Stmt, state: Held, loan: int) {
 		if s.has_place && slot_of(c, s.place) >= 0 {
 			loans := make_loans(c)
 			// What `pop` and `clone` return came out of the array; it does not borrow the array itself.
-			elements := s.kind == .Builtin && (s.builtin == .Pop || s.builtin == .Clone)
+			elements := s.kind == .Builtin && (s.builtin == .Pop || s.builtin == .Clone || s.builtin == .Delete_Key)
 			for o in s.args { gather_argument(c, state, o, place_type(c.body, s.place), loans, elements) }
 			store(c, state, s.place, loans)
 		}
@@ -321,6 +331,7 @@ overlaps :: proc(c: ^Borrows, a: Access, l: Loan) -> bool {
 	for i in 0..<n {
 		x, y := a.place.proj[i], l.place.proj[i]
 		if x.kind == .Field && y.kind == .Field && x.index != y.index { return false }
+		if x.kind == .Key && y.kind == .Value || x.kind == .Value && y.kind == .Key { return false }
 	}
 	// Lending an element does not touch the length stored next to it.
 	if a.bound && len(l.place.proj) > n && l.place.proj[n].kind == .Index { return false }
@@ -357,50 +368,50 @@ report_conflict :: proc(c: ^Borrows, a: Access, s: Stmt, l: Loan, loan: int, sta
 	case .Read, .Borrow:
 		d := error(c.sink, "E0502", a.span, fmt.aprintf("cannot %s %s because %s is already borrowed as `inout`", "borrow" if a.kind == .Borrow else "read", name, "it" if name == lent else lent),
 			"shared access while the exclusive borrow is active")
-		label(d, l.span, first)
+		label(d, c.sink, l.span, first)
 		later_use(c, d, loan, state, block, index)
-		help(d, "finish using the `inout` borrow before looking at the value")
+		help(d, c.sink, "finish using the `inout` borrow before looking at the value")
 	case .Borrow_Mut:
 		if l.mut {
 			d := error(c.sink, "E0499", a.span, fmt.aprintf("cannot borrow %s as `inout` more than once at a time", name), "second `inout` borrow here")
-			label(d, l.span, "first `inout` borrow here")
+			label(d, c.sink, l.span, "first `inout` borrow here")
 			later_use(c, d, loan, state, block, index)
-			help(d, "an `inout` borrow is exclusive: pass different values, or make the calls one after another")
+			help(d, c.sink, "an `inout` borrow is exclusive: pass different values, or make the calls one after another")
 			return
 		}
 		d := error(c.sink, "E0502", a.span, fmt.aprintf("cannot borrow %s as `inout` because it is also borrowed as `in`", name), "exclusive borrow here")
-		label(d, l.span, "shared borrow here")
+		label(d, c.sink, l.span, "shared borrow here")
 		later_use(c, d, loan, state, block, index)
-		help(d, "finish using the shared borrow first, or work on a `clone`")
+		help(d, c.sink, "finish using the shared borrow first, or work on a `clone`")
 	case .Move:
 		d := error(c.sink, "E0505", a.span, fmt.aprintf("cannot move %s because it is borrowed", name), "moved here while the borrow is active")
-		label(d, l.span, fmt.aprintf("borrowed as %s here", how(l.mut)))
+		label(d, c.sink, l.span, fmt.aprintf("borrowed as %s here", how(l.mut)))
 		later_use(c, d, loan, state, block, index)
-		help(d, "end the borrow before giving the value away")
+		help(d, c.sink, "end the borrow before giving the value away")
 	case .Write, .Drop, .Dead, .Raw:
 		if a.kind == .Write || s.overwrites {
 			d := error(c.sink, "E0506", a.span, fmt.aprintf("cannot assign to %s because it is borrowed", name), "assigned here while the borrow is active")
-			label(d, l.span, fmt.aprintf("borrowed as %s here", how(l.mut)))
+			label(d, c.sink, l.span, fmt.aprintf("borrowed as %s here", how(l.mut)))
 			later_use(c, d, loan, state, block, index)
 			return
 		}
 		if s.edge {
 			d := error(c.sink, "E0505", l.span, fmt.aprintf("%s is moved on one path while it stays borrowed on another", name), "borrowed here, and used after the paths meet")
-			label(d, declared(c.body, a.place), "dropped where the paths meet, because one of them moved it")
+			label(d, c.sink, declared(c.body, a.place), "dropped where the paths meet, because one of them moved it")
 			later_use(c, d, loan, state, block, index)
 			return
 		}
 		what := name if declared(c.body, a.place).file != "" else "temporary value"
 		d := error(c.sink, "E0597", l.span, fmt.aprintf("%s does not live long enough", what), "borrowed value does not live long enough")
-		label(d, declared(c.body, a.place), fmt.aprintf("%s is owned by this scope", what))
-		label(d, a.span, fmt.aprintf("%s dropped here while still borrowed", what))
-		if c.slot[RETURN] >= 0 && holds(c, state[c.slot[RETURN]], loan) { help(d, "return the owned value itself, or fill a buffer the caller passes as `inout`") } else { help(d, "declare the owner in an outer scope, so that it outlives the borrow") }
+		label(d, c.sink, declared(c.body, a.place), fmt.aprintf("%s is owned by this scope", what))
+		label(d, c.sink, a.span, fmt.aprintf("%s dropped here while still borrowed", what))
+		if c.slot[RETURN] >= 0 && holds(c, state[c.slot[RETURN]], loan) { help(d, c.sink, "return the owned value itself, or fill a buffer the caller passes as `inout`") } else { help(d, c.sink, "declare the owner in an outer scope, so that it outlives the borrow") }
 	}
 }
 
 // Points at the use that keeps a loan alive.
 @(private)
-later_use :: proc(c: ^Borrows, d: ^Diagnostic, loan: int, state: Held, block: Block_Id, index: int) {
+later_use :: proc(c: ^Borrows, d: Diag_Id, loan: int, state: Held, block: Block_Id, index: int) {
 	seen := make([]bool, len(c.body.blocks))
 	Item :: struct { block: Block_Id, index: int }
 	queue := make([dynamic]Item)
@@ -414,11 +425,11 @@ later_use :: proc(c: ^Borrows, d: ^Diagnostic, loan: int, state: Held, block: Bl
 			for a in acc {
 				slot := slot_of(c, a.place)
 				if slot >= 0 && a.kind <= .Raw && holds(c, state[slot], loan) {
-					if s.span.file != "" { label(d, s.span, "the earlier borrow is used here") }
+					if s.span.file != "" { label(d, c.sink, s.span, "the earlier borrow is used here") }
 					return
 				}
 			}
-			for k in s.keep { if holds(c, state[c.slot[k]], loan) { label(d, s.span, "the earlier borrow is used here"); return } }
+			for k in s.keep { if holds(c, state[c.slot[k]], loan) { label(d, c.sink, s.span, "the earlier borrow is used here"); return } }
 		}
 		for t in b.term.targets { if !seen[t] { seen[t] = true; append(&queue, Item{t, 0}) } }
 	}
@@ -434,7 +445,7 @@ check_self_borrow :: proc(c: ^Borrows, state: Held) {
 			if !holds(c, held, i) || l.place.local != Local_Id(p) || c.reported[i] { continue }
 			c.reported[i] = true
 			d := error(c.sink, "E0597", l.span, fmt.aprintf("%s would hold a borrow of itself after this procedure returns", describe(c.body, l.place)), "borrowed here")
-			label(d, c.body.locals[p].span, "lent by the caller only for this call")
+			label(d, c.sink, c.body.locals[p].span, "lent by the caller only for this call")
 		}
 	}
 }

@@ -77,7 +77,7 @@ param_span :: proc(ctx: ^Ctx, sig: tree.Proc_Type, index: int) -> (Span, bool) {
 bind :: proc(ctx: ^Ctx, l: ^Local) {
 	if l.name == "_" || l.name == "" { return }
 	if old, dup := ctx.scope.names[l.name]; dup {
-		label(error(ctx.c.sink, "E0428", l.span, fmt.aprintf("the name `%s` is declared twice", l.name), "declared again here"), old.span, "first declared here")
+		label(error(ctx.c.sink, "E0428", l.span, fmt.aprintf("the name `%s` is declared twice", l.name), "declared again here"), ctx.c.sink, old.span, "first declared here")
 	}
 	ctx.scope.names[l.name] = new_clone(Entity{kind = .Local, name = l.name, type = l.type, span = l.span, local = l, state = .Resolved})
 }
@@ -238,7 +238,7 @@ check_local_decl :: proc(ctx: ^Ctx, n: Node_Id, d: tree.Value_Decl, out: ^[dynam
 			ectx.loops = nil
 			e.ctx = ectx
 			classify(e, ctx)
-			if old, dup := ctx.scope.names[name]; dup { label(error(ctx.c.sink, "E0428", e.span, fmt.aprintf("the name `%s` is declared twice", name), "declared again here"), old.span, "first declared here") }
+			if old, dup := ctx.scope.names[name]; dup { label(error(ctx.c.sink, "E0428", e.span, fmt.aprintf("the name `%s` is declared twice", name), "declared again here"), ctx.c.sink, old.span, "first declared here") }
 			ctx.scope.names[name] = e
 			resolve(ctx.c, e)
 			if e.kind == .Proc && !e.generic && e.inst != nil {
@@ -290,8 +290,13 @@ check_local_decl :: proc(ctx: ^Ctx, n: Node_Id, d: tree.Value_Decl, out: ^[dynam
 unpack :: proc(ctx: ^Ctx, n: Node_Id, count: int, values: ^[dynamic]^Expr, out: ^[dynamic]Stmt, span: Span) -> bool {
 	inner := unparen(ctx, n)
 	_, is_assertion := data(ctx, inner).(tree.Type_Assertion)
+	_, is_index := data(ctx, inner).(tree.Index_Expr)
 	e := check_pair(ctx, n) if is_assertion && count == 2 else check_expr(ctx, n)
 	if e.kind == .Invalid { return false }
+	if is_index && count == 2 && e.kind == .Index && e.a.type.kind == .Map {
+		if needs_drop(e.type) { owned_in_map(ctx, n, e.type); return false }
+		e = new_clone(Expr{kind = .Lookup, type = tuple_of({e.type, t_bool}), span = e.span, a = e.a, b = e.b})
+	}
 	if e.type.kind != .Tuple || len(e.type.fields) != count {
 		have := len(e.type.fields) if e.type.kind == .Tuple else 1
 		err(ctx, n, "E0308", fmt.aprintf("expected %d values, found %d", count, have), "")
@@ -317,9 +322,15 @@ check_assign :: proc(ctx: ^Ctx, n: Node_Id, x: tree.Assign_Stmt, out: ^[dynamic]
 		if is_blank(ctx, n) { return nil }
 		e := check_expr(ctx, n)
 		if e.kind == .Invalid { return e }
+		if e.kind == .Index && e.a.type.kind == .Map && e.a.type.key == t_owned {
+			// The map keeps this key, so it has to own it.
+			x := data(ctx, unparen(ctx, n)).(tree.Index_Expr)
+			e.b = convert(ctx, check_expr(ctx, x.index, t_owned), t_owned)
+			if e.b.kind == .Invalid { return e.b }
+		}
 		if !require_mutable(ctx, n, e, "E0594", "assign to") { return bad(ctx, n) }
 		if is_exclusive_slice(e) {
-			help(err(ctx, n, "E0594", fmt.aprintf("cannot rebind the `inout` slice `%s`", describe(e)), "would redirect an exclusive borrow"), "assign to its elements, or take a new slice in a local variable")
+			help(err(ctx, n, "E0594", fmt.aprintf("cannot rebind the `inout` slice `%s`", describe(e)), "would redirect an exclusive borrow"), ctx.c.sink, "assign to its elements, or take a new slice in a local variable")
 			return bad(ctx, n)
 		}
 		return e
@@ -390,10 +401,11 @@ check_range :: proc(ctx: ^Ctx, n: Node_Id, x: tree.Range_Stmt, out: ^[dynamic]St
 	if x.init != 0 { s.init = check_stmts(ctx, {x.init}) }
 	name, mode := loop_name(ctx, vals, 0)
 	index_name, index_mode := loop_name(ctx, vals, 1)
-	if len(vals) > 2 || index_mode != .None { err(ctx, n, "E0308", "a loop binds an element and an index", ""); return }
+	if len(vals) > 2 || index_mode != .None && index_mode != .Inout { err(ctx, n, "E0308", "a loop binds an element and an index", ""); return }
 	fixed :: proc(l: ^Local) { if l != nil { l.mutable, l.why_not = false, "loop variables are read-only" } }
 
 	if lo, hi, inclusive, ok := range_bounds(ctx, x.expr, nil); ok {
+		if index_mode != .None { err(ctx, n, "E0308", "a loop binds an element and an index", ""); return }
 		s.x, s.y, s.inclusive = lo, hi, inclusive
 		t := lo.type
 		if lo.kind != .Invalid && hi.kind != .Invalid && t.kind != .Int && t.kind != .Rune {
@@ -406,6 +418,32 @@ check_range :: proc(ctx: ^Ctx, n: Node_Id, x: tree.Range_Stmt, out: ^[dynamic]St
 		s.kind = .For_Each
 		s.x = check_expr(ctx, x.expr)
 		t := s.x.type
+		if t.kind == .Map {
+			s.kind = .For_Map
+			if mode == .Inout { help(err(ctx, n, "E0308", "the keys of a map cannot be changed", ""), ctx.c.sink, "write `for k, inout v in m`"); return }
+			if index_mode == .Inout && !require_mutable(ctx, x.expr, s.x, "E0596", "borrow as `inout`") { return }
+			s.local = new_local(ctx, name, t.key) if name != 0 else new_clone(Local{name = "", type = t.key, span = span})
+			if s.local == nil { return }
+			if !is_scalar(t.key) { s.local.ref = .Shared }
+			fixed(s.local)
+			bind(ctx, s.local)
+			if index_name != 0 {
+				s.index = new_local(ctx, index_name, t.elem)
+				if s.index == nil { return }
+				if index_mode == .Inout { s.index.ref = .Mut } else {
+					if !is_scalar(t.elem) { s.index.ref = .Shared }
+					fixed(s.index)
+				}
+				bind(ctx, s.index)
+			}
+			append(&ctx.loops, Loop{name_of(ctx, x.label), n, s.kind, true})
+			s.body = check_block(ctx, x.body)
+			pop(&ctx.loops)
+			append(out, s)
+			return
+		}
+		if index_mode != .None && t.kind != .Invalid { err(ctx, n, "E0308", "a loop binds an element and an index", ""); return }
+		if t.text { t = t_string }
 		#partial switch t.kind {
 		case .Array, .Slice, .Dynamic: t = t.elem
 		case .Invalid:
@@ -443,10 +481,10 @@ check_switch :: proc(ctx: ^Ctx, n: Node_Id, x: tree.Switch_Stmt, out: ^[dynamic]
 	s := Stmt{node = n, kind = .Switch, span = span_of(ctx, n), end = closing(ctx, x.body)}
 	if x.init != 0 { s.init = check_stmts(ctx, {x.init}) }
 	s.x = check_expr(ctx, x.cond) if x.cond != 0 else new_clone(Expr{kind = .Const_Bool, type = t_bool, flag = true, span = s.span})
-	s.x = convert(ctx, s.x, default_type(s.x.type))
+	s.x = view(convert(ctx, s.x, default_type(s.x.type)))
 	t := s.x.type
 	if t.kind == .Union {
-		help(err(ctx, x.cond, "E0308", fmt.aprintf("cannot compare the union `%s` against values", t.name), "a tagged union"), "switch on its variants with `switch v in x { case T: ... }`")
+		help(err(ctx, x.cond, "E0308", fmt.aprintf("cannot compare the union `%s` against values", t.name), "a tagged union"), ctx.c.sink, "switch on its variants with `switch v in x { case T: ... }`")
 		return
 	}
 	#partial switch t.kind {
@@ -481,7 +519,7 @@ check_switch :: proc(ctx: ^Ctx, n: Node_Id, x: tree.Switch_Stmt, out: ^[dynamic]
 				}
 			}
 			if cv.hi == nil && cv.lo.kind == .Const_Int {
-				if first, dup := covered[cv.lo.int_val]; dup { label(err(ctx, v, "E0428", "duplicate case", "already handled"), first, "first handled here") } else { covered[cv.lo.int_val] = cv.lo.span }
+				if first, dup := covered[cv.lo.int_val]; dup { label(err(ctx, v, "E0428", "duplicate case", "already handled"), ctx.c.sink, first, "first handled here") } else { covered[cv.lo.int_val] = cv.lo.span }
 			}
 			append(&values, cv)
 		}
@@ -505,8 +543,8 @@ check_switch :: proc(ctx: ^Ctx, n: Node_Id, x: tree.Switch_Stmt, out: ^[dynamic]
 report_missing :: proc(ctx: ^Ctx, n: Node_Id, what: string, t: ^Type, missing: []string) {
 	list := strings.join(missing, ", ")
 	d := err(ctx, n, "E0004", fmt.aprintf("non-exhaustive switch on %s `%s`: %s not handled", what, t.name, list), fmt.aprintf("not covered: %s", list))
-	if t.entity != nil { label(d, t.entity.span, fmt.aprintf("%s declared here", what)) }
-	help(d, "add the missing cases, a default `case:`, or mark the switch `#partial`")
+	if t.entity != nil { label(d, ctx.c.sink, t.entity.span, fmt.aprintf("%s declared here", what)) }
+	help(d, ctx.c.sink, "add the missing cases, a default `case:`, or mark the switch `#partial`")
 }
 
 @(private)
@@ -554,7 +592,7 @@ check_type_switch :: proc(ctx: ^Ctx, n: Node_Id, x: tree.Type_Switch_Stmt, out: 
 					continue
 				}
 			}
-			if first, dup := covered[index]; dup { label(err(ctx, v, "E0428", "duplicate case", "already handled"), first, "first handled here") } else { covered[index] = span_of(ctx, v) }
+			if first, dup := covered[index]; dup { label(err(ctx, v, "E0428", "duplicate case", "already handled"), ctx.c.sink, first, "first handled here") } else { covered[index] = span_of(ctx, v) }
 			append(&variants, index)
 		}
 		k.variants = variants[:]

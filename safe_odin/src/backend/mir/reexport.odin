@@ -48,5 +48,6 @@ has_borrow    :: sema.has_borrow
 is_raw        :: sema.is_raw
 can_point_into :: sema.can_point_into
 Diagnostic    :: sema.Diagnostic
+Diag_Id       :: sema.Diag_Id
 op_text       :: sema.op_text
 component     :: sema.component

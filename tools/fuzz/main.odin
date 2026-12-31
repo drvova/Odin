@@ -211,9 +211,59 @@ NUMBERS := []string{"0", "1", "2", "-1", "3", "7", "8", "63", "64", "127", "128"
 mutate :: proc(r: ^Random, program: string, donors: []string) -> string {
 	text := program
 	for _ in 0..<pick(r, []int{1, 1, 1, 2, 3}) {
-		text = mutate_lines(r, text, donors) if below(r, 2) == 0 else mutate_tokens(r, text)
+		switch below(r, 5) {
+		case 0, 1: text = mutate_lines(r, text, donors)
+		case 2, 3: text = mutate_tokens(r, text)
+		case 4:    text = mutate_owners(r, text)
+		}
 	}
 	return text
+}
+
+// Statements that make, move, lend, change and destroy maps and strings. `@` is any word of the program.
+OWNERS := []string{
+	"delete_key(inout @, @)", "@[@] = @", "@[clone(@)] = @", "@[@] += 1", "clear(inout @)", "@ = clone(@)", "_ = clone(@)",
+	"for k, v in @ { @[k] = v }", "for k, inout v in @ { v = @[k] }", "for k in @ { delete_key(inout @, k) }", "for k, v in @ { fmt.println(k, v, @) }",
+	"if v, ok := @[@]; ok { @ = v }", "assert(@ in @)", "lent := @[@]; @ = lent", "lent := @[:]; append(inout @, @); fmt.println(lent)",
+	"lent: string = @; @ = clone(lent); fmt.println(lent)", "{ inner := fmt.aprint(@); @ = inner }", "{ inner := clone(@); @ = inner[:] }",
+	"append(inout @, '!')", "bytes := ([dynamic]u8)(sink @); @ = String(sink bytes)", "@[@] = @[@]", "@ = {}", "@ = nil",
+	"owned: map[String]String; owned[clone(\"k\")] = fmt.aprint(@); fmt.println(owned)", "lent: map[string]int; lent[@] = @; fmt.println(lent)",
+	"owned := map[int][dynamic]int{1 = nil}; append(inout owned[1], @); @ = owned[1][0]", "return @",
+}
+// Types that stand for one another now and then.
+TYPES := [][2]string{{"string", "String"}, {"String", "string"}, {"[dynamic]", "map[int]"}, {"[dynamic]", "map[String]"}, {"[]", "map[string]"}, {"map[string]", "map[String]"}, {"map[int]", "[dynamic]"}, {"map[String]", "map[string]"}}
+
+mutate_owners :: proc(r: ^Random, text: string) -> string {
+	if below(r, 3) == 0 {
+		swap := pick(r, TYPES)
+		n := strings.count(text, swap[0])
+		if n == 0 { return text }
+		at, from := below(r, n), 0
+		for _ in 0..<at { from += strings.index(text[from:], swap[0]) + len(swap[0]) }
+		from += strings.index(text[from:], swap[0])
+		return strings.concatenate({text[:from], swap[1], text[from+len(swap[0]):]})
+	}
+	words: [dynamic]string
+	for t in split_tokens(text) { if is_word(t[0]) && (t[0] < '0' || t[0] > '9') { append(&words, t) } }
+	lines := strings.split_lines(text)
+	inside: [dynamic]int
+	for line, i in lines { if strings.has_prefix(line, "\t") { append(&inside, i) } }
+	if len(words) == 0 || len(inside) == 0 { return text }
+	b := strings.builder_make()
+	i := pick(r, inside[:])
+	strings.write_string(&b, lines[i])
+	strings.write_string(&b, "\n\t")
+	// Words close by are more likely to be in scope.
+	near: [dynamic]string
+	for line in lines[max(i-6, 0):min(i+7, len(lines))] {
+		for t in split_tokens(line) { if len(t) > 0 && is_word(t[0]) && (t[0] < '0' || t[0] > '9') { append(&near, t) } }
+	}
+	for c in pick(r, OWNERS) {
+		if c != '@' { strings.write_rune(&b, c); continue }
+		strings.write_string(&b, pick(r, near[:] if len(near) > 0 && below(r, 4) > 0 else words[:]))
+	}
+	lines[i] = strings.to_string(b)
+	return strings.join(lines, "\n")
 }
 
 // Statements mostly stand on lines of their own, so moving those around keeps many programs valid.

@@ -9,7 +9,7 @@ import "core:strings"
 Type_Kind :: enum {
 	Invalid, Void, Bool, Int, Float, Rune, String, Cstring, Rawptr,
 	Untyped_Int, Untyped_Float, Untyped_Rune, Untyped_Nil, Untyped_Zero,
-	Pointer, Multi_Pointer, Array, Slice, Dynamic, Struct, Enum, Union, Proc, Thread, Tuple,
+	Pointer, Multi_Pointer, Array, Slice, Dynamic, Map, Struct, Enum, Union, Proc, Thread, Tuple,
 	Ref, // borrow; exists only in MIR
 }
 
@@ -39,7 +39,9 @@ Type :: struct {
 	cname:    string,
 	bits:     int,
 	signed:   bool,
-	elem:     ^Type,
+	elem:     ^Type,         // Map: of its values
+	key:      ^Type,         // Map
+	text:     bool,          // Dynamic: `String`, the owned text
 	count:    i64,
 	fields:   []Field,       // Struct, Tuple
 	variants: []^Type,       // Union
@@ -59,7 +61,7 @@ Type :: struct {
 
 // The universe. Written once by `init_universe`.
 t_invalid, t_void, t_bool, t_int, t_uint, t_u8, t_i32, t_i64, t_f32, t_f64, t_rune, t_string, t_cstring, t_rawptr: ^Type
-t_untyped_int, t_untyped_float, t_untyped_rune, t_untyped_nil, t_untyped_zero, t_thread, t_os, t_arch: ^Type
+t_untyped_int, t_untyped_float, t_untyped_rune, t_untyped_nil, t_untyped_zero, t_thread, t_owned, t_os, t_arch: ^Type
 @(private) interned: map[string]^Type
 @(private) builtin_types: map[string]^Type
 @(private) c_types: map[string]^Type
@@ -94,7 +96,9 @@ init_universe :: proc() {
 	t_untyped_nil   = basic(.Untyped_Nil, "untyped nil")
 	t_untyped_zero  = basic(.Untyped_Zero, "untyped {}")
 	t_thread        = basic(.Thread, "Thread")
-	for t in ([]^Type{t_bool, t_int, t_uint, t_u8, t_i32, t_i64, t_f32, t_f64, t_rune, t_string, t_cstring, t_rawptr}) {
+	t_owned = basic(.Dynamic, "String")
+	t_owned.elem, t_owned.text, t_owned.cname = t_u8, true, "odin_owned_string"
+	for t in ([]^Type{t_bool, t_int, t_uint, t_u8, t_i32, t_i64, t_f32, t_f64, t_rune, t_string, t_owned, t_cstring, t_rawptr}) {
 		builtin_types[t.name] = t
 	}
 	builtin_types["byte"] = t_u8
@@ -144,6 +148,10 @@ slice_of :: proc(elem: ^Type) -> ^Type {
 dynamic_of :: proc(elem: ^Type) -> ^Type {
 	context.allocator = type_allocator
 	return intern({kind = .Dynamic, name = fmt.aprintf("[dynamic]%s", elem.name), cname = bracket("odin_dyn", elem), elem = elem})
+}
+map_of :: proc(key, elem: ^Type) -> ^Type {
+	context.allocator = type_allocator
+	return intern({kind = .Map, name = fmt.aprintf("map[%s]%s", key.name, elem.name), cname = bracket("odin_map", key, elem), key = key, elem = elem})
 }
 array_of :: proc(elem: ^Type, count: i64) -> ^Type {
 	context.allocator = type_allocator
@@ -206,6 +214,7 @@ foreign_mismatch :: proc(t: ^Type) -> string {
 		append(visited, t)
 		#partial switch t.kind {
 		case .String:  return "use a `cstring`, or a pointer and a length"
+		case .Map: return "the table is laid out by this compiler only"
 		case .Slice, .Dynamic: return "pass `raw_data(x)` and `len(x)`"
 		case .Union:   return "a tagged union is laid out by this compiler only"
 		case .Thread:  return "a thread belongs to this program's runtime"
@@ -245,7 +254,7 @@ has_cstring :: proc(t: ^Type) -> bool {
 // Passed in registers: an `in` parameter of such a type is a copy, not a pointer to the caller's place.
 is_scalar :: proc(t: ^Type) -> bool {
 	#partial switch t.kind {
-	case .Array, .Dynamic, .Struct, .Union, .Thread, .Tuple: return false
+	case .Array, .Dynamic, .Map, .Struct, .Union, .Thread, .Tuple: return false
 	}
 	return true
 }
@@ -259,6 +268,7 @@ any_component :: proc(t: ^Type, test: proc(t: ^Type) -> bool, visited: ^[dynamic
 	append(visited, t)
 	#partial switch t.kind {
 	case .Array, .Dynamic: return any_component(t.elem, test, visited)
+	case .Map: return any_component(t.key, test, visited) || any_component(t.elem, test, visited)
 	case .Struct, .Tuple:
 		for f in t.fields { if any_component(f.type, test, visited) { return true } }
 	case .Union:
@@ -283,6 +293,11 @@ can_point_into :: proc(holder, target: ^Type) -> bool {
 		case .Array, .Dynamic:
 			if !slices { append(out, t.elem) }
 			elements(t.elem, slices, out, visited)
+		case .Map:
+			if !slices { append(out, t.key, t.elem) }
+			elements(t.key, slices, out, visited)
+			elements(t.elem, slices, out, visited)
+		case .String: if slices { append(out, t_u8) }
 		case .Slice:
 			if slices { append(out, t.elem); elements(t.elem, slices, out, visited) }
 		case .Struct, .Tuple: for f in t.fields { elements(f.type, slices, out, visited) }
@@ -300,7 +315,7 @@ can_point_into :: proc(holder, target: ^Type) -> bool {
 needs_drop :: proc(t: ^Type) -> bool {
 	if !t.drop_known {
 		visited: [dynamic]^Type
-		t.drop_result = any_component(t, proc(t: ^Type) -> bool { return t.kind == .Dynamic || t.kind == .Thread }, &visited)
+		t.drop_result = any_component(t, proc(t: ^Type) -> bool { return t.kind == .Dynamic || t.kind == .Map || t.kind == .Thread }, &visited)
 		t.drop_known = t.drop_result || !is_pending(t)
 	}
 	return t.drop_result
@@ -310,7 +325,7 @@ needs_drop :: proc(t: ^Type) -> bool {
 has_borrow :: proc(t: ^Type) -> bool {
 	if !t.borrow_known {
 		visited: [dynamic]^Type
-		t.borrow_result = any_component(t, proc(t: ^Type) -> bool { return t.kind == .Slice || t.kind == .Ref }, &visited)
+		t.borrow_result = any_component(t, proc(t: ^Type) -> bool { return t.kind == .Slice || t.kind == .String || t.kind == .Ref }, &visited)
 		t.borrow_known = t.borrow_result || !is_pending(t)
 	}
 	return t.borrow_result
@@ -319,7 +334,26 @@ has_borrow :: proc(t: ^Type) -> bool {
 // `Send`: may move to another thread. Borrows would escape their owner's thread; raw pointers carry no guarantee.
 is_send :: proc(t: ^Type) -> bool {
 	visited: [dynamic]^Type
-	return !any_component(t, proc(t: ^Type) -> bool { return t.kind == .Slice || t.kind == .Ref || is_raw(t) }, &visited)
+	return !any_component(t, proc(t: ^Type) -> bool { return t.kind == .Slice || t.kind == .String || t.kind == .Ref || is_raw(t) }, &visited)
+}
+
+// What a global may not hold: memory that is dropped, or a borrow. The text of a constant is neither.
+is_unfit_for_global :: proc(t: ^Type) -> bool {
+	visited: [dynamic]^Type
+	return needs_drop(t) || any_component(t, proc(t: ^Type) -> bool { return t.kind == .Slice || t.kind == .Ref }, &visited)
+}
+
+// Whether equal values of `t` can be told by looking at them, as a key of a `map` needs it.
+is_key :: proc(t: ^Type) -> bool {
+	#partial switch t.kind {
+	case .Bool, .Int, .Rune, .Enum, .String, .Pointer, .Multi_Pointer, .Rawptr: return true
+	case .Dynamic: return t.text
+	case .Array: return is_key(t.elem)
+	case .Struct:
+		for f in t.fields { if !is_key(f.type) { return false } }
+		return true
+	}
+	return false
 }
 
 // Whether `t` contains `target` by value, which would give it infinite size.
@@ -346,14 +380,15 @@ layout :: proc(t: ^Type) -> (size, align: i64) {
 	case .Int, .Enum, .Float, .Rune: return i64(t.bits/8), i64(t.bits/8)
 	case .String, .Slice: return 16, 8
 	case .Dynamic: return 24, 8
+	case .Map: return 48, 8
 	case .Array:
 		s, a := layout(t.elem)
-		return s*max(t.count, 1), a
+		return MAX_SIZE+1 if s > MAX_SIZE/max(t.count, 1) else s*max(t.count, 1), a
 	case .Struct, .Tuple:
 		align = 1
 		for f in t.fields {
 			s, a := layout(f.type)
-			size, align = round(size, a)+s, max(align, a)
+			size, align = min(round(size, a)+s, MAX_SIZE+1), max(align, a)
 		}
 		return max(round(size, align), 1), align
 	case .Union:

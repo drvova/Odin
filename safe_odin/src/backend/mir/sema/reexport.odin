@@ -5,6 +5,7 @@ import "tree"
 Sink         :: tree.Sink
 Span         :: tree.Span
 Diagnostic   :: tree.Diagnostic
+Diag_Id       :: tree.Diag_Id
 add_source   :: tree.add_source
 error        :: tree.error
 label        :: tree.label

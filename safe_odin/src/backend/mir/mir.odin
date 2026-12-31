@@ -19,12 +19,12 @@ Local :: struct {
 	mode:  Mode,
 }
 
-Proj_Kind :: enum { Deref, Field, Index, Payload }
+Proj_Kind :: enum { Deref, Field, Index, Payload, Key, Value }
 
 Proj :: struct {
 	kind:  Proj_Kind,
 	index: int,      // field or variant
-	local: Local_Id, // Index: a temporary holding the checked index
+	local: Local_Id, // Index: a temporary holding the checked index; Key, Value: the number of a map's entry
 }
 
 // A location: a local (or global) followed by a path into it.
@@ -58,6 +58,15 @@ Rvalue_Kind :: enum {
 	Tag,       // of a union
 	Aggregate, // of `ops`
 	Wrap,      // a as variant `index`
+	Lookup,    // borrow of the value that the map `place` has for the key `a`
+	Next,      // number of the first entry of the map `place` from the number `a` on, or -1
+}
+
+// What a lookup of a missing key gives.
+Missing :: enum {
+	Zero,   // a zero value, only to be read
+	Panic,
+	Insert, // a new entry holding a zero value; the map takes the key
 }
 
 Rvalue :: struct {
@@ -70,6 +79,7 @@ Rvalue :: struct {
 	mut:          bool, // Ref, Slice: exclusive
 	ops:          []Operand,
 	index:        int,
+	missing:      Missing, // Lookup
 }
 
 Stmt_Kind :: enum {
@@ -174,6 +184,8 @@ project_type :: proc(t: ^Type, proj: Proj) -> ^Type {
 	case .Field:   return t.fields[proj.index].type
 	case .Index:   return t.elem if t.kind != .String else sema.t_u8
 	case .Payload: return t.variants[proj.index]
+	case .Key:     return t.key
+	case .Value:   return t.elem
 	}
 	return t
 }

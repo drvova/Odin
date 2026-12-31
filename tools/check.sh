@@ -46,10 +46,19 @@ snapshot() {
 }
 passes()  { [ "$(rc "$1")" = 0 ] && ! grep -q '^error' "$WORK/$1.err"; }
 
+# stage0 <source> <scratch directory> <executable>: the compiler's source is Safe Odin; tools/bootstrap
+# writes it as stock Odin, which the host can build.
+stage0() {
+	mkdir -p "$2" &&
+	"$HOST_ODIN" build tools/bootstrap -out:"$2/bootstrap" -vet -o:minimal &&
+	"$2/bootstrap" "$1" "$2" tools/bootstrap &&
+	"$HOST_ODIN" build "$2/src" -collection:safe="$2/std" -out:"$3" -vet -o:minimal
+}
+
 build_compiler() {
 	[ -n "$HOST_ODIN" ] || { echo "check.sh: no host odin; run ./build_odin.sh release first"; exit 2; }
 	mkdir -p safe_odin/build
-	"$HOST_ODIN" build safe_odin/src -out:"$ODIN" -vet -o:minimal || { echo "check.sh: the compiler does not build"; exit 1; }
+	stage0 safe_odin/src "$WORK/stage0" "$ODIN" || { echo "check.sh: the compiler does not build"; exit 1; }
 }
 
 source "$ROOT/tools/check_phases.sh"

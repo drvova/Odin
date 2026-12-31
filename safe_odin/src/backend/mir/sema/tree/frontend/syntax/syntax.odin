@@ -33,7 +33,7 @@ Data :: union {
 	Ternary_When_Expr, Or_Else_Expr, Type_Assertion, Type_Cast,
 
 	Typeid_Type, Distinct_Type, Helper_Type, Poly_Type, Proc_Type, Pointer_Type, Multi_Pointer_Type, Array_Type,
-	Dynamic_Array_Type, Struct_Type, Union_Type, Enum_Type, Field,
+	Dynamic_Array_Type, Map_Type, Struct_Type, Union_Type, Enum_Type, Field,
 
 	Empty_Stmt, Expr_Stmt, Assign_Stmt, Block_Stmt, If_Stmt, When_Stmt, Return_Stmt, Defer_Stmt, For_Stmt,
 	Range_Stmt, Case_Clause, Switch_Stmt, Type_Switch_Stmt, Branch_Stmt,
@@ -119,6 +119,7 @@ Pointer_Type           :: struct { elem: Node_Id }
 Multi_Pointer_Type     :: struct { elem: Node_Id }
 Array_Type             :: struct { len, elem: Node_Id } // no length: a slice
 Dynamic_Array_Type     :: struct { elem: Node_Id }
+Map_Type               :: struct { key, value: Node_Id }
 Struct_Type            :: struct { poly_params, fields: List, generic: bool } // lists of Field
 Union_Type             :: struct { variants: List, no_nil: bool }
 Enum_Type              :: struct { base_type: Node_Id, fields: List }
@@ -149,6 +150,6 @@ Foreign_Import_Decl    :: struct { name: Node_Id, paths: List }
 // A tree with nothing in it but the node that stands for "not there".
 make_tree :: proc() -> Tree {
 	t: Tree
-	append(&t.nodes, Node{data = Bad_Expr{}})
+	append(inout t.nodes, Node{data = Bad_Expr{}})
 	return t
 }

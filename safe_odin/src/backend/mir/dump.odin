@@ -22,6 +22,8 @@ place_name :: proc(body: ^Body, p: Place) -> string {
 		case .Deref:   if t.kind != .Ref { s = fmt.aprintf("%s^", s) }
 		case .Field:   s = fmt.aprintf("%s.%s", s, t.fields[proj.index].name)
 		case .Index:   s = fmt.aprintf("%s[%s]", s, local_name(body, proj.local))
+		case .Key:     s = fmt.aprintf("%s.key(%s)", s, local_name(body, proj.local))
+		case .Value:   s = fmt.aprintf("%s.value(%s)", s, local_name(body, proj.local))
 		case .Payload: s = fmt.aprintf("%s.(%s)", s, t.variants[proj.index].name)
 		}
 		t = project_type(t, proj)
@@ -70,6 +72,8 @@ rvalue_text :: proc(body: ^Body, v: Rvalue) -> string {
 	case .Cap:       return fmt.aprintf("cap(%s)", place_name(body, v.place))
 	case .Tag:       return fmt.aprintf("tag(%s)", place_name(body, v.place))
 	case .Aggregate: return fmt.aprintf("%s{{%s}}", v.type.name, operands_text(body, v.ops))
+	case .Lookup:    return fmt.aprintf("&%s %s[%s]", "inout" if v.mut else "in", place_name(body, v.place), operand_text(body, v.a))
+	case .Next:      return fmt.aprintf("next entry of %s from %s", place_name(body, v.place), operand_text(body, v.a))
 	case .Wrap:      return fmt.aprintf("%s(%s)", v.type.name, operand_text(body, v.a))
 	}
 	return "?"

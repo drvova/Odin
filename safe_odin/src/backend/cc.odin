@@ -52,6 +52,8 @@ append_flags :: proc(command: ^[dynamic]string, release: bool, sanitizers: strin
 	if sanitizers != "" { append(command, sanitizers, "-fno-omit-frame-pointer") }
 	// Raw pointers may view memory as another type in `unsafe` code, and `a*b + c` rounds twice everywhere.
 	append(command, "-fno-strict-aliasing", "-ffp-contract=off")
+	// Touch every page of a large frame, so that running out of stack is noticed. Elsewhere it is the default.
+	when ODIN_OS == .Linux { append(command, "-fstack-clash-protection") }
 	when ODIN_OS == .Windows { append(command, "-D__USE_MINGW_ANSI_STDIO=1") }
 }
 

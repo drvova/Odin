@@ -1,0 +1,26 @@
+map[] 0 true map[] 0 map[] map[one=11, two=2] true
+map[a=3, b=2, c=40] 3 3 0
+2 true 0 false
+c is 40
+3 7
+true false false true false
+a 3 map[b=2, c=40] false
+true 0 2
+map[b=2, c=40, a=5]
+map[] 0 false
+map[again=1]
+one 14
+two 5
+25
+one
+4998
+714 714 1786785
+0 map[]
+map[Red=r, Blue=b, Green=g] b true
+map[Point{x = 1, y = 2}=x, Point{x = 0, y = -1}=y] x false
+map[[1, 2]=true] true false
+map[true=1, false=0]
+map[-9223372036854775808=0, 9223372036854775807=18446744073709551615, -1=1]
+1 2 256 2 1
+12586269025 51
+51

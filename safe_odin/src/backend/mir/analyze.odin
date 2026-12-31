@@ -30,6 +30,12 @@ accesses_of :: proc(s: Stmt, out: ^[dynamic]Access) {
 			if v.has_a { operand(v.a, out) }
 			if v.has_b { operand(v.b, out) }
 			append(out, Access{.Borrow_Mut if v.mut else .Borrow, v.place, s.span, false})
+		case .Lookup:
+			operand(v.a, out)
+			append(out, Access{.Borrow_Mut if v.mut else .Borrow, v.place, s.span, false})
+		case .Next:
+			operand(v.a, out)
+			append(out, Access{.Read, v.place, s.span, false})
 		case .Ref:            append(out, Access{.Borrow_Mut if v.mut else .Borrow, v.place, s.span, false})
 		case .Address:        append(out, Access{.Raw, v.place, s.span, false})
 		case .Len, .Cap, .Tag: append(out, Access{.Read, v.place, s.span, false})
@@ -67,18 +73,18 @@ root_type :: proc(body: ^Body, p: Place) -> ^Type { return body.locals[p.local].
 
 @(private)
 analyze :: proc(sink: ^Sink, body: ^Body) {
-	before := error_count(sink)
+	before := error_count((sink)^)
 	reachable := reachable_blocks(body)
 	for b, i in body.blocks {
 		if reachable[i] && b.term.kind == .Missing_Return {
 			d := error(sink, "E0308", b.term.span, "missing `return` at the end of the procedure", "this point can be reached")
-			label(d, body.inst.span, fmt.aprintf("must return `%s`", body.locals[RETURN].type.name))
+			label(d, sink, body.inst.span, fmt.aprintf("must return `%s`", body.locals[RETURN].type.name))
 		}
 	}
 	check_moves(sink, body)
 	// Drops are placed by now, so the borrow checker sees every one of them. Without a valid
 	// placement its findings would only repeat the ownership errors.
-	if error_count(sink) == before { check_borrows(sink, body) }
+	if error_count((sink)^) == before { check_borrows(sink, body) }
 }
 
 // For messages: names as the user wrote them.
@@ -91,7 +97,7 @@ describe :: proc(body: ^Body, p: Place) -> string {
 		switch proj.kind {
 		case .Deref:   if t.kind != .Ref { s = fmt.aprintf("%s^", s) }
 		case .Field:   s = fmt.aprintf("%s.%s", s, t.fields[proj.index].name)
-		case .Index:   s = fmt.aprintf("%s[_]", s)
+		case .Index, .Key, .Value: s = fmt.aprintf("%s[_]", s)
 		case .Payload: s = fmt.aprintf("%s.(%s)", s, t.variants[proj.index].name)
 		}
 		t = project_type(t, proj)
