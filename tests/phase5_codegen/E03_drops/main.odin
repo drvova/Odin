@@ -82,7 +82,10 @@ main :: proc() {
 	fmt.println(blobs)
 	t := thread.spawn(worker, sink old, 2)
 	thread.join(sink t)
-	other := thread.spawn(worker, clone(rows[0].cells), 3) // joined when dropped
-	clear(inout rows)
 	defer fmt.println("deferred")
+	{
+		other := thread.spawn(worker, clone(rows[0].cells), 3) // joined when dropped, at the end of the block
+		clear(inout rows)
+	}
+	fmt.println("joined")
 }

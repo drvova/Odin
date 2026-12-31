@@ -24,12 +24,16 @@ Fuzzer :: struct {
 	seed:           u64,
 	safe:           []string, // programs without `unsafe`: every accepted mutant is run
 	raw:            []string, // programs with it, or that touch files: may do anything at run time, so they only try the compiler
+	trees:          []Tree,   // of several packages: they only try the compiler
 	lines:          []string, // of all safe programs, to splice in
 	first, count:   int,
 	next:           int,
 	counts:         [Outcome]int,
 	mutex:          sync.Mutex,
 }
+
+Source :: struct { path, text: string }
+Tree :: struct { files: []Source } // by their paths inside of the root package
 
 main :: proc() {
 	f := Fuzzer{odin = "safe_odin/build/odin", cc = "cc", work = "safe_odin/build/fuzz", seed = 1, count = 500}
@@ -60,7 +64,7 @@ main :: proc() {
 	read_corpus(&f, corpus[:])
 	// An allocation that fails is the program's to handle, which it does by panicking.
 	_ = os.set_env("ASAN_OPTIONS", "allocator_may_return_null=1:hard_rss_limit_mb=1000")
-	if len(f.safe) == 0 || len(f.raw) == 0 {
+	if len(f.safe) == 0 || len(f.raw) == 0 || len(f.trees) == 0 {
 		fmt.eprintln("fuzz: found no programs to start from")
 		os.exit(2)
 	}
@@ -73,13 +77,27 @@ main :: proc() {
 	for t in threads { thread.join(t) }
 	c := f.counts
 	fmt.printfln("%d mutants of %d programs (seed %d): %d rejected; %d accepted (%d ran to the end, %d panicked, %d were stopped, %d had no main); %d accepted with unsafe code, not run; %d bad",
-		f.count, len(f.safe)+len(f.raw), f.seed, c[.Rejected], c[.Clean]+c[.Panicked]+c[.Endless]+c[.No_Main]+c[.Bad], c[.Clean], c[.Panicked], c[.Endless], c[.No_Main], c[.Unsafe], c[.Bad])
+		f.count, len(f.safe)+len(f.raw)+len(f.trees), f.seed, c[.Rejected], c[.Clean]+c[.Panicked]+c[.Endless]+c[.No_Main]+c[.Bad], c[.Clean], c[.Panicked], c[.Endless], c[.No_Main], c[.Unsafe], c[.Bad])
 	os.exit(1 if c[.Bad] > 0 else 0)
 }
 
-// Every program that is a single file on its own.
+// Every program that is a single file on its own, and every package with others inside of it.
 read_corpus :: proc(f: ^Fuzzer, dirs: []string) {
 	files: [dynamic]string
+	trees: [dynamic]Tree
+	collect_tree :: proc(sources: ^[dynamic]Source, root, dir: string) {
+		infos, err := os.read_all_directory_by_path(dir, context.allocator)
+		if err != nil { return }
+		for info in infos {
+			path := strings.concatenate({dir, "/", info.name})
+			#partial switch info.type {
+			case .Directory: if info.name != "build" { collect_tree(sources, root, path) }
+			case .Regular:
+				if !strings.has_suffix(path, ".odin") { continue }
+				if data, read_err := os.read_entire_file(path, context.allocator); read_err == nil { append(sources, Source{path[len(root)+1:], string(data)}) }
+			}
+		}
+	}
 	collect :: proc(files: ^[dynamic]string, dir: string) {
 		infos, err := os.read_all_directory_by_path(dir, context.allocator)
 		if err != nil { return }
@@ -99,14 +117,21 @@ read_corpus :: proc(f: ^Fuzzer, dirs: []string) {
 		for line in strings.split_lines(text) {
 			if strings.has_prefix(line, "import \"") && !strings.contains(line, "\"std:") && !strings.contains(line, "\"core:") { alone = false }
 		}
-		if !alone { continue }
+		if !alone {
+			root := path[:strings.last_index_byte(path, '/')]
+			sources: [dynamic]Source
+			collect_tree(&sources, root, root)
+			slice.sort_by(sources[:], proc(a, b: Source) -> bool { return a.path < b.path })
+			if len(sources) > 1 { append(&trees, Tree{sources[:]}) }
+			continue
+		}
 		// A mutant that removes files or starts programs is as little fit to be run.
 		outside := strings.contains(text, "\"std:fs\"") || strings.contains(text, "os.run")
 		if strings.contains(text, "unsafe") || strings.contains(text, "foreign") || outside { append(&raw, text); continue }
 		append(&safe, text)
 		for line in strings.split_lines(text) { if strings.has_prefix(line, "\t") { append(&lines, line) } }
 	}
-	f.safe, f.raw, f.lines = safe[:], raw[:], lines[:]
+	f.safe, f.raw, f.trees, f.lines = safe[:], raw[:], trees[:], lines[:]
 }
 
 work :: proc(f: ^Fuzzer) {
@@ -131,12 +156,26 @@ headline :: proc(why: string) -> string {
 
 try :: proc(f: ^Fuzzer, n: int) -> (outcome: Outcome, why, text: string) {
 	r := Random{f.seed*0x9e3779b97f4a7c15 + u64(n)}
-	is_raw := n % 10 == 9 // one in ten
-	text = mutate(&r, pick(&r, f.raw if is_raw else f.safe), f.lines)
+	is_tree := n % 20 == 19 // one in twenty
+	is_raw := n % 10 == 9   // two in twenty, with those
+	tree: Tree
+	name := "main.odin"
+	if is_tree {
+		tree = pick(&r, f.trees)
+		chosen := pick(&r, tree.files)
+		text, name = mutate(&r, chosen.text, f.lines), chosen.path
+	} else {
+		text = mutate(&r, pick(&r, f.raw if is_raw else f.safe), f.lines)
+	}
 	dir := fmt.aprintf("%s/%d", f.work, n)
 	if err := os.make_directory_all(dir); err != nil && err != .Exist { return .Bad, "cannot create a directory", text }
 	program, log := fmt.aprintf("%s/program", dir), fmt.aprintf("%s/log", dir)
-	source := fmt.aprintf("%s/main.odin", dir)
+	for file in tree.files {
+		path := fmt.aprintf("%s/%s", dir, file.path)
+		_ = os.make_directory_all(path[:strings.last_index_byte(path, '/')])
+		if os.write_entire_file(path, file.text) != nil { return .Bad, "cannot write the program", text }
+	}
+	source := fmt.aprintf("%s/%s", dir, name)
 	defer if outcome != .Bad { os.remove_all(dir) }
 	if os.write_entire_file(source, text) != nil || os.write_entire_file(fmt.aprintf("%s/odin.toml", dir), "[package]\nname = \"mutant\"\n") != nil {
 		return .Bad, "cannot write the program", text

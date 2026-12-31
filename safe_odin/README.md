@@ -140,7 +140,7 @@ src/                    commands; wires the three subtrees below
 | 7 | The programs of 5 with Clang and GCC under ASan and UBSan, compared with FTLC; the compiler built by both, checking itself |
 | 8 | 500 seeded mutants of all fixtures: no compiler crash, and every accepted mutant runs clean under ASan and UBSan. `--extended-fuzz` makes it 15,000 |
 
-845 checks in all. `tools/check_native.sh` is for machines without FTLC: it bootstraps with `--backend=cc` and runs the fixtures of 3 and 4 and the programs of 5.
+898 checks in all. `tools/check_native.sh` is for machines without FTLC: it bootstraps with `--backend=cc` and runs the fixtures of 3 and 4 and the programs of 5.
 `tools/check_windows.sh` cross-compiles for Windows with MinGW and runs the results under Wine, the compiler included. `.github/workflows/safe-odin.yml` runs the first
 on x86-64 Linux, and the second on arm64 Linux, macOS and Windows.
 
@@ -153,7 +153,9 @@ not numbers. Structs cannot declare lifetimes; a struct that holds a slice is ch
 - The borrow checker rejects some correct programs. The result of a procedure given a `[][]T` counts as borrowing the outer slice too, as does what
   `append` stores of a slice; a slice literal with owned elements cannot be one arm of a conditional that is given a name.
 - Checking time grows faster than linearly with the number of simultaneous borrows: about 15 seconds for one procedure with 1,400 of them.
-- One value takes at most 4 GiB, one in a map at most 16 MiB.
+- One value takes at most 4 GiB, one in a map at most 16 MiB. Packages nest at most 256 deep.
+- Of more than 1,000 errors only the first 1,000 are shown, and of a line longer than 1,000 bytes only the part around the error.
+- Several builds of one program at the same time are safe on Linux. On macOS and Windows they may meet in the executable. `build/` must not be a link.
 - Stack overflow ends in the operating system's signal, not a panic message.
 - **Platforms.** All gates run on x86-64 Linux. On arm64 Linux, macOS and Windows it is those of `tools/check_native.sh`, without the sanitizers' parity runs and the fuzzer.
   On Windows it takes MinGW's GCC or Clang for the generated C, not MSVC, and `std:os` refuses to run batch files.

@@ -557,7 +557,7 @@ parity() {
 # A seeded smoke fuzz: small mutations of the programs above. The compiler must survive all of them,
 # and every one it accepts is built by Clang or GCC and run under ASan and UBSan.
 phase8() {
-	local cc rc count=500 seed=1 begin=$SECONDS corpus="tests/phase3_types tests/phase4_safety tests/phase5_codegen"
+	local cc rc count=500 seed=1 begin=$SECONDS corpus="tests/phase2_diagnostics tests/phase3_types tests/phase4_safety tests/phase5_codegen"
 	[ -z "$EXTENDED_FUZZ" ] || { count=$EXTENDED_FUZZ; seed=2; }
 	cc=$(command -v clang >/dev/null && echo clang || echo gcc)
 	"$HOST_ODIN" build tools/fuzz -out:"$WORK/fuzz" -vet -o:minimal >"$WORK/fuzz.log" 2>&1
