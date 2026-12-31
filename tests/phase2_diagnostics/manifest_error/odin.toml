@@ -1,0 +1,8 @@
+[package]
+name = "9lives"
+
+[dependencies]
+json = "1.0"
+xml = { path = "../xml" }
+
+[tools]

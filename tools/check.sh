@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Phase gates for the Safe Odin compiler in safe_odin/.
+#
+#   tools/check.sh            run every gate
+#   tools/check.sh 1 4        run only the named gates
+#
+# Needs a host `odin` (HOST_ODIN, ./odin or PATH; ./build_odin.sh makes one) and `ftlc` (FTLC or PATH).
+set -u
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$ROOT"
+
+HOST_ODIN=${HOST_ODIN:-$([ -x ./odin ] && echo "$ROOT/odin" || command -v odin || true)}
+export FTLC=${FTLC:-$(command -v ftlc || true)}
+ODIN="$ROOT/safe_odin/build/odin"
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+export ODIN_CACHE_DIR="$WORK/cache" NO_COLOR=1
+PASS=0 FAIL=0
+
+ok()  { PASS=$((PASS+1)); printf '  ok    %s\n' "$1"; }
+bad() { FAIL=$((FAIL+1)); printf '  FAIL  %s\n' "$1"; [ $# -gt 1 ] && sed 's/^/        | /' "$2"; return 0; }
+# want <description> <logfile> <command...>: the command's exit status decides.
+want() { local d=$1 log=$2; shift 2; if "$@"; then ok "$d"; else bad "$d" "$log"; fi; }
+
+# run <name> <args...>: runs the compiler, leaving $WORK/<name>.{out,err,rc}.
+run() { local n=$1; shift; "$ODIN" "$@" >"$WORK/$n.out" 2>"$WORK/$n.err" </dev/null; echo $? >"$WORK/$n.rc"; }
+rc()  { cat "$WORK/$1.rc"; }
+
+# A diagnosed failure: exit status 1 (a crash of the compiler is >= 128) and exactly this code, nothing else.
+rejects() { [ "$(rc "$1")" = 1 ] && [ "$(grep -o '^error\[E[0-9]*\]' "$WORK/$1.err" | sort -u)" = "error[$2]" ]; }
+passes()  { [ "$(rc "$1")" = 0 ] && ! grep -q '^error' "$WORK/$1.err"; }
+
+build_compiler() {
+	[ -n "$HOST_ODIN" ] || { echo "check.sh: no host odin; run ./build_odin.sh release first"; exit 2; }
+	mkdir -p safe_odin/build
+	"$HOST_ODIN" build safe_odin/src -out:"$ODIN" -vet -o:minimal || { echo "check.sh: the compiler does not build"; exit 1; }
+}
+
+source "$ROOT/tools/check_phases.sh"
+
+build_compiler
+for phase in ${@:-1 2 3 4 5 6}; do
+	echo "Phase $phase"
+	p0=$PASS f0=$FAIL
+	"phase$phase"
+	echo "  phase $phase: $((PASS-p0)) passed, $((FAIL-f0)) failed"
+done
+echo "total: $PASS passed, $FAIL failed"
+[ "$FAIL" = 0 ]

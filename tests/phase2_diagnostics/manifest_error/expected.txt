@@ -1,0 +1,25 @@
+error[E0002]: `9lives` is not a valid package name
+ --> tests/phase2_diagnostics/manifest_error/odin.toml:2:8
+  |
+2 | name = "9lives"
+  |        ^^^^^^^^
+  |
+  = help: use letters, digits and `_`, not starting with a digit
+
+error[E0002]: dependency `json` needs a source
+ --> tests/phase2_diagnostics/manifest_error/odin.toml:5:8
+  |
+5 | json = "1.0"
+  |        ^^^^^
+  |
+  = help: write `name = { path = "dir" }` or `name = { git = "url", rev = "commit, tag or branch" }`
+
+error[E0002]: unknown table `[tools]`
+ --> tests/phase2_diagnostics/manifest_error/odin.toml:8:2
+  |
+8 | [tools]
+  |  ^^^^^
+  |
+  = help: expected [package] or [dependencies]
+
+error: aborting due to 3 previous errors

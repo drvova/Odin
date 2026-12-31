@@ -1,0 +1,19 @@
+error[E0001]: expected an operand
+ --> tests/phase2_diagnostics/syntax_error/main.odin:5:1
+  |
+5 | }
+  | ^ syntax error
+
+error[E0001]: expected ')', got '}'
+ --> tests/phase2_diagnostics/syntax_error/main.odin:5:1
+  |
+5 | }
+  | ^ syntax error
+
+error[E0001]: expected '}', got 'EOF'
+ --> tests/phase2_diagnostics/syntax_error/main.odin:6:1
+  |
+6 | 
+  | ^ syntax error
+
+error: aborting due to 3 previous errors

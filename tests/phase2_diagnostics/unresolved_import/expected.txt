@@ -1,0 +1,18 @@
+error[E0432]: unresolved import `jsn`
+ --> tests/phase2_diagnostics/unresolved_import/main.odin:3:8
+  |
+3 | import "jsn"
+  |        ^^^^^ no subpackage `jsn` in `unresolved_import`
+  |
+  = help: create `tests/phase2_diagnostics/unresolved_import/jsn/`, or add `jsn` with `odin add`
+
+error[E0101]: parent traversal forbidden (`..`): `a/../b`
+ --> tests/phase2_diagnostics/unresolved_import/main.odin:4:12
+  |
+4 | import lib "a/../b"
+  |            ^^^^^^^^ `..` is banned in import paths
+  |
+  = note: `unresolved_import` may only import its own subpackages, its manifest dependencies and `std:`/`base:`
+  = help: let `unresolved_import` import both packages and wire them together with parameters, procedure values or `$T`
+
+error: aborting due to 2 previous errors

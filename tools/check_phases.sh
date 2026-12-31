@@ -1,0 +1,87 @@
+# Sourced by check.sh. One function per phase gate.
+
+phase1() {
+	local T=tests/phase1_tree n
+	# N06 imports /tmp/ext: make sure that it exists, so only the rule can be what rejects it.
+	local made_ext=; [ -e /tmp/ext ] || { mkdir /tmp/ext && printf 'package ext\n' > /tmp/ext/ext.odin && made_ext=1; }
+	[ -L $T/N07/app/a/link ] || bad "N07 fixture: app/a/link must be a symlink"
+	for n in N01 N02 N03 N04 N05 N06 N07 N08 N09 N10; do
+		if [ $n = N08 ]; then run $n check -collection:ext=$T/N08/ext $T/$n/app; else run $n check $T/$n/app; fi &
+	done
+	run P01 check --tree-only $T/P01/app & run P02 check --tree-only $T/P02/app & run self check --tree-only safe_odin &
+	run N08root check --tree-only $T/N08/app &
+	wait
+	[ -z "$made_ext" ] || { rm /tmp/ext/ext.odin && rmdir /tmp/ext; }
+	local -A say=([N01]='parent traversal forbidden' [N02]='ancestor traversal forbidden' [N03]='sibling reference forbidden'
+		[N04]='cross-branch reference forbidden' [N05]='nested subpackage bypasses `a`' [N06]='absolute import path forbidden'
+		[N07]='canonical path escapes `app/a` subtree' [N08]='undeclared collection `ext` in subpackage'
+		[N09]='manifest path escapes package root' [N10]='self-import forbidden')
+	for n in N01 N02 N03 N04 N05 N06 N07 N08 N09 N10; do
+		if rejects $n E0101 && grep -qF "${say[$n]}" "$WORK/$n.err" && grep -q ' --> .*:[0-9]*:[0-9]*$' "$WORK/$n.err" &&
+		   grep -q '\^' "$WORK/$n.err" && grep -q '= help:' "$WORK/$n.err" && ! grep -q 'Checking\|Compiling' "$WORK/$n.err"
+		then ok "$n E0101 ${say[$n]}"; else bad "$n E0101 ${say[$n]}" "$WORK/$n.err"; fi
+	done
+	want "N08 is rejected without the -collection flag too" "$WORK/N08root.err" rejects N08root E0101
+	order() { awk '$1=="Resolved"{printf "%s ", $2}' "$WORK/$1.err"; }
+	want "P01 passes, bottom-up: sub, a, b, app" "$WORK/P01.err" test "$(rc P01) $(order P01)" = "0 app.a.sub app.a app.b app "
+	want "P02 passes, mounted as app.a.json and app.b.json" "$WORK/P02.err" test "$(rc P02) $(order P02)" = "0 app.a.json app.a app.b.json app.b app "
+	want "the compiler's own source tree obeys the rule" "$WORK/self.err" passes self
+	phase1_packages
+}
+
+# new/init/add/remove/update, odin.lock pins, and store integrity, against a local git repository.
+phase1_packages() {
+	local up="$WORK/upstream" app="$WORK/hello" G="git -c user.name=t -c user.email=t@example.invalid -c init.defaultBranch=main"
+	mkdir -p "$up" && ( cd "$up" && $G init -q . && printf 'package mathx\n\nversion :: proc() -> int {\n\treturn 1\n}\n' > mathx.odin &&
+		$G add . && $G commit -qm one && $G tag v1 && sed -i.bak 's/return 1/return 2/' mathx.odin && rm mathx.odin.bak && $G commit -qam two )
+	at() { ( cd "$app" && "$ODIN" "$@" ) >"$WORK/pkg.out" 2>"$WORK/pkg.err"; echo $? >"$WORK/pkg.rc"; [ "$(rc pkg)" = 0 ]; }
+
+	run new new "$app"
+	want "new scaffolds odin.toml, src/main.odin, .gitignore" "$WORK/new.err" test -f "$app/odin.toml" -a -f "$app/src/main.odin" -a -f "$app/.gitignore"
+	want "a new package checks" "$WORK/pkg.err" at check --tree-only
+	mkdir "$WORK/initme"; ( cd "$WORK/initme" && "$ODIN" init 2>"$WORK/init.err" )
+	want "init scaffolds in place" "$WORK/init.err" test -f "$WORK/initme/src/main.odin"
+	want "add pkg@rev" "$WORK/pkg.err" at add "file://$up@v1" --name mathx
+	local c1; c1=$(git -C "$up" rev-parse 'v1^{commit}')
+	want "odin.toml and odin.lock record the pin" "$app/odin.lock" grep -q "commit = \"$c1\"" "$app/odin.lock"
+	want "odin.lock has a sha-256" "$app/odin.lock" grep -Eq '^sha256 = "[0-9a-f]{64}"$' "$app/odin.lock"
+	want "the lock names the tree mount" "$app/odin.lock" grep -q 'mount = "hello.mathx"' "$app/odin.lock"
+	sed -i.bak 's/@v1//; s/rev = "v1"/rev = "main"/' "$app/odin.toml"; rm "$app/odin.toml.bak"
+	want "update moves the pin" "$WORK/pkg.err" at update
+	local c2; c2=$(git -C "$up" rev-parse main)
+	want "the new pin is the branch head" "$app/odin.lock" grep -q "commit = \"$c2\"" "$app/odin.lock"
+	printf 'package main\n\nimport "std:fmt"\nimport "mathx"\n\nmain :: proc() {\n\tfmt.println(mathx.version())\n}\n' > "$app/src/main.odin"
+	rm -rf "$ODIN_CACHE_DIR"
+	want "a cold cache is refilled from the lock" "$WORK/pkg.err" at check --tree-only
+	want "the git package is mounted under the root" "$WORK/pkg.err" grep -q 'hello.mathx' "$WORK/pkg.err"
+	local store; store=$(echo "$ODIN_CACHE_DIR"/pkg/*)
+	echo '// tampered' >> "$store/mathx.odin"
+	at check --tree-only
+	want "modified cached sources are refused" "$WORK/pkg.err" grep -q 'error\[E0463\].*mathx' "$WORK/pkg.err"
+	rm -rf "$store"
+	sed -i.bak "s/^sha256 = .*/sha256 = \"$(printf '%064d' 0)\"/" "$app/odin.lock"; rm "$app/odin.lock.bak"
+	at check --tree-only
+	want "a checksum mismatch is refused" "$WORK/pkg.err" grep -q 'checksum mismatch' "$WORK/pkg.err"
+	cp "$app/odin.toml" "$WORK/before.toml"
+	at add "file://$WORK/nowhere" --name ghost
+	want "a failed add leaves odin.toml unchanged" "$WORK/pkg.err" cmp -s "$app/odin.toml" "$WORK/before.toml"
+	sed -i.bak '/import "mathx"/d; s/mathx.version()/1/' "$app/src/main.odin"; rm "$app/src/main.odin.bak"
+	at remove mathx
+	want "remove edits odin.toml and drops the pin" "$WORK/pkg.err" test "$(rc pkg)$(grep -c mathx "$app/odin.toml")" = 00 -a ! -e "$app/odin.lock"
+}
+
+phase2() {
+	local T=tests/phase2_diagnostics d n
+	# Unit tests of the frontend and the diagnostic renderer, run by the host toolchain.
+	for d in frontend frontend/diag; do
+		"$HOST_ODIN" test safe_odin/src/backend/mir/sema/tree/$d -out:"$WORK/unit" -define:ODIN_TEST_LOG_LEVEL=warning >"$WORK/unit.log" 2>&1
+		want "unit tests: $d ($(grep -o 'Finished [0-9]* tests' "$WORK/unit.log"))" "$WORK/unit.log" test $? = 0
+	done
+	for d in $T/*/; do run "snap_$(basename $d)" check --no-cache $d & done; wait
+	for d in $T/*/; do
+		n=$(basename $d)
+		if [ -n "${UPDATE_SNAPSHOTS:-}" ]; then cp "$WORK/snap_$n.err" $d/expected.txt; fi
+		diff -u $d/expected.txt "$WORK/snap_$n.err" >"$WORK/snap.diff" 2>&1
+		want "snapshot $n" "$WORK/snap.diff" test $? = 0 -a "$(rc snap_$n)" = 1
+	done
+}

@@ -1,0 +1,19 @@
+error[E0101]: sibling reference forbidden: `../b`
+ --> tests/phase2_diagnostics/tree_violation/a/a.odin:3:8
+  |
+3 | import "../b"
+  |        ^^^^^^ `tree_violation.a` cannot see its sibling `b`
+  |
+  = note: `tree_violation.a` may only import its own subpackages, its manifest dependencies and `std:`/`base:`
+  = help: let `tree_violation` import both packages and wire them together with parameters, procedure values or `$T`
+
+error[E0101]: parent traversal forbidden (`..`): `..`
+ --> tests/phase2_diagnostics/tree_violation/a/a.odin:4:8
+  |
+4 | import ".."
+  |        ^^^^ this names the parent package
+  |
+  = note: `tree_violation.a` may only import its own subpackages, its manifest dependencies and `std:`/`base:`
+  = help: pass what `tree_violation.a` needs from `tree_violation` as parameters, procedure values or `$T`, or move it into a subpackage of `tree_violation.a`
+
+error: aborting due to 2 previous errors

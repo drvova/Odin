@@ -1,0 +1,300 @@
+// The package manager: odin.toml, odin.lock, the git store in ~/.odin/cache, and scaffolding.
+// It reports problems as plain `Problem` values so it does not depend on the diagnostic engine,
+// which lives in another branch of the compiler's tree.
+package pkgman
+
+import "core:fmt"
+import "core:os"
+import "core:strings"
+
+Problem :: struct {
+	file:       string, // display path of the offending file, "" if there is none
+	start, end: int,
+	message:    string,
+	help:       string,
+}
+
+Range :: struct { start, end: int }
+
+Dependency :: struct {
+	name:  string,
+	path:  string,
+	git:   string,
+	rev:   string,
+	at:    Range, // the name
+	value: Range, // the path or git string
+	line:  Range, // the whole line, including its newline
+}
+
+Manifest :: struct {
+	found:        bool,
+	display:      string,
+	text:         string,
+	name:         string,
+	version:      string,
+	dependencies: [dynamic]Dependency,
+	deps_end:     int, // offset at which a new dependency line goes; -1 without a [dependencies] table
+}
+
+MANIFEST :: "odin.toml"
+LOCKFILE :: "odin.lock"
+
+load_manifest :: proc(dir, display: string) -> (m: ^Manifest, problems: []Problem) {
+	m = new(Manifest)
+	m.display = display
+	m.deps_end = -1
+	path := strings.concatenate({dir, "/", MANIFEST})
+	if !os.exists(path) { return }
+	data, err := os.read_entire_file(path, context.allocator)
+	if err != nil {
+		list := make([]Problem, 1)
+		list[0] = {message = fmt.aprintf("cannot read `%s`", display)}
+		return m, list
+	}
+	m.found = true
+	m.text = string(data)
+	return m, parse_manifest(m)
+}
+
+is_valid_name :: proc(s: string) -> bool {
+	if s == "" { return false }
+	for c, i in transmute([]byte)s {
+		switch c {
+		case 'a'..='z', 'A'..='Z', '_':
+		case '0'..='9': if i == 0 { return false }
+		case: return false
+		}
+	}
+	return true
+}
+
+@(private)
+Reader :: struct {
+	file: string,
+	text: string,
+	pos:  int,
+	end:  int, // of the current line
+	out:  [dynamic]Problem,
+}
+
+@(private)
+complain :: proc(r: ^Reader, at: Range, message: string, help := "") {
+	append(&r.out, Problem{r.file, at.start, max(at.end, at.start+1), message, help})
+}
+
+@(private)
+skip_space :: proc(r: ^Reader) {
+	for r.pos < r.end && (r.text[r.pos] == ' ' || r.text[r.pos] == '\t' || r.text[r.pos] == '\r') { r.pos += 1 }
+}
+
+@(private)
+read_key :: proc(r: ^Reader) -> (key: string, at: Range, ok: bool) {
+	skip_space(r)
+	if r.pos < r.end && r.text[r.pos] == '"' {
+		return read_string(r)
+	}
+	start := r.pos
+	loop: for r.pos < r.end {
+		switch r.text[r.pos] {
+		case 'a'..='z', 'A'..='Z', '0'..='9', '_', '-': r.pos += 1
+		case: break loop
+		}
+	}
+	return r.text[start:r.pos], {start, r.pos}, r.pos > start
+}
+
+@(private)
+read_string :: proc(r: ^Reader) -> (value: string, at: Range, ok: bool) {
+	skip_space(r)
+	start := r.pos
+	if r.pos >= r.end || r.text[r.pos] != '"' && r.text[r.pos] != '\'' {
+		return "", {start, start+1}, false
+	}
+	quote := r.text[r.pos]
+	r.pos += 1
+	b := strings.builder_make()
+	for r.pos < r.end && r.text[r.pos] != quote {
+		c := r.text[r.pos]
+		if c == '\\' && quote == '"' && r.pos+1 < r.end {
+			r.pos += 1
+			switch r.text[r.pos] {
+			case 'n': c = '\n'
+			case 't': c = '\t'
+			case:     c = r.text[r.pos]
+			}
+		}
+		strings.write_byte(&b, c)
+		r.pos += 1
+	}
+	if r.pos >= r.end { return "", {start, r.end}, false }
+	r.pos += 1
+	return strings.to_string(b), {start, r.pos}, true
+}
+
+@(private)
+expect_byte :: proc(r: ^Reader, c: byte) -> bool {
+	skip_space(r)
+	if r.pos < r.end && r.text[r.pos] == c {
+		r.pos += 1
+		return true
+	}
+	return false
+}
+
+@(private)
+at_line_end :: proc(r: ^Reader) -> bool {
+	skip_space(r)
+	return r.pos >= r.end || r.text[r.pos] == '#'
+}
+
+@(private)
+next_line :: proc(r: ^Reader) -> (line: Range, ok: bool) {
+	start := r.end+1 // `end` starts out as -1
+	if start >= len(r.text) { return }
+	r.pos = start
+	i := strings.index_byte(r.text[start:], '\n')
+	r.end = start+i if i >= 0 else len(r.text)
+	return {start, min(r.end+1, len(r.text))}, true
+}
+
+// The TOML subset manifests use: tables, `key = "string"` and `key = { k = "v", ... }`.
+@(private)
+parse_manifest :: proc(m: ^Manifest) -> []Problem {
+	r := Reader{file = m.display, text = m.text, end = -1}
+	section := ""
+	for {
+		line, more := next_line(&r)
+		if !more { break }
+		if at_line_end(&r) { continue }
+		if expect_byte(&r, '[') {
+			key, at, ok := read_key(&r)
+			if !ok || !expect_byte(&r, ']') || !at_line_end(&r) {
+				complain(&r, line, "malformed table header")
+				continue
+			}
+			section = key
+			switch key {
+			case "package":
+			case "dependencies": m.deps_end = line.end
+			case: complain(&r, at, fmt.aprintf("unknown table `[%s]`", key), "expected [package] or [dependencies]")
+			}
+			continue
+		}
+		key, at, ok := read_key(&r)
+		if !ok || !expect_byte(&r, '=') {
+			complain(&r, line, "expected `key = value`")
+			continue
+		}
+		switch section {
+		case "package":
+			value, value_at, value_ok := read_string(&r)
+			if !value_ok || !at_line_end(&r) {
+				complain(&r, value_at, "expected a string")
+				continue
+			}
+			switch key {
+			case "name":
+				m.name = value
+				if !is_valid_name(value) {
+					complain(&r, value_at, fmt.aprintf("`%s` is not a valid package name", value), "use letters, digits and `_`, not starting with a digit")
+				}
+			case "version": m.version = value
+			case "authors", "description", "license":
+			case: complain(&r, at, fmt.aprintf("unknown key `%s` in [package]", key))
+			}
+		case "dependencies":
+			dep := Dependency{name = key, at = at, line = line}
+			if !is_valid_name(key) {
+				complain(&r, at, fmt.aprintf("`%s` is not a valid dependency name", key), "use letters, digits and `_`, not starting with a digit")
+			}
+			parse_dependency(&r, &dep)
+			for other in m.dependencies {
+				if other.name == key { complain(&r, at, fmt.aprintf("dependency `%s` is declared twice", key)) }
+			}
+			append(&m.dependencies, dep)
+			m.deps_end = line.end
+		case:
+			complain(&r, at, "key outside of a table", "start the file with [package]")
+		}
+	}
+	return r.out[:]
+}
+
+@(private)
+parse_dependency :: proc(r: ^Reader, dep: ^Dependency) {
+	FORM :: "write `name = { path = \"dir\" }` or `name = { git = \"url\", rev = \"commit, tag or branch\" }`"
+	if !expect_byte(r, '{') {
+		complain(r, {r.pos, r.end}, fmt.aprintf("dependency `%s` needs a source", dep.name), FORM)
+		return
+	}
+	for !expect_byte(r, '}') {
+		key, at, ok := read_key(r)
+		if !ok || !expect_byte(r, '=') {
+			complain(r, {r.pos, r.end}, "malformed inline table", FORM)
+			return
+		}
+		value, value_at, value_ok := read_string(r)
+		if !value_ok {
+			complain(r, value_at, "expected a string", FORM)
+			return
+		}
+		switch key {
+		case "path": dep.path, dep.value = value, value_at
+		case "git":  dep.git, dep.value = value, value_at
+		case "rev":  dep.rev = value
+		case "version":
+		case: complain(r, at, fmt.aprintf("unknown key `%s`", key), FORM)
+		}
+		if !expect_byte(r, ',') {
+			if !expect_byte(r, '}') { complain(r, {r.pos, r.end}, "malformed inline table", FORM) }
+			break
+		}
+	}
+	if (dep.path == "") == (dep.git == "") {
+		complain(r, dep.at, fmt.aprintf("dependency `%s` needs exactly one of `path` and `git`", dep.name), FORM)
+	}
+	if !at_line_end(r) { complain(r, {r.pos, r.end}, "unexpected text after the dependency") }
+}
+
+@(private)
+quote :: proc(s: string) -> string {
+	b := strings.builder_make()
+	strings.write_byte(&b, '"')
+	for c in transmute([]byte)s {
+		switch c {
+		case '"', '\\': strings.write_byte(&b, '\\'); strings.write_byte(&b, c)
+		case '\n': strings.write_string(&b, "\\n")
+		case '\t': strings.write_string(&b, "\\t")
+		case: strings.write_byte(&b, c)
+		}
+	}
+	strings.write_byte(&b, '"')
+	return strings.to_string(b)
+}
+
+// Edits work on the text, so comments and formatting survive.
+with_dependency :: proc(m: ^Manifest, dep: Dependency) -> string {
+	line := fmt.aprintf("%s = {{ path = %s }}\n", dep.name, quote(dep.path)) if dep.path != "" else
+	        fmt.aprintf("%s = {{ git = %s, rev = %s }}\n", dep.name, quote(dep.git), quote(dep.rev)) if dep.rev != "" else
+	        fmt.aprintf("%s = {{ git = %s }}\n", dep.name, quote(dep.git))
+	for old in m.dependencies {
+		if old.name == dep.name {
+			return strings.concatenate({m.text[:old.line.start], line, m.text[old.line.end:]})
+		}
+	}
+	if m.deps_end < 0 {
+		gap := "" if m.text == "" || strings.has_suffix(m.text, "\n") else "\n"
+		return strings.concatenate({m.text, gap, "\n[dependencies]\n", line})
+	}
+	gap := "" if strings.has_suffix(m.text[:m.deps_end], "\n") else "\n"
+	return strings.concatenate({m.text[:m.deps_end], gap, line, m.text[m.deps_end:]})
+}
+
+without_dependency :: proc(m: ^Manifest, name: string) -> (text: string, found: bool) {
+	for old in m.dependencies {
+		if old.name == name {
+			return strings.concatenate({m.text[:old.line.start], m.text[old.line.end:]}), true
+		}
+	}
+	return m.text, false
+}

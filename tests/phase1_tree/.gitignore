@@ -1,0 +1,5 @@
+# The repository-wide rules would hide parts of these fixtures.
+!shared/
+!link
+!vendor/
+!*.odin

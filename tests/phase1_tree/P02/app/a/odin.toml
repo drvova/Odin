@@ -1,0 +1,5 @@
+[package]
+name = "a"
+
+[dependencies]
+json = { path = "vendor/json" }
