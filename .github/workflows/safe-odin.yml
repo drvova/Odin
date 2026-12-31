@@ -40,7 +40,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bin" && ln -s "$(command -v gcc-14)" "$RUNNER_TEMP/bin/gcc"
       - name: Build the host compiler
         run: ./build_odin.sh release
-      # Phases 1 to 8: the fixtures, FTLC against Clang and GCC under sanitizers, and the smoke fuzz.
+      # The compiler builds itself, then phases 1 to 8: the fixtures, FTLC against Clang and GCC under sanitizers, and the smoke fuzz.
       - name: Gates
         run: tools/check.sh
 
@@ -88,9 +88,11 @@ jobs:
           for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS=%%i"
           call "%VS%\VC\Auxiliary\Build\vcvars64.bat"
           call build.bat 1
-      # The runner's MinGW compiles the generated C; the host compiler still links with MSVC, which it finds itself.
+      # The runner's MinGW compiles the generated C. The host compiler links stage 0 with Microsoft's libraries, and
+      # Clang makes objects for these.
       - name: Gates
         shell: bash
         env:
           CC: gcc
+          STAGE0_CC: clang
         run: tools/check_native.sh
