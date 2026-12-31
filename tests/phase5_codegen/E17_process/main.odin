@@ -29,7 +29,7 @@ main :: proc() {
 	_, found := os.get_env("SAFE_ODIN_IS_NOT_SET")
 	_, path := os.get_env("PATH")
 	cwd, ok := os.get_working_directory()
-	fmt.println(found, path, ok, strings.has_prefix(cwd, "/"), os.get_pid() > 0)
+	fmt.println(found, path, ok, strings.has_prefix(cwd, "/") || strings.has_prefix(cwd[1:], ":/"), os.get_pid() > 0)
 	line, more := os.read_line()
 	fmt.println(line == "", more, len(os.read_input()))
 }

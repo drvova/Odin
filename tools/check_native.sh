@@ -13,6 +13,8 @@ ODIN=$ROOT/safe_odin/build/odin$EXE
 WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
 command -v cygpath >/dev/null && WORK=$(cygpath -m "$WORK")
 export ODIN_CACHE_DIR="$WORK/cache" NO_COLOR=1
+# `ln -s` of Git Bash would copy instead of making a link that Windows knows.
+[ -z "$EXE" ] || export MSYS=winsymlinks:nativestrict
 PASS=0 FAIL=0
 
 # report <status> <description> <log>
