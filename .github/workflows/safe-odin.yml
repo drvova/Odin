@@ -1,0 +1,96 @@
+# The compiler in safe_odin/ on every platform it is meant for. Upstream's own checks are in ci.yml.
+name: Safe Odin
+on:
+  push:
+    paths: [safe_odin/**, tools/**, tests/phase*/**, .github/workflows/safe-odin.yml]
+  pull_request:
+    paths: [safe_odin/**, tools/**, tests/phase*/**, .github/workflows/safe-odin.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: safe-odin-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-x64:
+    name: Linux x64, every gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      FTLC_VERSION: 0.5.9
+      FTLC_SHA256: e80741b5bb7e77bcecc54f1d6fbe25e79a3f8346f81d8655707805db6c42d30d
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install FTLC
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/bin/ftlc" "https://github.com/rysana-os/ftlc/releases/download/$FTLC_VERSION/ftlc-x64-linux"
+          echo "$FTLC_SHA256  $RUNNER_TEMP/bin/ftlc" | sha256sum -c
+          chmod +x "$RUNNER_TEMP/bin/ftlc"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Install LLVM and GCC 14
+        run: |
+          wget -q https://apt.llvm.org/llvm.sh
+          sudo bash llvm.sh 22
+          sudo apt-get install -y gcc-14
+          echo "/usr/lib/llvm-22/bin" >> "$GITHUB_PATH"
+          mkdir -p "$RUNNER_TEMP/bin" && ln -s "$(command -v gcc-14)" "$RUNNER_TEMP/bin/gcc"
+      - name: Build the host compiler
+        run: ./build_odin.sh release
+      # Phases 1 to 8: the fixtures, FTLC against Clang and GCC under sanitizers, and the smoke fuzz.
+      - name: Gates
+        run: tools/check.sh
+
+  native:
+    name: ${{ matrix.name }}, --backend=cc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04-arm, name: Linux arm64 }
+          - { os: macos-latest, name: macOS arm64 }
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install LLVM (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          wget -q https://apt.llvm.org/llvm.sh
+          sudo bash llvm.sh 22
+          echo "/usr/lib/llvm-22/bin" >> "$GITHUB_PATH"
+      - name: Install LLVM (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install llvm@22 lld
+          echo "$(brew --prefix llvm@22)/bin" >> "$GITHUB_PATH"
+      - name: Build the host compiler
+        run: ./build_odin.sh release
+      - name: Gates
+        run: tools/check_native.sh
+
+  windows:
+    name: Windows x64, --backend=cc
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Keep line endings as they are in the repository
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+      - uses: actions/checkout@v7
+      - name: Build the host compiler
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS=%%i"
+          call "%VS%\VC\Auxiliary\Build\vcvars64.bat"
+          call build.bat 1
+      # The runner's MinGW compiles the generated C; the host compiler still links with MSVC, which it finds itself.
+      - name: Gates
+        shell: bash
+        env:
+          CC: gcc
+        run: tools/check_native.sh
