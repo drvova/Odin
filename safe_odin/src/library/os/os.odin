@@ -11,7 +11,7 @@ foreign impl {
 	os_get_pid           :: proc() -> i64 ---
 	os_working_directory :: proc() -> cstring ---
 	os_release           :: proc(path: cstring) ---
-	os_read_byte         :: proc() -> c.int ---
+	os_read_input        :: proc(line: c.int, length: ^i64) -> cstring ---
 	os_start             :: proc(args: [^]u8, count: c.int, process: ^i64, output: ^c.int) -> c.int ---
 	os_read              :: proc(descriptor: c.int, to: [^]u8, size: i64) -> i64 ---
 	os_finish            :: proc(process: i64, output: c.int) -> c.int ---
@@ -75,35 +75,38 @@ get_working_directory :: proc() -> (path: string, ok: bool) {
 	return out, found
 }
 
-// One line of standard input without its end; false once there is nothing left.
-read_line :: proc() -> (line: string, ok: bool) {
+@(private)
+next_input :: proc(line: bool) -> [dynamic]u8 {
 	out: [dynamic]u8
-	any := false
-	for {
-		x: c.int
-		unsafe { x = os_read_byte() }
-		if x < 0 { break }
-		any = true
-		if x == '\n' { break }
-		append(inout out, u8(x))
+	length: i64
+	unsafe {
+		p := os_read_input(1 if line else 0, &length)
+		bytes := cast([^]u8)p
+		for i in 0..<length { append(inout out, bytes[i]) }
+		os_release(p)
 	}
-	if len(out) > 0 && out[len(out)-1] == '\r' { pop(inout out) }
+	if length < 0 { panic("out of memory") }
+	return out
+}
+
+// One line of standard input without its end; false once there is nothing left. Threads that read
+// at the same time each get whole lines.
+read_line :: proc() -> (line: string, ok: bool) {
+	out := next_input(true)
+	any := len(out) > 0
+	if any && out[len(out)-1] == '\n' {
+		pop(inout out)
+		if len(out) > 0 && out[len(out)-1] == '\r' { pop(inout out) }
+	}
 	return string(out[:]), any
 }
 
 // All that is left of it.
-read_input :: proc() -> [dynamic]u8 {
-	out: [dynamic]u8
-	for {
-		x: c.int
-		unsafe { x = os_read_byte() }
-		if x < 0 { return out }
-		append(inout out, u8(x))
-	}
-}
+read_input :: proc() -> [dynamic]u8 { return next_input(false) }
 
 // Runs a program, found through PATH, on this one's input and output, and waits for it. The first
-// text is its name. No shell takes part: every argument arrives as it is.
+// text is its name. No shell takes part: every argument arrives as it is. If the input is a pipe or
+// a terminal, what `read_line` has read ahead of the line it returned is not there for the program.
 run :: proc(command: []string) -> (code: int, err: Error) {
 	text, ok := command_text(command)
 	if !ok { return -1, .Invalid_Argument }
@@ -114,7 +117,7 @@ run :: proc(command: []string) -> (code: int, err: Error) {
 		if failed == 0 { status = os_finish(process, -1) }
 	}
 	if failed != 0 { return -1, error_of(failed) }
-	return int(status), .None
+	return int(status), .None if status >= 0 else .Other
 }
 
 // The same, but returns what the program writes to standard output and standard error.
@@ -138,7 +141,7 @@ run_captured :: proc(command: []string) -> (output: [dynamic]u8, code: int, err:
 		}
 	}
 	if failed != 0 { return out, -1, error_of(failed) }
-	return out, int(status), .None
+	return out, int(status), .None if status >= 0 else .Other
 }
 
 @(private)

@@ -15,7 +15,7 @@ foreign impl {
 	fs_remove         :: proc(path: cstring) -> c.int ---
 	fs_rename         :: proc(from, to: cstring) -> c.int ---
 	fs_list           :: proc(path: cstring, error: ^c.int) -> rawptr ---
-	fs_list_next      :: proc(listing: rawptr) -> cstring ---
+	fs_list_next      :: proc(listing: rawptr, error: ^c.int) -> cstring ---
 	fs_list_end       :: proc(listing: rawptr) ---
 	fs_absolute       :: proc(path: cstring, error: ^c.int) -> cstring ---
 	fs_release        :: proc(path: cstring) ---
@@ -162,7 +162,7 @@ read_directory :: proc(path: string) -> (entries: [dynamic]Entry, err: Error) {
 		listing := fs_list(cstring(raw_data(text)), &code)
 		if code == 0 {
 			for {
-				name := fs_list_next(listing)
+				name := fs_list_next(listing, &code)
 				if name == nil { break }
 				append(inout out, Entry{string(name), .None})
 			}

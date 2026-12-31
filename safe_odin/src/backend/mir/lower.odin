@@ -5,7 +5,9 @@ import "sema"
 @(private)
 Scope_Item :: struct {
 	local:    Local_Id,
-	deferred: ^sema.Stmt, // set for a `defer`
+	is_defer: bool,
+	deferred: []sema.Stmt, // what a `defer` runs
+	end:      Span,
 }
 
 @(private)
@@ -27,7 +29,7 @@ Builder :: struct {
 	body:    ^Body,
 	at:      Block_Id,
 	scopes:  [dynamic]Scope,
-	targets: map[^sema.Stmt]Target,
+	targets: map[sema.Node_Id]Target,
 	locals:  map[^sema.Local]Local_Id,
 	held:    map[^Expr]Local_Id, // see `prepare`
 	lending: Span, // the `inout` argument whose place is being found
@@ -151,8 +153,8 @@ leave :: proc(b: ^Builder, depth: int, from := max(int)) {
 		end := b.scopes[i].end
 		for j := len(b.scopes[i].items)-1; j >= 0; j -= 1 {
 			item := b.scopes[i].items[j]
-			if item.deferred != nil {
-				lower_block(b, item.deferred.body, item.deferred.end)
+			if item.is_defer {
+				lower_block(b, item.deferred, item.end)
 				continue
 			}
 			if needs_drop(b.body.locals[item.local].type) { emit(b, {kind = .Drop, place = place_of(item.local), span = end}) }
@@ -288,11 +290,20 @@ borrow :: proc(b: ^Builder, p: Place, mut: bool, span: Span) -> Local_Id {
 }
 
 @(private)
-lower_slice :: proc(b: ^Builder, dest: Place, e: ^Expr) {
+lower_slice :: proc(b: ^Builder, dest: Place, e: ^Expr) { cut(b, dest, e, prepare_slice(b, e)) }
+
+@(private)
+prepare_slice :: proc(b: ^Builder, e: ^Expr) -> (v: Rvalue) {
 	prepare(b, e.a)
-	v := Rvalue{kind = .Slice, type = e.type, mut = e.flag}
+	v = {kind = .Slice, type = e.type, mut = e.flag}
 	if e.b != nil { v.a, v.has_a = lower_operand(b, e.b), true }
 	if e.c != nil { v.b, v.has_b = lower_operand(b, e.c), true }
+	return
+}
+
+@(private)
+cut :: proc(b: ^Builder, dest: Place, e: ^Expr, v: Rvalue) {
+	v := v
 	v.place = place(b, e.a)
 	assign_value(b, dest, v, e.span)
 }
@@ -464,9 +475,11 @@ lower_aggregate :: proc(b: ^Builder, dest: Place, e: ^Expr) {
 lower_args :: proc(b: ^Builder, args: []sema.Arg, params: []Param) -> (ops: []Operand, keep: [dynamic]Local_Id) {
 	ops = make([]Operand, len(args))
 	keep = make([dynamic]Local_Id)
+	slices := make([]Rvalue, len(args))
 	for arg, i in args {
-		if params[i].mode == .Inout { continue }
-		ops[i] = lower_argument(b, arg, params[i].mode, &keep)
+		if params[i].mode != .Inout { ops[i] = lower_argument(b, arg, params[i].mode, &keep) } else if arg.expr.kind == .Slice {
+			slices[i] = prepare_slice(b, arg.expr)
+		} else { prepare(b, arg.expr) }
 	}
 	for arg, i in args {
 		if params[i].mode != .Inout { continue }
@@ -474,10 +487,9 @@ lower_args :: proc(b: ^Builder, args: []sema.Arg, params: []Param) -> (ops: []Op
 		p: Place
 		if e.kind == .Slice && e.type.kind == .Slice {
 			t := temp(b, e.type, e.span)
-			lower_slice(b, place_of(t), e)
+			cut(b, place_of(t), e, slices[i])
 			p = place_of(t)
 		} else {
-			prepare(b, e)
 			b.lending = arg.span
 			p = place(b, e)
 			b.lending = {}
@@ -524,18 +536,20 @@ lower_builtin :: proc(b: ^Builder, dest: Place, has_dest: bool, e: ^Expr) {
 		return
 	case .Append, .Pop, .Clear:
 		s.args = make([]Operand, len(e.args))
+		prepare(b, e.args[0].expr)
 		for a, i in e.args[1:] { s.args[i+1] = lower_operand(b, a.expr) }
-		s.args[0] = copy_of(b, place_of(borrow(b, lower_place(b, e.args[0].expr), true, e.args[0].span)), e.args[0].span)
+		s.args[0] = copy_of(b, place_of(borrow(b, place(b, e.args[0].expr), true, e.args[0].span)), e.args[0].span)
 	case .Print_To:
 		s.args = make([]Operand, len(e.args))
+		prepare(b, e.args[0].expr)
 		for a, i in e.args[1:] { s.args[i+1] = lower_argument(b, a, .In, &keep) }
-		s.args[0] = copy_of(b, place_of(borrow(b, lower_place(b, e.args[0].expr), true, e.args[0].span)), e.args[0].span)
+		s.args[0] = copy_of(b, place_of(borrow(b, place(b, e.args[0].expr), true, e.args[0].span)), e.args[0].span)
 	case .Join:
 		// Joining is what dropping a thread handle does.
 		t := temp(b, e.args[0].expr.type, span)
 		lower_into(b, place_of(t), e.args[0].expr)
 		return
-	case .Spawn, .Delete, .Free, .Make, .New, .Panic, .Exit, .Min, .Max, .Abs:
+	case .Spawn, .Delete, .Free, .Make, .New, .Panic, .Exit, .Min, .Max, .Clamp, .Abs:
 		s.args = make([]Operand, len(e.args))
 		for a, i in e.args { s.args[i] = lower_operand(b, a.expr) }
 	case .Assert:
@@ -565,7 +579,7 @@ lower_builtin :: proc(b: ^Builder, dest: Place, has_dest: bool, e: ^Expr) {
 // Statements.
 
 @(private)
-lower_block :: proc(b: ^Builder, list: []^sema.Stmt, end: Span) {
+lower_block :: proc(b: ^Builder, list: []sema.Stmt, end: Span) {
 	push_scope(b, end)
 	for s in list { lower_stmt(b, s) }
 	pop_scope(b)
@@ -579,10 +593,10 @@ condition :: proc(b: ^Builder, e: ^Expr) -> Operand {
 }
 
 @(private)
-statement_end :: proc(s: ^sema.Stmt) -> Span { return {s.span.file, max(s.span.start, s.span.end-1), s.span.end} }
+statement_end :: proc(s: sema.Stmt) -> Span { return {s.span.file, max(s.span.start, s.span.end-1), s.span.end} }
 
 @(private)
-lower_stmt :: proc(b: ^Builder, s: ^sema.Stmt) {
+lower_stmt :: proc(b: ^Builder, s: sema.Stmt) {
 	switch s.kind {
 	case .Expr:
 		push_brief(b, statement_end(s))
@@ -638,7 +652,7 @@ lower_stmt :: proc(b: ^Builder, s: ^sema.Stmt) {
 		pop_scope(b)
 	case .Block:
 		done := new_block(b)
-		b.targets[s] = {break_to = done, depth = len(b.scopes)}
+		b.targets[s.node] = {break_to = done, depth = len(b.scopes)}
 		lower_block(b, s.body, s.end)
 		jump(b, done)
 		b.at = done
@@ -646,7 +660,7 @@ lower_stmt :: proc(b: ^Builder, s: ^sema.Stmt) {
 		push_scope(b, s.end)
 		for i in s.init { lower_stmt(b, i) }
 		yes, no, done := new_block(b), new_block(b), new_block(b)
-		b.targets[s] = {break_to = done, depth = len(b.scopes)}
+		b.targets[s.node] = {break_to = done, depth = len(b.scopes)}
 		branch(b, condition(b, s.x), yes, no)
 		b.at = yes
 		lower_block(b, s.body, s.end)
@@ -660,7 +674,7 @@ lower_stmt :: proc(b: ^Builder, s: ^sema.Stmt) {
 		push_scope(b, s.end)
 		for i in s.init { lower_stmt(b, i) }
 		head, body, step, done := new_block(b), new_block(b), new_block(b), new_block(b)
-		b.targets[s] = {done, step, len(b.scopes)}
+		b.targets[s.node] = {done, step, len(b.scopes)}
 		jump(b, head)
 		b.at = head
 		if s.x != nil && !(s.x.kind == .Const_Bool && s.x.flag) { branch(b, condition(b, s.x), body, done) } else { jump(b, body) }
@@ -682,12 +696,12 @@ lower_stmt :: proc(b: ^Builder, s: ^sema.Stmt) {
 		leave(b, t.depth)
 		jump(b, t.break_to if s.kind == .Break else t.continue_to)
 		b.at = new_block(b)
-	case .Defer: append(&b.scopes[len(b.scopes)-1].items, Scope_Item{deferred = s})
+	case .Defer: append(&b.scopes[len(b.scopes)-1].items, Scope_Item{is_defer = true, deferred = s.body, end = s.end})
 	}
 }
 
 @(private)
-lower_return :: proc(b: ^Builder, s: ^sema.Stmt) {
+lower_return :: proc(b: ^Builder, s: sema.Stmt) {
 	push_brief(b, statement_end(s))
 	result := b.body.locals[RETURN].type
 	if results := b.body.inst.results; len(results) > 0 {
@@ -747,7 +761,7 @@ step :: proc(b: ^Builder, l: Local_Id, span: Span) {
 }
 
 @(private)
-lower_range :: proc(b: ^Builder, s: ^sema.Stmt) {
+lower_range :: proc(b: ^Builder, s: sema.Stmt) {
 	push_scope(b, s.end)
 	for i in s.init { lower_stmt(b, i) }
 	t := s.x.type
@@ -757,7 +771,7 @@ lower_range :: proc(b: ^Builder, s: ^sema.Stmt) {
 	index := temp(b, sema.t_int, s.span)
 	if s.index != nil { assign(b, place_of(index), const_int(0, sema.t_int, s.span), s.span) }
 	head, body, next, done := new_block(b), new_block(b), new_block(b), new_block(b)
-	b.targets[s] = {done, next, len(b.scopes)}
+	b.targets[s.node] = {done, next, len(b.scopes)}
 	jump(b, head)
 	b.at = head
 	c, l := copy_of(b, place_of(counter), s.x.span), copy_of(b, place_of(last), s.y.span)
@@ -794,7 +808,7 @@ bind_loop_value :: proc(b: ^Builder, l: ^sema.Local, op: Operand) {
 }
 
 @(private)
-lower_each :: proc(b: ^Builder, s: ^sema.Stmt) {
+lower_each :: proc(b: ^Builder, s: sema.Stmt) {
 	push_scope(b, s.end)
 	for i in s.init { lower_stmt(b, i) }
 	seq := lower_place(b, s.x)
@@ -808,7 +822,7 @@ lower_each :: proc(b: ^Builder, s: ^sema.Stmt) {
 	index := temp(b, sema.t_int, s.span)
 	assign(b, place_of(index), const_int(0, sema.t_int, s.span), s.span)
 	head, body, next, done := new_block(b), new_block(b), new_block(b), new_block(b)
-	b.targets[s] = {done, next, len(b.scopes)}
+	b.targets[s.node] = {done, next, len(b.scopes)}
 	jump(b, head)
 	b.at = head
 	n := const_int(i128(s.x.type.count), sema.t_int, s.span)
@@ -840,13 +854,13 @@ lower_each :: proc(b: ^Builder, s: ^sema.Stmt) {
 }
 
 @(private)
-lower_switch :: proc(b: ^Builder, s: ^sema.Stmt) {
+lower_switch :: proc(b: ^Builder, s: sema.Stmt) {
 	push_scope(b, s.end)
 	for i in s.init { lower_stmt(b, i) }
 	x := temp(b, s.x.type, s.x.span)
 	lower_scoped_into(b, place_of(x), s.x)
 	done := new_block(b)
-	b.targets[s] = {break_to = done, depth = len(b.scopes)}
+	b.targets[s.node] = {break_to = done, depth = len(b.scopes)}
 	bodies := make([]Block_Id, len(s.cases))
 	default := -1
 	for c, i in s.cases {
@@ -884,12 +898,12 @@ lower_switch :: proc(b: ^Builder, s: ^sema.Stmt) {
 }
 
 @(private)
-lower_type_switch :: proc(b: ^Builder, s: ^sema.Stmt) {
+lower_type_switch :: proc(b: ^Builder, s: sema.Stmt) {
 	push_scope(b, s.end)
 	u := lower_place(b, s.x)
 	tag := tag_of(b, u, s.x.span)
 	done := new_block(b)
-	b.targets[s] = {break_to = done, depth = len(b.scopes)}
+	b.targets[s.node] = {break_to = done, depth = len(b.scopes)}
 	values := make([dynamic]i128)
 	targets := make([dynamic]Block_Id)
 	default := done

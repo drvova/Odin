@@ -53,9 +53,17 @@ int fs_kind(const char *path, int follow) {
 #endif
 }
 
+// Not for programs that another thread starts meanwhile.
+#if defined(_WIN32)
+#define READ "rbN"
+#define WRITE "wbN"
+#else
+#define READ "rbe"
+#define WRITE "wbe"
+#endif
 void *fs_open(const char *path, int writing, int *error) {
 	errno = 0;
-	FILE *f = fopen(path, writing ? "wb" : "rb");
+	FILE *f = fopen(path, writing ? WRITE : READ);
 	*error = f != NULL ? NONE : errno != 0 ? code_of(errno) : OTHER;
 	return f;
 }
@@ -133,17 +141,22 @@ void *fs_list(const char *path, int *error) {
 	if (failed) { free(l); return NULL; }
 	return l;
 }
-// NULL at the end. The name is good until the next call.
-const char *fs_list_next(void *listing) {
+// NULL at the end, or after an error. The name is good until the next call.
+const char *fs_list_next(void *listing, int *error) {
 	Listing *l = listing;
+	*error = NONE;
 	for (;;) {
 #if defined(_WIN32)
-		if (!l->fresh && !FindNextFileA(l->find, &l->data)) return NULL;
+		if (!l->fresh && !FindNextFileA(l->find, &l->data)) {
+			if (GetLastError() != ERROR_NO_MORE_FILES) *error = OTHER;
+			return NULL;
+		}
 		l->fresh = 0;
 		const char *name = l->data.cFileName;
 #else
+		errno = 0;
 		struct dirent *e = readdir(l->dir);
-		if (e == NULL) return NULL;
+		if (e == NULL) { *error = code_of(errno); return NULL; }
 		const char *name = e->d_name;
 #endif
 		if (strcmp(name, ".") != 0 && strcmp(name, "..") != 0) return name;

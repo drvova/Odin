@@ -494,6 +494,11 @@ unify_operands :: proc(ctx: ^Ctx, n: Node_Id, a, b: ^^Expr) -> ^Type {
 		b^ = convert(ctx, y, x.type)
 		return b^.type
 	}
+	raw :: proc(t: ^Type) -> bool { return t.kind == .Pointer || t.kind == .Multi_Pointer }
+	if x.type.kind == .Rawptr && raw(y.type) || y.type.kind == .Rawptr && raw(x.type) {
+		a^, b^ = convert(ctx, x, t_rawptr), convert(ctx, y, t_rawptr)
+		return t_rawptr
+	}
 	d := err(ctx, n, "E0308", fmt.aprintf("mismatched operands: `%s` and `%s`", x.type.name, y.type.name), "both sides must have the same type")
 	if is_numeric(x.type) && is_numeric(y.type) { help(d, fmt.aprintf("convert one side explicitly, e.g. `%s(...)`", x.type.name)) }
 	return t_invalid

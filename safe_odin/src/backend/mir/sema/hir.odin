@@ -90,7 +90,7 @@ Case :: struct {
 	variants:   []int, // type switch; -1 is nil
 	binding:    ^Local,
 	is_default: bool,
-	body:       []^Stmt,
+	body:       []Stmt,
 }
 
 Case_Value :: struct {
@@ -100,6 +100,7 @@ Case_Value :: struct {
 
 Stmt :: struct {
 	kind:     Stmt_Kind,
+	node:     Node_Id, // of a statement that can be left
 	span:     Span,
 	end:      Span,     // closing brace, where the scope's owners are dropped
 	local:    ^Local,   // Let, loop element
@@ -107,12 +108,12 @@ Stmt :: struct {
 	x, y:     ^Expr,
 	lhs, rhs: []^Expr,
 	op:       Op,
-	init:     []^Stmt, // Assign: takes the values from a call that returns several, once the targets are known
-	post:     []^Stmt,
-	body:     []^Stmt,
-	els:      []^Stmt,
+	init:     []Stmt, // Assign: takes the values from a call that returns several, once the targets are known
+	post:     []Stmt,
+	body:     []Stmt,
+	els:      []Stmt,
 	cases:    []Case,
-	target:   ^Stmt,    // Break, Continue
+	target:   Node_Id,  // Break, Continue: the `node` they leave or go on with
 	exhaustive: bool,
 	inclusive:  bool,   // For_Range
 }
@@ -128,7 +129,7 @@ Proc_Inst :: struct {
 	outer:      ^Ctx,
 	params:     []^Local,
 	results:    []^Local, // named results
-	body:       []^Stmt,
+	body:       []Stmt,
 	span:       Span,
 	end:        Span,
 	is_foreign: bool,
@@ -138,5 +139,6 @@ Proc_Inst :: struct {
 	generic:    bool,
 	depth:      int, // of nested generic instantiations that led here
 	checked:    bool,
+	defaults:   enum { Unchecked, Checked, Bad }, // the parameters' default values
 	deps:       [dynamic]^Proc_Inst, // generic instances the body uses
 }

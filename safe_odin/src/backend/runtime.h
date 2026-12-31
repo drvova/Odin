@@ -228,13 +228,20 @@ static void odin_put_float(odin_text *t, double v, bool single) {
 		if (single ? strtof(b, nullptr) == (float)v : strtod(b, nullptr) == v) break;
 	}
 	exponent = atoi(strchr(b, 'e') + 1);
-	if (exponent >= -5 && exponent < 21) snprintf(b, sizeof b, "%.*f", digits - 1 > exponent ? digits - 1 - exponent : 0, v);
+	if (exponent >= -4 && exponent < 6) snprintf(b, sizeof b, "%.*f", digits - 1 > exponent ? digits - 1 - exponent : 0, v);
 	odin_puts(t, b);
 }
 static void odin_put_fixed(odin_text *t, double v, int digits) {
 	if (v != v || v - v != 0) { odin_put_float(t, v, false); return; }
 	char b[512]; // 309 digits, a sign, a point and at most 100 more
 	snprintf(b, sizeof b, "%.*f", digits, v);
+	odin_puts(t, b);
+}
+// At most so many digits, with an exponent if that is not enough room for the number.
+static void odin_put_digits(odin_text *t, double v, int digits) {
+	if (v != v || v - v != 0) { odin_put_float(t, v, false); return; }
+	char b[128];
+	snprintf(b, sizeof b, "%.*g", digits, v);
 	odin_puts(t, b);
 }
 static void odin_put_base(odin_text *t, bool negative, uint64_t v, const char *format) {
@@ -248,6 +255,7 @@ static void odin_pad(odin_text *t, size_t at, size_t width, bool zero, bool left
 	size_t n = 0;
 	for (size_t i = at; i < t->len; i++) n += ((unsigned char)t->data[i] & 0xc0) != 0x80;
 	if (n >= width) return;
+	for (size_t i = at; zero && i < t->len; i++) if (t->data[i] == 'N' || t->data[i] == 'I') zero = false; // NaN, Inf
 	size_t pad = width - n;
 	char fill[64];
 	memset(fill, zero ? '0' : ' ', sizeof fill);
@@ -270,7 +278,20 @@ static void odin_put_rune(odin_text *t, int32_t r) {
 	odin_put(t, b, n);
 }
 static void odin_put_string(odin_text *t, odin_string s) { if (s.len > 0) odin_put(t, s.data, (size_t)s.len); }
-static void odin_put_quoted(odin_text *t, odin_string s) { odin_puts(t, "\""); odin_put_string(t, s); odin_puts(t, "\""); }
+static void odin_put_quoted(odin_text *t, odin_string s) {
+	static const char names[] = "abtnvfr"; // 7 to 13
+	odin_puts(t, "\"");
+	for (int64_t i = 0; i < s.len; i++) {
+		uint8_t c = s.data[i];
+		char b[8];
+		if (c == '"' || c == '\\') snprintf(b, sizeof b, "\\%c", c);
+		else if (c >= 7 && c <= 13) snprintf(b, sizeof b, "\\%c", names[c-7]);
+		else if (c < 32 || c == 127) snprintf(b, sizeof b, "\\x%02x", c);
+		else { odin_put(t, &s.data[i], 1); continue; }
+		odin_puts(t, b);
+	}
+	odin_puts(t, "\"");
+}
 static void odin_put_cstring(odin_text *t, const char *s) { odin_puts(t, s != nullptr ? s : "<nil>"); }
 static void odin_put_pointer(odin_text *t, uint64_t v) { char b[32]; snprintf(b, sizeof b, "0x%" PRIX64, v); odin_puts(t, b); }
 static void odin_show(odin_text *t, FILE *f) {

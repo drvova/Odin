@@ -413,15 +413,32 @@ phase6() {
 	run foreign_file check --no-cache "$T/uses_mem"
 	want "a file that does not belong into std: is not compiled" "$WORK/foreign_file.err" rejects foreign_file E0463
 
+	rm "$unpacked/extra.odin"
+	# Several compilers may need the same packages for the first time at once.
+	run many check --no-cache tests/phase5_codegen/E16_files
+	local r k; : >"$WORK/crowd"
+	for r in $(seq 25); do
+		for k in 1 2 3 4; do ODIN_CACHE_DIR="$T/crowd/$r" "$ODIN" check --no-cache tests/phase5_codegen/E16_files >/dev/null 2>"$WORK/crowd.$k" || cat "$WORK/crowd.$k" >>"$WORK/crowd" & done; wait
+	done
+	want "100 first uses of std:, four at a time" "$WORK/crowd" test "$(rc many)" = 0 -a ! -s "$WORK/crowd"
+	# No name of a program's own can meet the symbols of std:.
+	mkdir "$T/std:strings"; printf 'package main\n\nimport "std:fmt"\nimport "std:strings"\n\nindex :: proc(s, what: string) -> int { return -7 }\n\nmain :: proc() { fmt.println(strings.index("abc", "c"), index("abc", "c")) }\n' >"$T/std:strings/main.odin"
+	run namesake run --no-cache "$T/std:strings"
+	want "a program may be called std:strings" "$WORK/namesake.err" test "$(cat "$WORK/namesake.out")" = "2 -7"
+
 	# Not self-hosting yet, but the compiler must read its own source without crashing, and find its tree in order.
 	run own check --no-cache safe_odin
 	want "the compiler's own source gets diagnostics, not a crash" "$WORK/own.err" test "$(rc own) $(grep -cE '^error: aborting due to [0-9]+ previous errors$' "$WORK/own.err")" = "1 1"
 	want "none of them about its tree" "$WORK/own.err" test "$(grep -c '^error\[E0101' "$WORK/own.err")" = 0
+	# A count is worth nothing unless every package was looked at.
+	run own_tree check --tree-only safe_odin
+	covered "$WORK/own_tree.err" "$WORK/own.err" >"$WORK/own.missed"
+	want "every package of it was checked" "$WORK/own.missed" test ! -s "$WORK/own.missed" -a "$(grep -c '^ *Checking odin' "$WORK/own.err")" -ge 10
 	# The ratchet: what stands between the compiler and compiling itself may only become less.
-	# UPDATE_SELFHOST=1 lowers the mark to what is left now.
+	# UPDATE_SELFHOST=1 lowers the mark to what is left now, and never raises it.
 	selfhost_count "$WORK/own.err" >"$WORK/own.count"
-	if [ -n "${UPDATE_SELFHOST:-}" ]; then cp "$WORK/own.count" tools/selfhost.txt; fi
-	local now mark; now=$(awk '$1=="total"{print $2}' "$WORK/own.count") mark=$(awk '$1=="total"{print $2}' tools/selfhost.txt)
+	local now mark; now=$(total "$WORK/own.count") mark=$(total tools/selfhost.txt)
+	if [ -n "${UPDATE_SELFHOST:-}" ] && [ ! -s "$WORK/own.missed" ] && ratchet "$now" "$mark"; then cp "$WORK/own.count" tools/selfhost.txt; mark=$now; fi
 	diff tools/selfhost.txt "$WORK/own.count" >"$WORK/log"
 	want "self-host errors: $now, not above the mark of $mark" "$WORK/log" ratchet "$now" "$mark"
 	want "a ratchet that is off by one says so" /dev/null test "$(ratchet 5 5; echo $?) $(ratchet 6 5; echo $?) $(ratchet '' 5; echo $?) $(ratchet 0 5; echo $?)" = "0 1 1 0"
@@ -431,11 +448,14 @@ phase6() {
 	want "cache clean removes the entries" "$WORK/clean.err" test ! -d "$ODIN_CACHE_DIR/build"
 }
 
+# The packages that `check --tree-only` found, but that were not checked after all.
+covered() { comm -23 <(awk '$1=="Resolved"{print $2}' "$1" | sort -u) <(awk '$1=="Checking"{print $2}' "$2" | sort -u); }
 # The number of errors in a compiler's output, then the same by code, most frequent first.
 selfhost_count() {
 	echo "total $(grep -c '^error\[E[0-9]*\]' "$1")"
 	grep -o '^error\[E[0-9]*\]' "$1" | tr -d '[]' | sed 's/^error//' | sort | uniq -c | sort -k1,1nr -k2 | awk '{print $2, $1}'
 }
+total() { awk '$1=="total"{print $2}' "$1"; }
 ratchet() { [ -n "$1" ] && [ -n "$2" ] && [ "$1" -le "$2" ]; }
 
 # Backend parity: every program of phase 5, built from the same C23 by FTLC and by each other C

@@ -168,8 +168,14 @@ cache_key :: proc(e: ^Entries, p: ^backend.Package) -> string {
 		// Panic locations inside a child's generic procedures name its directory.
 		children[i] = {fmt.aprintf("%s %s", c.name, strings.trim_prefix(c.pkg.rel, p.rel)), e.keys[c.pkg]}
 	}
+	// The packages of `std:` are no children, but what they say matters just as much.
+	all: [dynamic]cache.Child
+	append(&all, ..children)
+	for f in p.files {
+		for imp in p.imports[f] { if imp.pkg != nil && imp.pkg.library { append(&all, cache.Child{imp.pkg.rel, e.keys[imp.pkg]}) } }
+	}
 	layout := "src" if p.dir != p.home else "flat"
-	e.keys[p] = cache.key(e.compiler, fmt.aprintf("%v-%v", ODIN_OS, ODIN_ARCH), fmt.aprintf("%s %s", e.flags, layout), p.source_hash, children)
+	e.keys[p] = cache.key(e.compiler, fmt.aprintf("%v-%v", ODIN_OS, ODIN_ARCH), fmt.aprintf("%s %s", e.flags, layout), p.source_hash, all[:])
 	return e.keys[p]
 }
 

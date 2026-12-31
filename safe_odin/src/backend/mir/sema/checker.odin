@@ -26,6 +26,7 @@ Entity :: struct {
 	bottom:     string,   // Bottom: "std:fmt"
 	local:      ^Local,
 	builtin:    Builtin,
+	real:       string, // Builtin under another name: its own
 	lit:        tree.Proc_Lit, // of a Proc
 	generic:    bool,
 	inst:       ^Proc_Inst,
@@ -47,7 +48,8 @@ Scope :: struct {
 
 Loop :: struct {
 	label:   string,
-	stmt:    ^Stmt,
+	stmt:    Node_Id, // 0 if `break` passes it by
+	kind:    Stmt_Kind,
 	is_loop: bool,
 }
 
@@ -67,11 +69,21 @@ Ctx :: struct {
 	in_defer:    bool,
 	binding:     bool, // in a parameter's type, where `$T` may stand
 	owner:       string, // cname that literals inside a default argument are named after
+	defaulting:  ^Defaulting,
+}
+
+// The default arguments being filled in, innermost first.
+Defaulting :: struct {
+	inst:  ^Proc_Inst,
+	index: int,
+	outer: ^Defaulting,
+	count: ^int, // so far, for the outermost call
 }
 
 // Limits on what one program may ask of the compiler's own stack and memory.
 MAX_DEPTH  :: 400 // nested expressions, types and blocks
 MAX_GENERIC :: 100 // generic instantiations leading to one another
+MAX_DEFAULTS :: 4096 // default arguments that one call leads to
 MAX_SIZE   :: i64(1)<<32 - 1 // of one value, the C backend's limit
 
 Package_Info :: struct {
@@ -556,6 +568,7 @@ resolve :: proc(c: ^Checker, e: ^Entity) {
 			keep := e^
 			resolve(c, target)
 			e^ = target^
+			if e.kind == .Builtin && e.real == "" { e.real = target.name }
 			e.name, e.span, e.is_private, e.state = keep.name, keep.span, keep.is_private, .Resolving
 			if target.generic { e.insts = target.insts; alias_of[e] = target }
 			return
@@ -619,7 +632,10 @@ check_package :: proc(c: ^Checker, p: ^Package) -> ^Package_Info {
 	info := declare(c, p)
 	for e in info.order {
 		resolve(c, e)
-		if e.kind == .Proc && e.pkg == p && !e.generic && e.inst != nil { require_inst(info, e.inst) }
+		if e.kind == .Proc && e.pkg == p && !e.generic && e.inst != nil {
+			require_inst(info, e.inst)
+			check_defaults(e)
+		}
 		if e.is_test && (e.kind != .Proc || e.generic || len(e.type.params) > 0 || e.type.result.kind != .Void) {
 			help(error(c.sink, "E0308", e.span, fmt.aprintf("test `%s` has the wrong signature", e.name), "takes no parameters and returns nothing"), "declare it as `@(test) name :: proc() { ... }`")
 		}
@@ -881,6 +897,11 @@ resolve_signature :: proc(ctx: ^Ctx, n: Node_Id, x: tree.Proc_Type) -> ^Type {
 			ctx.binding = binding
 		} else {
 			t = default_type(check_expr(ctx, f.default_value).type)
+			#partial switch t.kind {
+			case .Void, .Untyped_Nil, .Untyped_Zero, .Tuple:
+				err(ctx, f.default_value, "E0282", "cannot infer a type from this default value", "give the parameter a type")
+				t = t_invalid
+			}
 		}
 		if t.kind == .Void { t = t_invalid }
 		if len(names) == 0 { append(&params, Param{type = t, default = f.default_value, span = span_of(ctx, f.type), mode = type_mode.mode}) }
@@ -930,6 +951,7 @@ resolve_results :: proc(ctx: ^Ctx, x: tree.Proc_Type) -> ^Type {
 	for id in nodes(ctx, x.results) {
 		f := data(ctx, id).(tree.Field)
 		if f.type == 0 { unsupported(ctx, id, "results without a type"); return t_invalid }
+		if f.default_value != 0 { unsupported(ctx, f.default_value, "default values of results"); return t_invalid }
 		t := resolve_type(ctx, f.type)
 		if t.kind == .Invalid { return t_invalid }
 		for _ in 0..<max(1, int(f.names.count)) { append(&types, t) }

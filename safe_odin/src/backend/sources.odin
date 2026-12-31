@@ -87,6 +87,9 @@ write_foreign :: proc(p: Program) -> (files: []string, err: string) {
 			append(out, file)
 			return ""
 		}
+		for c in u.pkg.c_sources {
+			if strings.contains_any(c, "\"\n") { return nil, fmt.aprintf("C has no way to include `%s`: its path contains a quote or a line break", c) }
+		}
 		cname, renames := path_cname(u.pkg), strings.builder_make()
 		for name in c_shared(u.pkg) { fmt.sbprintf(&renames, "#define %s %s__c__%s\n", name, cname, name) }
 		names := strings.to_string(renames)

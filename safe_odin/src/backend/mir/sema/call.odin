@@ -99,12 +99,11 @@ finish_call :: proc(ctx: ^Ctx, n: Node_Id, callee: ^Expr, params: []Param, value
 	ok := true
 	for p, i in params {
 		if values[i] == 0 {
-			// A default value belongs to the callee's scope.
-			dctx := new_clone(e.ctx^)
-			dctx.env, dctx.inst, dctx.owner = env, ctx.inst, callee.inst.cname
-			dctx.scope = new_clone(Scope{parent = e.ctx.scope, boundary = true})
-			dctx.unsafe, dctx.loops = 0, nil
-			v := convert(dctx, check_expr(dctx, p.default, p.type), p.type)
+			if !e.generic {
+				check_defaults(e)
+				if callee.inst.defaults == .Bad { return bad(ctx, n) }
+			}
+			v := default_value(ctx.defaulting, ctx.inst, callee.inst, e.ctx, env, p, i)
 			args[i] = {expr = v, mode = p.mode, span = v.span}
 		} else {
 			args[i] = check_argument(ctx, p, call_arg(ctx, values[i]), e)
@@ -113,6 +112,40 @@ finish_call :: proc(ctx: ^Ctx, n: Node_Id, callee: ^Expr, params: []Param, value
 	}
 	if !ok { return bad(ctx, n) }
 	return new_clone(Expr{kind = .Call, type = callee.type.result, span = span_of(ctx, n), a = callee, args = args})
+}
+
+// A default value belongs to the scope of the procedure `of` that declares it, and is computed in `user`.
+@(private)
+default_value :: proc(outer: ^Defaulting, user, of: ^Proc_Inst, home: ^Ctx, env: map[string]^Type, p: Param, index: int) -> ^Expr {
+	ctx := new_clone(home^)
+	ctx.env, ctx.inst, ctx.owner = env, user, of.cname
+	ctx.scope = new_clone(Scope{parent = home.scope, boundary = true})
+	ctx.unsafe, ctx.loops = 0, nil
+	for d := outer; d != nil; d = d.outer {
+		if d.inst != of || d.index != index { continue }
+		err(ctx, p.default, "E0391", fmt.aprintf("the default value of `%s` is defined in terms of itself", p.name), "cycle")
+		return bad(ctx, p.default)
+	}
+	ctx.defaulting = new_clone(Defaulting{inst = of, index = index, outer = outer, count = outer.count if outer != nil else new(int)})
+	ctx.defaulting.count^ += 1
+	if n := ctx.defaulting.count^; n > MAX_DEFAULTS {
+		if n == MAX_DEFAULTS+1 { err(ctx, p.default, "E0275", fmt.aprintf("one call leads to more than %d default values", MAX_DEFAULTS), "needs yet another one") }
+		return bad(ctx, p.default)
+	}
+	return convert(ctx, check_expr(ctx, p.default, p.type), p.type)
+}
+
+// Checks the default values of a procedure that is not generic, whether or not a call uses them.
+@(private)
+check_defaults :: proc(e: ^Entity) {
+	if e.inst.defaults != .Unchecked { return }
+	e.inst.defaults = .Checked
+	for s, i in slots_of(e.ctx, signature(e.ctx, e.lit)) {
+		if s.default == 0 || i >= len(e.inst.type.params) { continue }
+		p := e.inst.type.params[i]
+		p.name, p.default = s.name, s.default
+		if p.type.kind == .Invalid || default_value(nil, e.inst, e.inst, e.ctx, nil, p, i).kind == .Invalid { e.inst.defaults = .Bad }
+	}
 }
 
 @(private)
@@ -481,7 +514,7 @@ check_builtin :: proc(ctx: ^Ctx, n: Node_Id, given: []Node_Id, e: ^Entity, hint:
 		return make_expr(b, t, span, ..args[:])
 	case .New:
 		if !need_unsafe(ctx, n, fmt.aprintf("`%s`", e.name), "returns an owning raw pointer that nothing will free") || !count(ctx, n, given, e.name, 1, 1) { return bad(ctx, n) }
-		if e.name == "new_clone" {
+		if (e.real if e.real != "" else e.name) == "new_clone" {
 			x := check_expr(ctx, given[0])
 			if x.kind == .Invalid { return x }
 			x = convert(ctx, x, default_type(x.type))
@@ -581,7 +614,14 @@ check_builtin :: proc(ctx: ^Ctx, n: Node_Id, given: []Node_Id, e: ^Entity, hint:
 		x, lo, hi := check_expr(ctx, given[0], hint), check_expr(ctx, given[1], hint), check_expr(ctx, given[2], hint)
 		t := unify_operands(ctx, n, &x, &lo)
 		if t.kind != .Invalid { t = unify_operands(ctx, n, &x, &hi) }
+		if t.kind != .Invalid { t = unify_operands(ctx, n, &lo, &hi) }
 		if t.kind == .Invalid { return bad(ctx, n) }
+		if x.kind == lo.kind && lo.kind == hi.kind && (x.kind == .Const_Int || x.kind == .Const_Float) {
+			out := new_clone(x^)
+			out.type, out.span = t, span
+			out.int_val, out.flt_val = max(min(x.int_val, hi.int_val), lo.int_val), max(min(x.flt_val, hi.flt_val), lo.flt_val)
+			return out
+		}
 		t = default_type(t)
 		x, lo, hi = convert(ctx, x, t), convert(ctx, lo, t), convert(ctx, hi, t)
 		if x.kind == .Invalid || lo.kind == .Invalid || hi.kind == .Invalid { return bad(ctx, n) }
@@ -589,11 +629,11 @@ check_builtin :: proc(ctx: ^Ctx, n: Node_Id, given: []Node_Id, e: ^Entity, hint:
 			err(ctx, n, "E0308", fmt.aprintf("`clamp` does not apply to `%s`", t.name), "expected numbers")
 			return bad(ctx, n)
 		}
-		return make_expr(.Max, t, span, Arg{expr = make_expr(.Min, t, span, Arg{expr = x}, Arg{expr = hi})}, Arg{expr = lo})
-	case .Print, .Text: return check_print(ctx, n, given, e.name, b)
+		return make_expr(b, t, span, Arg{expr = x}, Arg{expr = lo}, Arg{expr = hi})
+	case .Print, .Text: return check_print(ctx, n, given, e.real if e.real != "" else e.name, b)
 	case .Print_To:
 		if !count(ctx, n, given, e.name, 1, 1<<20) { return bad(ctx, n) }
-		return check_print(ctx, n, given, e.name, b)
+		return check_print(ctx, n, given, e.real if e.real != "" else e.name, b)
 	case .Spawn: return check_spawn(ctx, n, given)
 	case .Join:
 		if !count(ctx, n, given, e.name, 1, 1) { return bad(ctx, n) }
@@ -675,7 +715,7 @@ check_print :: proc(ctx: ^Ctx, n: Node_Id, given: []Node_Id, name: string, b: Bu
 			err(ctx, n, "E0658", fmt.aprintf("this format does not apply to `%s`: not supported by Safe Odin yet", x.type.name), "neither padded with zeros nor rounded" if t != .Float else "")
 			return false
 		}
-		append(args, Arg{expr = x, mode = a.mode, span = a.span, verb = 'f' if format.precision >= 0 else verb, format = format})
+		append(args, Arg{expr = x, mode = a.mode, span = a.span, verb = verb, format = format})
 		return true
 	}
 	span := span_of(ctx, n)

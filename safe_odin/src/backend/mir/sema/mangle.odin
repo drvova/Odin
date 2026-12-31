@@ -7,6 +7,8 @@ import "core:strings"
 // them with `__` is reversible and two places in the tree can never produce the same symbol.
 // Composite names nest as `head__of__..__and__..__end`, with those words reserved.
 path_cname :: proc(p: ^Package) -> string {
+	// Nothing in a program's own tree starts like this, whatever it is called.
+	if p.library { return strings.concatenate({"odin_std__", strings.trim_prefix(p.rel, "std:")}) }
 	b := strings.builder_make()
 	strings.write_string(&b, "odin")
 	for c in p.path { fmt.sbprintf(&b, "__%s", component(c)) }
@@ -24,7 +26,7 @@ component :: proc(s: string) -> string {
 		case: plain = false
 		}
 	}
-	if plain { return s }
+	if plain && !looks_hashed(s) { return s }
 	h := u64(0xcbf29ce484222325)
 	b := strings.builder_make()
 	for c in transmute([]byte)s {
@@ -35,6 +37,14 @@ component :: proc(s: string) -> string {
 	}
 	fmt.sbprintf(&b, "_h%016x", h)
 	return strings.to_string(b)
+}
+
+// Whether a plain name could be taken for one of those made below.
+@(private)
+looks_hashed :: proc(s: string) -> bool {
+	if len(s) < 18 || s[len(s)-18:][:2] != "_h" { return false }
+	for c in transmute([]byte)s[len(s)-16:] { if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') { return false } }
+	return true
 }
 
 @(private)

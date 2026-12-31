@@ -553,6 +553,9 @@ emit_builtin :: proc(e: ^Emitter, s: Stmt) {
 	case .Min, .Max:
 		x, y := operand(e, s.args[0]), operand(e, s.args[1])
 		fmt.sbprintf(b, "\t%s = %s %s %s ? %s : %s;\n", d, x, "<" if s.builtin == .Min else ">", y, x, y)
+	case .Clamp:
+		x, lo, hi := operand(e, s.args[0]), operand(e, s.args[1]), operand(e, s.args[2])
+		fmt.sbprintf(b, "\t{{ %s least = %s < %s ? %s : %s; %s = least > %s ? least : %s; }}\n", ctype(s.args[0].type), hi, x, hi, x, d, lo, lo)
 	case .Abs:
 		x, t := operand(e, s.args[0]), s.args[0].type
 		if t.kind == .Float { fmt.sbprintf(b, "\t%s = %s <= 0 ? 0 - %s : %s;\n", d, x, x, x) } else { fmt.sbprintf(b, "\t%s = %s < 0 ? (%s)(0 - (uint64_t)%s) : %s;\n", d, x, ctype(t), x, x) }
@@ -583,7 +586,8 @@ emit_builtin :: proc(e: ^Emitter, s: Stmt) {
 			case 'd': fmt.sbprintf(b, " odin_put_%sint(&t, %s);", "u" if t.kind != .Rune && !t.signed else "", x)
 			case 'c': fmt.sbprintf(b, " odin_put_rune(&t, (int32_t)%s);", x)
 			case 'f': fmt.sbprintf(b, " odin_put_fixed(&t, %s, %d);", x, f.precision if f.precision >= 0 else 3)
-			case: fmt.sbprintf(b, " %s", show(e, t, x, false))
+			case:
+				if verb == 'v' && f.precision >= 0 { fmt.sbprintf(b, " odin_put_digits(&t, %s, %d);", x, f.precision) } else { fmt.sbprintf(b, " %s", show(e, t, x, false)) }
 			}
 			if f.width > 0 { fmt.sbprintf(b, " odin_pad(&t, at, %d, %s, %s); }}", f.width, "true" if f.zero else "false", "true" if f.left else "false") }
 		}
@@ -703,7 +707,7 @@ show :: proc(e: ^Emitter, t: ^Type, x: string, nested: bool) -> string {
 			seen[m.value] = true
 			fmt.sbprintf(&b, "\tcase %s: odin_puts(&t, \"%s\"); break;\n", integer(m.value), quoted(m.name))
 		}
-		strings.write_string(&b, "\tdefault: odin_put_int(&t, (int64_t)*p);\n\t}\n")
+		fmt.sbprintf(&b, "\tdefault: odin_put_%s*p);\n\t}}\n", "int(&t, (int64_t)" if t.signed else "uint(&t, (uint64_t)")
 	}
 	strings.write_string(&b, "\t*text = t;\n}\n")
 	add(e, .Func, name, strings.to_string(b))
