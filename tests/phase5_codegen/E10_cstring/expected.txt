@@ -1,0 +1,7 @@
+12345 None
+0 Not_A_Digit
+0 Empty
+0 Too_Large
+0 8675309
+ODIN 4 empty 4
+[79, 68, 73, 78, 0]

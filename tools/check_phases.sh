@@ -291,6 +291,16 @@ phase5() {
 	want "E03 asserts __odin_live_allocs == 0 at exit" "$WORK/log" grep -q '^#define ODIN_CHECK_LEAKS 1' "$T/E03_drops/build/debug/e03_drops.c"
 	run leak run --no-cache "$T/leak"
 	want "a leak made in unsafe code is caught at exit" "$WORK/leak.err" test "$(rc leak) $(grep -c 'panic: 1 allocations are still live at exit' "$WORK/leak.err")" = "101 1"
+	run layout build --no-cache "$T/layout"
+	want "a struct that C lays out differently does not build" "$WORK/layout.err" test "$(rc layout) $(grep -c 'the layout of `Point` differs from its C declaration' "$WORK/layout.err")" = "1 2"
+	# C is only within reach of `unsafe`: without the blocks, the same programs are rejected.
+	for n in E09_struct_by_value E10_cstring E11_safe_wrapper; do
+		cp -R "tests/phase5_codegen/$n" "$WORK/safe_$n"
+		for d in "$WORK/safe_$n"/*.odin "$WORK/safe_$n"/*/*.odin; do [ -f "$d" ] && sed -i.bak 's/unsafe {/{/' "$d" && rm "$d.bak"; done
+		run "safe_$n" check --no-cache "$WORK/safe_$n"
+		want "$n needs its unsafe blocks" "$WORK/safe_$n.err" rejects "safe_$n" E0133
+	done
+	want "E11 keeps unsafe out of the caller" "$T/E11_safe_wrapper/main.odin" test "$(grep -c 'unsafe\|\^\|foreign' "$T/E11_safe_wrapper/main.odin")" = 0
 	run suite test --no-cache "$T/suite"
 	want "odin test runs the whole tree, one process per test" "$WORK/suite.out" test "$(rc suite) $(grep -c '\.\.\. ok$' "$WORK/suite.out") $(grep -c '\.\.\. FAILED$' "$WORK/suite.out")" = "1 3 1"
 	want "odin test reports the failed assertion" "$WORK/suite.out" grep -q 'panic: assertion failed: two is not three at sub/sub.odin:11' "$WORK/suite.out"

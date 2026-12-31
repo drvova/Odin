@@ -1,0 +1,9 @@
+stored 4 of 6
+stats 4 4 14
+0 0
+1 1
+2 4
+3 9
+4 nothing
+drained 14
+open handles 0

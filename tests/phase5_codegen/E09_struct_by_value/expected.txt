@@ -1,0 +1,6 @@
+Point{x = 1.5, y = -2} Point{x = 11.5, y = 18}
+Pixel{r = 254, g = 253, b = 252, visible = true, depth = 300}
+9 Point{x = 111.5, y = 18} [1, 102, 203] Pixel{r = 254, g = 253, b = 252, visible = true, depth = 300} shape Point{x = 7, y = 8}
+2
+Point{x = 108, y = 8}
+-3 -2
