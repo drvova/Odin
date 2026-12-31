@@ -197,7 +197,7 @@ src/                    commands; wires the three subtrees below
 | 9 | `odin fmt`: idempotent on every fixture, same MIR and C23 afterwards, links, and the compiler's own source is formatted |
 | 10 | The registry, against `tools/registry.py` on this machine: publish, search, add, run; yanked versions; forged archives, index files, lockfiles and caches |
 
-1060 checks in all. `tools/check_native.sh` is for machines without FTLC: it bootstraps with `--backend=cc` and runs the fixtures of 3 and 4, the programs of 5, 9 and 10.
+1060 checks in all, one of them for root only. `tools/check_native.sh` is for machines without FTLC: it bootstraps with `--backend=cc` and runs the fixtures of 3 and 4, the programs of 5, 9 and 10.
 `tools/check_windows.sh` cross-compiles for Windows with MinGW and runs the results under Wine, the compiler included. `.github/workflows/safe-odin.yml` runs the first
 on x86-64 Linux, and the second on arm64 Linux, macOS and Windows.
 
