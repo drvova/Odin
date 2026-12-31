@@ -103,27 +103,18 @@ compare_pre :: proc(a, b: string) -> int {
 	return -1 if len(x) < len(y) else 1
 }
 
-// Everything from `low` up to, but without, `high`.
+// One part of a requirement. `count` is how many numbers of the version were given.
 @(private)
-Range :: struct {
-	low, high: Version,
-	open:      bool, // there is no `high`
-	exact:     bool, // only `low`
+Comparator :: struct {
+	op:      string,
+	version: Version,
+	count:   int,
 }
 
 @(private)
-after :: proc(v: Version, part: int) -> Version {
-	switch part {
-	case 0: return Version{major = v.major + 1}
-	case 1: return Version{major = v.major, minor = v.minor+1}
-	}
-	return Version{major = v.major, minor = v.minor, patch = v.patch+1}
-}
-
-@(private)
-parse_range :: proc(text: string) -> (range: Range, ok: bool) {
+parse_comparator :: proc(text: string) -> (c: Comparator, ok: bool) {
 	s := strings.trim_space(text)
-	op := "^"
+	op := ""
 	for x in ([]string{">=", "<=", ">", "<", "=", "^", "~"}) {
 		if strings.has_prefix(s, x) {
 			op = x
@@ -132,33 +123,56 @@ parse_range :: proc(text: string) -> (range: Range, ok: bool) {
 		}
 	}
 	v, count, read := parse_partial(s)
-	if !read { return {}, false }
-	if count == 0 { return Range{open = true}, true }
-	if strings.has_suffix(s, "*") && op == "^" { op = "=" }
-	switch op {
-	case "=":
-		if count == 3 { return Range{low = v, exact = true}, true }
-		return Range{low = v, high = after(v, count-1)}, true
-	case "~":  return Range{low = v, high = after(v, min(count-1, 1))}, true
-	case ">=": return Range{low = v, open = true}, true
-	case ">":
-		if count < 3 { return Range{low = after(v, count-1), open = true}, true }
-		if v.pre != "" { return Range{low = Version{v.major, v.minor, v.patch, strings.leak(strings.concatenate({v.pre, ".0"})), ""}, open = true}, true }
-		return Range{low = after(v, 2), open = true}, true
-	case "<": return Range{high = v}, true
-	case "<=":
-		if count < 3 { return Range{high = after(v, count-1)}, true }
-		if v.pre != "" { return Range{high = Version{v.major, v.minor, v.patch, strings.leak(strings.concatenate({v.pre, ".0"})), ""}}, true }
-		return Range{high = after(v, 2)}, true
+	if op == "" { op = "=" if strings.has_suffix(s, "*") else "^" }
+	return Comparator{op, v, count}, read
+}
+
+@(private)
+is_exactly :: proc(v: Version, c: Comparator) -> bool {
+	w := c.version
+	return (c.count < 1 || v.major == w.major) && (c.count < 2 || v.minor == w.minor) && (c.count < 3 || v.patch == w.patch) && (c.count == 0 || v.pre == w.pre)
+}
+
+// Whether `v` comes after, or before, everything that the comparator's version stands for.
+@(private)
+is_beyond :: proc(v: Version, c: Comparator, after: bool) -> bool {
+	w := c.version
+	if c.count < 1 { return false }
+	if v.major != w.major { return (v.major > w.major) == after }
+	if c.count < 2 { return false }
+	if v.minor != w.minor { return (v.minor > w.minor) == after }
+	if c.count < 3 { return false }
+	if v.patch != w.patch { return (v.patch > w.patch) == after }
+	order := compare_pre(v.pre, w.pre)
+	return order > 0 if after else order < 0
+}
+
+@(private)
+holds :: proc(v: Version, c: Comparator) -> bool {
+	w := c.version
+	if c.count == 0 { return true }
+	switch c.op {
+	case "=":  return is_exactly(v, c)
+	case ">":  return is_beyond(v, c, true)
+	case "<":  return is_beyond(v, c, false)
+	case ">=": return is_exactly(v, c) || is_beyond(v, c, true)
+	case "<=": return is_exactly(v, c) || is_beyond(v, c, false)
+	case "~":
+		if v.major != w.major || c.count > 1 && v.minor != w.minor { return false }
+		if c.count > 2 && v.patch != w.patch { return v.patch > w.patch }
+		return compare_pre(v.pre, w.pre) >= 0 || c.count < 3
 	}
-	// Up to the next version that may break something: that of the first number that is not zero.
-	part := 2
-	if v.major > 0 || count == 1 { part = 0 } else if v.minor > 0 || count == 2 { part = 1 }
-	return Range{low = v, high = after(v, part)}, true
+	// `^`: up to the next version that may break something, that of the first number that is not zero.
+	if v.major != w.major { return false }
+	if c.count < 2 { return true }
+	if v.minor != w.minor { return w.major > 0 && v.minor > w.minor }
+	if c.count < 3 { return true }
+	if v.patch != w.patch { return (w.major > 0 || w.minor > 0) && v.patch > w.patch }
+	return compare_pre(v.pre, w.pre) >= 0
 }
 
 is_requirement :: proc(req: string) -> bool {
-	for text in strings.split(req, ",") { if _, ok := parse_range(text); !ok { return false } }
+	for text in strings.split(req, ",") { if _, ok := parse_comparator(text); !ok { return false } }
 	return true
 }
 
@@ -167,16 +181,10 @@ is_requirement :: proc(req: string) -> bool {
 meets :: proc(v: Version, req: string) -> bool {
 	named := v.pre == ""
 	for text in strings.split(req, ",") {
-		r, ok := parse_range(text)
-		if !ok { return false }
-		if r.exact {
-			if compare(v, r.low) != 0 { return false }
-		} else {
-			if compare(v, r.low) < 0 || !r.open && compare(v, r.high) >= 0 { return false }
-		}
-		for x in ([]Version{r.low, r.high}) {
-			if x.pre != "" && x.major == v.major && x.minor == v.minor && x.patch == v.patch { named = true }
-		}
+		c, ok := parse_comparator(text)
+		if !ok || !holds(v, c) { return false }
+		w := c.version
+		if w.pre != "" && w.major == v.major && w.minor == v.minor && w.patch == v.patch { named = true }
 	}
 	return named
 }

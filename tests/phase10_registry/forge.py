@@ -47,6 +47,9 @@ def add(path, text="", type=tarfile.REGTYPE, link=""):
 
 if kind == "other_name": manifest = manifest.replace(name, "someone_else")
 if kind == "other_version": manifest = manifest.replace(version, "9.9.9")
+if kind == "case_directory": add(top + "sub/a.txt"), add(top + "Sub/b.txt")
+if kind == "git": manifest += '[dependencies]\nx = { git = "%s" }\n' % os.path.abspath(root); source = 'package %s\nimport "x"\nvalue :: proc() -> int { return 1 }\n' % name
+if kind == "escapes": manifest += '[dependencies]\nx = { path = "\x1b]0;PWNED\x07" }\n'
 if kind == "upward": source = 'package %s\nimport "../secrets"\nvalue :: proc() -> int { return secrets.x }\n' % name
 if kind == "manifest_path": manifest += '[dependencies]\nsecrets = { path = "../../secrets" }\n'
 if kind != "no_manifest": add(top + "odin.toml", manifest)
@@ -55,7 +58,7 @@ evil = {
     "dotdot": top + "../../../escaped.odin", "dotdot_end": top + "sub/..", "absolute": "/tmp/safe_odin_escaped.odin",
     "backslash": top + "..\\..\\escaped.odin", "drive": "C:/escaped.odin", "stream": top + "a.odin:x", "outside": "escaped.odin",
     "sibling": "%s-%s0/a.odin" % (name, version), "hidden": top + ".git/config", "device": top + "sub/NUL.odin", "empty_part": top + "a//b.odin",
-    "dot": top + "./b.odin", "control": top + "a\nb.odin", "trailing": top + "a./b.odin", "again": top + "odin.toml", "case": top + "ODIN.toml",
+    "dot": top + "./b.odin", "control": top + "a\nb.odin", "trailing": top + "a./b.odin", "non_ascii": top + "\u00e9.odin", "again": top + "odin.toml", "case": top + "ODIN.toml",
     "file_below_file": top + "odin.toml/x",
 }
 if kind in evil: add(evil[kind], "escaped")

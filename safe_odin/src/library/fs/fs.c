@@ -314,13 +314,18 @@ int fs_rename(const char *from, const char *to) {
 #endif
 }
 
-// Gives `to` the permissions of the file `from`. If that is anything else, or not there, `to` keeps its own.
+// Gives `to` the owner, the group and the permissions of the file `from`, as far as this user may. If that is anything else, or not there, `to` keeps its own.
 void fs_copy_mode(const char *from, const char *to) {
 #if defined(_WIN32)
 	(void)from; (void)to; // inherited from the directory
 #else
 	struct stat s;
-	if (lstat(from, &s) == 0 && S_ISREG(s.st_mode)) (void)!chmod(to, s.st_mode & 0777);
+	if (lstat(from, &s) != 0 || !S_ISREG(s.st_mode)) return;
+	mode_t mode = s.st_mode & 0777;
+	// Only root can give a file away. Its owner can choose the group, if they are in it; if not, the group that the
+	// file has now may do no more than everybody.
+	if (chown(to, s.st_uid, s.st_gid) != 0 && chown(to, (uid_t)-1, s.st_gid) != 0) mode &= ~(mode_t)070 | (mode & 07) << 3;
+	(void)!chmod(to, mode);
 #endif
 }
 

@@ -9,7 +9,7 @@ import "std:strings"
 // `~/.odin/cache` layout:
 //   git/<sha256 of url>.git   bare clones
 //   pkg/<sha256 of tree>/     immutable, content-addressed package sources
-//   origin/<sha256>           for a url and commit, or for the checksum of an archive: the tree it was found to contain
+//   origin/<sha256>           for a url and commit, or for the checksum, name and version of an archive: the tree it was found to contain
 //   registry/                 what was read from registries, see registry.odin
 //   build/<key>.*             compiler outputs, owned by the `cache` package
 cache_root :: proc() -> String {
@@ -173,7 +173,7 @@ remember_origin :: proc(url, commit, sum: string) -> bool {
 
 @(private)
 known_origin :: proc(e: Locked) -> bool {
-	sum, err := fs.read_text(origin_path(e.git, e.commit) if e.git != "" else origin_path(ARCHIVE, e.checksum))
+	sum, err := fs.read_text(origin_path(e.git, e.commit) if e.git != "" else origin_path(ARCHIVE, archive_key(e)))
 	return err == .None && sum == e.sha256
 }
 
@@ -183,9 +183,12 @@ fetch :: proc(want: Locked, refresh: bool) -> (locked: Locked, err: String) {
 	return fetch_registry(want)
 }
 
+// Where a locked package is, if it is there.
+store_of :: proc(e: Locked) -> String { return fmt.aprintf("%s/pkg/%s", cache_root(), e.sha256) }
+
 // The store directory for a locked package, fetched again if missing and always verified.
 materialize :: proc(e: Locked) -> (dir: String, err: String) {
-	store := fmt.aprintf("%s/pkg/%s", cache_root(), e.sha256)
+	store := store_of(e)
 	if e.git == "" {
 		if !fs.exists(store) || !known_origin(e) {
 			got, failed := unpack(e)

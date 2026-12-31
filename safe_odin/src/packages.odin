@@ -16,7 +16,18 @@ Packages :: struct {
 	used:      [dynamic]pkgman.Locked,
 	refresh:   bool,   // `odin update`: ignore existing pins
 	only:      string, // `odin update <pkg>`: refresh just this dependency
+	origins:   [dynamic]Origin,
+	verified:  map[string]bool,          // what was found in the store, as it should be
+	fetched:   map[string]pkgman.Locked, // what was found for a source and what is wanted from it
+	editing:   bool,
+	edited:    string, // what the root's odin.toml is about to say
 	registry:  string, // `--registry`, or else `$ODIN_REGISTRY`
+}
+
+// A package that was fetched, and which registry its directories ask when they name none.
+Origin :: struct {
+	mount, registry: string,
+	published:       bool, // it is from a registry itself
 }
 
 report_problems :: proc(inout sink: backend.Sink, problems: []pkgman.Problem, text: string) {
@@ -46,20 +57,27 @@ registry_choice :: proc(option: string) -> (url: string, err: String) {
 	return pkgman.registry_url(strings.leak(sink given))
 }
 
-// The registry of a dependency that names none: that of its manifest, else the one that the package around it came from,
-// else that of the project. What a package from one registry asks for is never looked up in another.
+// The innermost package around `mount` that was fetched. It has no `mount` if there is none.
+origin_around :: proc(p: Packages, mount: string) -> Origin {
+	around: Origin
+	for o in p.origins {
+		if len(o.mount) > len(around.mount) && strings.has_prefix(mount, o.mount) && len(mount) > len(o.mount) && mount[len(o.mount)] == '.' { around = o }
+	}
+	return around
+}
+
+// The registry of a dependency that names none: that of its manifest, else that of the project it is in. For a package that was
+// fetched, this is what its own manifest says, or else where it came from: what it asks for is never looked up in the user's registry.
 registry_for :: proc(p: Packages, manifest: int, mount: string) -> string {
 	if p.manifests[manifest].registry != "" { return p.manifests[manifest].registry }
-	around := pkgman.Locked{}
-	for e in p.used {
-		if len(e.mount) > len(around.mount) && strings.has_prefix(mount, e.mount) && len(mount) > len(e.mount) && mount[len(e.mount)] == '.' { around = e }
-	}
+	around := origin_around(p, mount)
 	if around.mount != "" { return around.registry }
 	return p.manifests[0].registry if p.manifests[0].registry != "" else p.registry
 }
 
 adapt_manifest :: proc(inout p: Packages, inout sink: backend.Sink, dir, display: string) -> (manifest: backend.Manifest, ok: bool) {
 	m, problems := pkgman.load_manifest(dir, display)
+	if p.editing && len(p.manifests) == 0 { m, problems = pkgman.read_manifest(p.edited, strings.leak(String(display))) }
 	if m.found { backend.add_source(inout sink, m.display, m.display, m.text) }
 	report_problems(inout sink, problems[:], m.text)
 	out := backend.Manifest{found = m.found, name = m.name, index = len(p.manifests)}
@@ -83,6 +101,10 @@ adapt_fetch :: proc(inout p: Packages, inout sink: backend.Sink, manifest: int, 
 		fail(inout sink, dep, fmt.aprintf("no registry is known; add `[registry]` with a `url` to %s", dep.name_span.file))
 		return "", false
 	}
+	if want.git != "" && origin_around(p, mount).published {
+		fail(inout sink, dep, "a package from a registry cannot depend on git")
+		return "", false
+	}
 	entry: pkgman.Locked
 	pinned := false
 	refresh := p.refresh && (p.only == "" || p.only == dep.name)
@@ -92,22 +114,33 @@ adapt_fetch :: proc(inout p: Packages, inout sink: backend.Sink, manifest: int, 
 		}
 	}
 	if !pinned {
-		status("Fetching", fmt.aprintf("%s (%s)", dep.name, pkgman.source_of(want)))
-		got, err := pkgman.fetch(want, refresh)
+		asked := strings.leak(fmt.aprintf("%s\n%s\n%s\n%v", pkgman.source_of(want), want.name, want.rev, refresh))
+		if asked not_in p.fetched {
+			status("Fetching", fmt.aprintf("%s (%s)", dep.name, pkgman.source_of(want)))
+			got, err := pkgman.fetch(want, refresh)
+			if err != "" {
+				fail(inout sink, dep, sink err)
+				return "", false
+			}
+			p.fetched[asked] = got
+		}
+		entry = p.fetched[asked]
+		entry.mount = strings.leak(String(mount))
+	}
+	store := strings.leak(pkgman.store_of(entry))
+	key := strings.leak(fmt.aprintf("%s %s %s %s %s", entry.sha256, entry.checksum, entry.name, entry.version, entry.commit))
+	if !p.verified[key] {
+		_, err := pkgman.materialize(entry)
 		if err != "" {
 			fail(inout sink, dep, sink err)
 			return "", false
 		}
-		entry = got
-		entry.mount = strings.leak(String(mount))
+		p.verified[key] = true
 	}
-	store, err := pkgman.materialize(entry)
-	if err != "" {
-		fail(inout sink, dep, sink err)
-		return "", false
-	}
+	own, _ := pkgman.load_manifest(store, pkgman.MANIFEST)
+	append(inout p.origins, Origin{entry.mount, own.registry if own.registry != "" else entry.registry, entry.registry != ""})
 	append(inout p.used, entry)
-	return strings.leak(sink store), true
+	return store, true
 }
 
 // What odin.lock should hold after a build: what was used, the pins of dependencies that are declared
@@ -206,23 +239,20 @@ open_manifest :: proc(root: string) -> (manifest: pkgman.Manifest, ok: bool) {
 	return m, true
 }
 
-// Rewrites odin.toml, resolves the new tree, and restores both files if that fails.
+// Resolves the tree that the new text describes, and only then writes both files, each in one step.
 @(private)
 replace_manifest :: proc(root: string, old: pkgman.Manifest, text, verb, name: string) -> int {
-	path := fmt.aprintf("%s/%s", root, pkgman.MANIFEST)
-	if fs.write_text(path, text) != .None { return fail(fmt.aprintf("cannot write `%s`", path)) }
 	status(verb, name)
-	code := resolve_and_lock(root, false, "")
-	if code != 0 { fs.write_text(path, old.text) }
-	return code
+	return resolve_and_lock(root, false, "", true, text, old.text)
 }
 
 // Resolves every dependency of every package in the tree, imported or not, and rewrites odin.lock.
-resolve_and_lock :: proc(root: string, refresh: bool, only: string) -> int {
+resolve_and_lock :: proc(root: string, refresh: bool, only: string, editing := false, edited := "", old := "") -> int {
 	sink := make_sink()
 	packages, opened := open_packages(inout sink, root, root, "")
 	if !opened { return finish(sink) }
 	packages.refresh, packages.only = refresh, only
+	packages.editing, packages.edited = editing, strings.leak(String(edited))
 	tree, _ := load_tree(inout sink, inout packages, root, Options{})
 	seen := false
 	for id in tree.order {
@@ -238,6 +268,15 @@ resolve_and_lock :: proc(root: string, refresh: bool, only: string) -> int {
 	}
 	if only != "" && !seen { return fail(fmt.aprintf("no dependency named `%s` in the tree", only)) }
 	if finish(sink) != 0 { return 1 }
-	if !pkgman.save_lock(root, locked_after(packages, tree)[:]) { return fail("cannot write odin.lock") }
+	path := fmt.aprintf("%s/%s", root, pkgman.MANIFEST)
+	staged := fmt.aprintf("%s.tmp%d", path, os.get_pid())
+	if editing && fs.replace_text(path, staged, edited) != .None {
+		fs.remove(staged)
+		return fail(fmt.aprintf("cannot write `%s`", path))
+	}
+	if !pkgman.save_lock(root, locked_after(packages, tree)[:]) {
+		if editing { fs.replace_text(path, staged, old) }
+		return fail("cannot write odin.lock")
+	}
 	return 0
 }

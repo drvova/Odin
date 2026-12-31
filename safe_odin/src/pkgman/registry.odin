@@ -101,6 +101,8 @@ request :: proc(url, to: string, limit: int, extra: []string) -> (status: int, e
 	append(inout command, "curl", "-q", "--silent", "--show-error", "--globoff", "--proto", "=http,https" if is_loopback(url) else "=https")
 	append(inout command, "--proto-redir", "=https", "--max-redirs", "5", "--connect-timeout", "30", "--max-time", "600", "--max-filesize", size[:])
 	append(inout command, "--user-agent", "safe-odin", "--output", to, "--write-out", "%{http_code}")
+	// Else a proxy would see the token, and could answer in the place of this machine.
+	if is_loopback(url) { append(inout command, "--noproxy", "*") }
 	for x in extra { append(inout command, x) }
 	append(inout command, "--url", url)
 	result, failed := os.run_split(command[:])
@@ -186,6 +188,7 @@ releases :: proc(registry, name: string) -> (list: [dynamic]Release, err: String
 	if failed != "" { return nil, failed }
 	if !found { return nil, fmt.aprintf("there is no package `%s` in `%s`", name, registry) }
 	out: [dynamic]Release
+	seen: map[String]bool
 	for line, i in strings.split_lines(text) {
 		if strings.trim_space(line) == "" { continue }
 		invalid :: proc(registry, name: string, line: int, why: string) -> String {
@@ -203,7 +206,9 @@ releases :: proc(registry, name: string) -> (list: [dynamic]Release, err: String
 		v, valid := semver.parse(r.text)
 		if !valid { return nil, invalid(registry, name, i, "has no valid version") }
 		r.version = v
-		for other in out { if semver.compare(other.version, v) == 0 { return nil, invalid(registry, name, i, "repeats a version") } }
+		key := fmt.aprintf("%d.%d.%d-%s", v.major, v.minor, v.patch, v.pre)
+		if seen[key] { return nil, invalid(registry, name, i, "repeats a version") }
+		seen[key] = true
 		append(inout out, r)
 	}
 	return out, ""
@@ -285,7 +290,7 @@ hash_bytes :: proc(bytes: []u8) -> String {
 }
 
 // Puts the package that `e` names into the content store. What its archive contains depends on nothing but the
-// checksum, so that is what the store remembers it by.
+// checksum, but what it is allowed to be used as does, so the store remembers that too.
 @(private)
 unpack :: proc(e: Locked) -> (sum: String, err: String) {
 	bytes, failed := archive_of(e)
@@ -311,11 +316,14 @@ unpack :: proc(e: Locked) -> (sum: String, err: String) {
 	if !ok { return "", "cannot hash the unpacked sources" }
 	final := fmt.aprintf("%s/%s", store, tree)
 	if !fs.exists(final) && fs.rename(staging, final) != .None && !fs.exists(final) { return "", fmt.aprintf("cannot create `%s`", final) }
-	if !remember_origin(ARCHIVE, e.checksum, tree) { return "", fmt.aprintf("cannot write to `%s`", cache_root()) }
+	if !remember_origin(ARCHIVE, archive_key(e), tree) { return "", fmt.aprintf("cannot write to `%s`", cache_root()) }
 	return tree, ""
 }
 
 @(private) ARCHIVE :: "archive" // no URL, so no repository's
+
+@(private)
+archive_key :: proc(e: Locked) -> String { return fmt.aprintf("%s %s %s", e.checksum, e.name, e.version) }
 
 // `skip` bytes at the start of each path are left out. The paths were looked at when the archive was read.
 @(private)

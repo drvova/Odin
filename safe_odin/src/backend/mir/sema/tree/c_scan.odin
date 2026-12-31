@@ -196,22 +196,69 @@ c_includes :: proc(tokens: []C_Token) -> [dynamic]C_Include {
 	return out
 }
 
-// The first string that makes the assembler read a file.
+// The first place that makes the assembler read a file: in a string, however it is spelled, or about to be made into one by a macro.
+// Assembly that puts the word together itself is not found. C code can read any file once it runs, too.
 @(private)
 c_assembler_include :: proc(tokens: []C_Token) -> (at: C_Token, found: bool) {
 	first: C_Token
 	joined: strings.Builder
 	for t, i in tokens {
+		if t.kind == .Word && i > 0 && tokens[i-1].kind == .Mark && tokens[i-1].text == "." {
+			if t.text == "incbin" || t.text == "include" && i+1 < len(tokens) && tokens[i+1].kind == .String { return t, true }
+		}
 		if t.kind != .String { continue }
 		if i == 0 || tokens[i-1].kind != .String {
 			joined = strings.Builder{}
 			first = t
 		}
-		strings.write_string(inout joined, t.text)
+		unescape(inout joined, t.text)
 		s := strings.to_string(joined)
 		if strings.contains(s, ".incbin") || strings.contains(s, ".include") { return first, true }
 	}
 	return C_Token{}, false
+}
+
+// What a string literal says, as far as it is ASCII.
+@(private="file")
+unescape :: proc(inout b: strings.Builder, s: string) {
+	digit :: proc(c: u8) -> int {
+		switch c {
+		case '0'..='9': return int(c - '0')
+		case 'a'..='f': return int(c-'a') + 10
+		case 'A'..='F': return int(c-'A') + 10
+		}
+		return 16
+	}
+	for i := 0; i < len(s); {
+		if s[i] != '\\' || i+1 >= len(s) {
+			strings.write_byte(inout b, s[i])
+			i += 1
+			continue
+		}
+		c := s[i+1]
+		i += 2
+		value, base, most := 0, 0, 0
+		switch c {
+		case '0'..='7': value, base, most = int(c-'0'), 8, 2
+		case 'x':       base, most = 16, len(s)
+		case 'u':       base, most = 16, 4
+		case 'U':       base, most = 16, 8
+		case 'o', 'N':  base, most = 16, 0
+		}
+		if base == 0 || c == 'o' || c == 'N' {
+			// `\n` and the like are no part of a word, and C23's `\o{...}` and `\N{...}` are not in any string that a compiler takes in `asm`.
+			strings.write_byte(inout b, ' ')
+			continue
+		}
+		braces := base == 16 && i < len(s) && s[i] == '{'
+		if braces { i, most = i+1, len(s) }
+		for n := 0; n < most && i < len(s) && digit(s[i]) < base; n += 1 {
+			value = (value*base + digit(s[i])) & 0xffffff
+			i += 1
+		}
+		if braces && i < len(s) && s[i] == '}' { i += 1 }
+		strings.write_byte(inout b, u8(value) if value < 0x80 else '?')
+	}
 }
 
 // Takes note of what a file declares, which C source number `source` is or includes.

@@ -20,14 +20,10 @@ bad_path :: proc(path: string) -> string {
 	if path[0] == '/' { return "is an absolute path" }
 	for i in 0..<len(path) {
 		switch path[i] {
-		case 0..=0x1f, 0x7f, '\\', ':', '*', '?', '"', '<', '>', '|': return "has a character in it that is not allowed"
+		case 0..=0x1f, 0x7f..=0xff, '\\', ':', '*', '?', '"', '<', '>', '|': return "has a character in it that is not allowed"
 		}
 	}
-	for at := 0; at < len(path); {
-		r, size := strings.decode_rune(path[at:])
-		if r >= 0x80 && size == 1 { return "is not UTF-8" }
-		at += size
-	}
+	// Which letters are the same without their accents or their case is not the same everywhere.
 	for part in strings.split(path, "/") {
 		if part == ".." { return "contains `..`" }
 		if part == "" { return "has an empty part" }
@@ -46,16 +42,22 @@ bad_path :: proc(path: string) -> string {
 // Whether all the names can exist side by side, also where upper and lower case are the same.
 @(private)
 collision :: proc(files: []File) -> (path: String, found: bool) {
-	names: map[String]bool
+	names: map[String]bool         // of files, in lower case
+	directories: map[String]String // how they are written, by the same
 	for f in files {
 		name := strings.to_lower(f.path)
 		if names[name] { return clone(f.path), true }
+		for i in 0..<len(name) {
+			if name[i] != '/' { continue }
+			if name[:i] in directories {
+				if directories[name[:i]] != f.path[:i] { return clone(f.path), true }
+			} else {
+				directories[String(name[:i])] = String(f.path[:i])
+			}
+		}
 		names[name] = true
 	}
-	for f in files {
-		name := strings.to_lower(f.path)
-		for i in 0..<len(name) { if name[i] == '/' && names[name[:i]] { return clone(f.path), true } }
-	}
+	for f in files { if strings.to_lower(f.path) in directories { return clone(f.path), true } }
 	return "", false
 }
 
@@ -89,7 +91,7 @@ split_at :: proc(path: string) -> int {
 
 write :: proc(files: []File) -> (bytes: [dynamic]u8, err: String) {
 	out: [dynamic]u8
-	if name, found := collision(files); found { return out, fmt.aprintf("two files are called `%s` where upper and lower case are the same", name) }
+	if name, found := collision(files); found { return out, fmt.aprintf("`%s` is there twice where upper and lower case are the same", name) }
 	for f in files {
 		if why := bad_path(f.path); why != "" { return out, fmt.aprintf("the path `%s` %s", f.path, why) }
 		header: [512]u8
@@ -187,19 +189,15 @@ read :: proc(bytes: []u8) -> (files: [dynamic]File, err: String) {
 		append(inout out, sink f)
 		at += (size + BLOCK - 1) / BLOCK * BLOCK
 	}
-	if name, found := collision(out[:]); found { return nil, fmt.aprintf("the entry `%s` is there twice, or is a file and a directory", name) }
+	if name, found := collision(out[:]); found { return nil, fmt.aprintf("the entry `%s` is there twice, or differs from another only in upper and lower case, or is a file and a directory", name) }
 	return out, ""
 }
 
-// Text from elsewhere, for a message: on one line, without control characters.
+// Text from elsewhere, for a message: on one line, and not too long.
 printable :: proc(s: string) -> String {
-	b := strings.builder_make()
-	for at := 0; at < len(s) && len(b.buf) < 300; {
-		r, size := strings.decode_rune(s[at:])
-		at += size
-		// Nor what turns the direction of the text around, or cannot be seen.
-		hidden := r < 0x20 || r >= 0x7f && r < 0xa0 || r >= 0x200b && r <= 0x200f || r >= 0x2028 && r <= 0x202e || r >= 0x2060 && r <= 0x206f || r == 0xfeff
-		strings.write_rune(inout b, ' ' if r == '\n' || r == '\t' else '?' if hidden else r)
-	}
-	return strings.finish(sink b)
+	cut := s[:min(len(s), 300)]
+	for len(cut) < len(s) && len(cut) > 0 && s[len(cut)]&0xc0 == 0x80 { cut = cut[:len(cut)-1] }
+	lines, _ := strings.replace_all(strings.printable(cut), "\n", " ")
+	out, _ := strings.replace_all(lines, "\t", " ")
+	return out
 }

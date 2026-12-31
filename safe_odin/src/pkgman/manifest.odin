@@ -50,17 +50,21 @@ MANIFEST :: "odin.toml"
 LOCKFILE :: "odin.lock"
 
 load_manifest :: proc(dir, display: string) -> (m: Manifest, problems: [dynamic]Problem) {
-	out := Manifest{display = keep(display), deps_end = -1}
-	list: [dynamic]Problem
 	path := strings.concatenate({dir, "/", MANIFEST})
-	if !fs.exists(path) { return out, list }
+	if !fs.exists(path) { return Manifest{display = strings.leak(String(display)), deps_end = -1}, nil }
 	text, err := fs.read_text(path)
 	if err != .None {
+		list: [dynamic]Problem
 		append(inout list, Problem{message = strings.leak(fmt.aprintf("cannot read `%s`", display))})
-		return out, list
+		return Manifest{display = strings.leak(String(display)), deps_end = -1}, list
 	}
-	out.found = true
-	out.text = strings.leak(sink text)
+	return read_manifest(strings.leak(sink text), strings.leak(String(display)))
+}
+
+// What a manifest with this text would say. Both strings have to be permanent.
+read_manifest :: proc(text, display: string) -> (m: Manifest, problems: [dynamic]Problem) {
+	out := Manifest{found = true, display = display, text = text, deps_end = -1}
+	list: [dynamic]Problem
 	parse_manifest(inout out, inout list)
 	return out, list
 }
@@ -175,6 +179,7 @@ next_line :: proc(inout r: Reader) -> (line: Range, ok: bool) {
 parse_manifest :: proc(inout m: Manifest, inout out: [dynamic]Problem) {
 	r := Reader{file = m.display, text = m.text, end = -1}
 	section := ""
+	keys: map[String]bool
 	for {
 		line, more := next_line(inout r)
 		if !more { break }
@@ -198,6 +203,9 @@ parse_manifest :: proc(inout m: Manifest, inout out: [dynamic]Problem) {
 			complain(inout out, r, line, String("expected `key = value`"))
 			continue
 		}
+		once := fmt.aprintf("%s.%s", section, key)
+		if keys[once] && section != "dependencies" { complain(inout out, r, at, fmt.aprintf("`%s` is there twice", key)) }
+		keys[once] = true
 		switch section {
 		case "package":
 			value, value_at, value_ok := read_string(inout r)
@@ -268,6 +276,7 @@ parse_dependency :: proc(inout r: Reader, inout dep: Dependency, inout out: [dyn
 		return
 	}
 	version, version_at, has_version := "", Range{}, false
+	keys: map[string]bool
 	for !expect_byte(inout r, '}') {
 		key, at, ok := read_key(inout r)
 		if !ok || !expect_byte(inout r, '=') {
@@ -279,6 +288,8 @@ parse_dependency :: proc(inout r: Reader, inout dep: Dependency, inout out: [dyn
 			complain(inout out, r, value_at, String("expected a string"), FORM)
 			return
 		}
+		if keys[key] { complain(inout out, r, at, fmt.aprintf("`%s` is there twice", key), FORM) }
+		keys[key] = true
 		switch key {
 		case "path":     dep.path, dep.value = value, value_at
 		case "git":      dep.git, dep.value = value, value_at

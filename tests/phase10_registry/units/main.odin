@@ -48,6 +48,13 @@ versions :: proc() {
 		{"<1.2.3", "1.2.2", "1.2.3"},
 		{"1.0.0-beta", "1.0.0-beta 1.0.0-rc 1.0.0 1.1.0", "1.0.0-alpha 1.1.0-a 2.0.0"},
 		{">1.0.0-a", "1.0.0-a.1 1.0.0-b 1.0.0", "1.0.0-a"},
+		{"^1, <2.0.0-beta", "1.9.0 1.0.0", "2.0.0-alpha 2.0.0"},
+		{"~1.2, <1.3.0-beta", "1.2.9", "1.3.0-alpha 1.3.0"},
+		{">1.2.3, <=1.2.4-rc", "1.2.4-rc 1.2.4-beta", "1.2.4 1.2.3"},
+		{"=1.0.0-a", "1.0.0-a", "1.0.0 1.0.0-a.1"},
+		{">=1", "1.0.0 7.0.0", "0.9.0 2.0.0-a"},
+		{"<2", "1.9.9 0.0.0", "2.0.0 2.0.0-a"},
+		{"~1.2.3-b", "1.2.3-b 1.2.3 1.2.9", "1.2.3-a 1.3.0 1.2.4-c"},
 		{"<=1.0.0-b", "1.0.0-b 1.0.0-a 0.9.0", "1.0.0-b.1 1.0.0"},
 	}
 	for c in cases {
@@ -97,7 +104,7 @@ archives :: proc() {
 	for _ in 0..<12 { strings.write_string(inout long, "a_long_directory/") }
 	strings.write_string(inout long, "name.odin")
 	files: [dynamic]tar.File
-	append(inout files, file("p-1.0.0/a.odin", "one"), file("p-1.0.0/empty", ""), file("p-1.0.0/ü/日本.c", "two"), file(strings.finish(sink long), "three"))
+	append(inout files, file("p-1.0.0/a.odin", "one"), file("p-1.0.0/empty", ""), file("p-1.0.0/x y/two.c", "two"), file(strings.finish(sink long), "three"))
 	bytes, err := tar.write(files[:])
 	if err != "" || len(bytes)%512 != 0 { failed("tar", err) }
 	back, refused := tar.read(bytes[:])
@@ -112,12 +119,15 @@ archives :: proc() {
 	}
 	if odd != 0 { failed("tar", "a changed header is accepted") }
 	for n := 0; n < len(bytes); n += 256 { if _, noticed := tar.read(bytes[:n]); noticed == "" { failed("tar", "a part is accepted") } }
-	for path in ([]string{"", "/a", "../a", "a/../b", "a/..", "a//b", "a/", "./a", "a/.b", "a\\b", "c:a", "a\nb", "a\x00b", "con", "x/Aux.odin", "COM1", "a.", "a /b", " a", "a*", "\xff"}) {
+	for path in ([]string{"", "/a", "../a", "a/../b", "a/..", "a//b", "a/", "./a", "a/.b", "a\\b", "c:a", "a\nb", "a\x00b", "con", "x/Aux.odin", "COM1", "a.", "a /b", " a", "a*", "\xff", "ü"}) {
 		if tar.bad_path(path) == "" { failed("path", path) }
 	}
-	for path in ([]string{"a", "a/b.c", "console", "com", "ü", "a b", "a..b", "com10"}) { if why := tar.bad_path(path); why != "" { failed(path, why) } }
+	for path in ([]string{"a", "a/b.c", "console", "com", "a b", "a..b", "com10"}) { if why := tar.bad_path(path); why != "" { failed(path, why) } }
 	twice: [dynamic]tar.File
 	append(inout twice, file("a/B", ""), file("A/b", ""))
+	cased: [dynamic]tar.File
+	append(inout cased, file("sub/a", ""), file("Sub/b", ""))
+	if _, refused_cased := tar.write(cased[:]); refused_cased == "" { failed("tar", "directories that differ in case") }
 	if _, refused_twice := tar.write(twice[:]); refused_twice == "" { failed("tar", "collision") }
 	if tar.printable("a\x1b[31m\u202eb\nc\u200b") != "a?[31m?b c?" { failed("printable", tar.printable("a\x1b[31m\u202eb\nc\u200b")) }
 }

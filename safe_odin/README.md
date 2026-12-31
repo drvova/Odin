@@ -63,7 +63,8 @@ Calls, raw pointers (`^T`, `[^]T`, `rawptr`, `cstring`) and `raw_data` need `uns
 - **Strings.** A literal is a `cstring` where one is expected. `string(p)` copies up to the zero byte.
 - **Isolation.** What a package's C files define for one another is renamed, so two packages can vendor different versions of one library.
 - C sources may only include files of their own package and system headers (E0101). The scan for this ignores all conditionals except `#if 0`,
-  so an `#include` for another platform has to be valid too.
+  so an `#include` for another platform has to be valid too. `.incbin` and `.include` in inline assembly are errors as well.
+  All this finds mistakes, not malice: C can do anything the user can once it runs, so read the C of a package before you depend on it.
 
 ## Formatting
 
@@ -76,7 +77,7 @@ With `--check` it changes nothing, lists the files that are not formatted, and e
   columns for types of fields, `name = value` lines, one-line `case` bodies, constants, and comments at the end of neighbouring lines, unless their widths differ by more than 12;
   no `;` where a line break does.
 - Before anything is written, the result is read again: if one token or comment is not what it was, the file stays as it is. Files are replaced in one step and keep
-  their permissions. A file with a syntax error, or with `matrix`, `bit_field` or `asm` in it, is reported and left alone.
+  their permissions, and their owner as far as the user may set it. A file with a syntax error, or with `matrix`, `bit_field` or `asm` in it, is reported and left alone.
 - Links are not followed out of the project, the outermost directory with an `odin.toml`: that is an error. Hidden directories and a package's `build/` are skipped.
 
 ## Packages from a registry
@@ -105,10 +106,11 @@ old   = { version = "=1.0.0", package = "mathx" }        # also `registry = "url
   everything else skips yanked versions. With the lockfile and a warm cache, no registry is asked.
 - **Checksums** are compared before an archive is opened. The index is believed because it came over TLS, so `http` is accepted for this machine only.
 - **Archives** are plain `ustar` with nothing in them but files below `<name>-<version>/`. All names are looked at before the first file is written: `..`, absolute paths,
-  links, devices, hidden files, names that Windows cannot have or that differ only in upper and lower case refuse the whole archive. Its `odin.toml` has to
+  links, devices, hidden files, names that are not ASCII, that Windows cannot have, or that differ only in upper and lower case refuse the whole archive. Its `odin.toml` has to
   have the name and the version that the index gave.
-- **Which registry.** A dependency without a `registry` in a downloaded package is looked up where that package came from, never in yours.
-- **Publishing** needs `name` (lowercase), `version`, `description` and `license`, and no dependency on git. Hidden files, `build/` and `odin.lock` stay at home;
+- **Which registry.** A dependency without a `registry` in a downloaded package is looked up in the one its own manifest names, else where that package came from, never in yours.
+  It cannot be a git repository.
+- **Publishing** needs `name` (lowercase), `version`, `description` and `license`, and no dependency on git, also in the packages inside. Hidden files, `build/` and `odin.lock` stay at home;
   links are an error. The tree rule is checked for every package in there, imported or not. The same sources make the same bytes everywhere.
 - **`$ODIN_REGISTRY_TOKEN`** is sent as `Authorization`, only by `publish`, and only to a registry named by the option or the variable, since anybody can write a manifest.
 
@@ -195,7 +197,7 @@ src/                    commands; wires the three subtrees below
 | 9 | `odin fmt`: idempotent on every fixture, same MIR and C23 afterwards, links, and the compiler's own source is formatted |
 | 10 | The registry, against `tools/registry.py` on this machine: publish, search, add, run; yanked versions; forged archives, index files, lockfiles and caches |
 
-1027 checks in all. `tools/check_native.sh` is for machines without FTLC: it bootstraps with `--backend=cc` and runs the fixtures of 3 and 4, the programs of 5, 9 and 10.
+1041 checks in all. `tools/check_native.sh` is for machines without FTLC: it bootstraps with `--backend=cc` and runs the fixtures of 3 and 4, the programs of 5, 9 and 10.
 `tools/check_windows.sh` cross-compiles for Windows with MinGW and runs the results under Wine, the compiler included. `.github/workflows/safe-odin.yml` runs the first
 on x86-64 Linux, and the second on arm64 Linux, macOS and Windows.
 
@@ -210,7 +212,7 @@ not numbers. Structs cannot declare lifetimes; a struct that holds a slice is ch
   `k` that gets one value and is not set in a loop around them. Any other two indices count as the same: `f(inout a[i], inout a[j])` is E0499 even where `i != j`.
 - `s: string = clone(x) if c else y` is E0597: the copy is gone at the end of the statement. Give the copy a name first.
 - Checking time grows faster than linearly with the number of simultaneous borrows: about 15 seconds for one procedure with 1,400 of them.
-- One value takes at most 4 GiB, one in a map at most 16 MiB. Packages nest at most 256 deep.
+- One value takes at most 4 GiB, one in a map at most 16 MiB. Packages nest at most 256 deep, and one tree has at most 2,000, where one that is mounted twice counts twice.
 - Of more than 1,000 errors only the first 1,000 are shown, and of a line longer than 1,000 bytes only the part around the error.
 - Several builds of one program at the same time are safe on Linux. On macOS and Windows they may meet in the executable. `build/` must not be a link.
 - Stack overflow ends in the operating system's signal, not a panic message.

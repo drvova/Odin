@@ -45,7 +45,8 @@ load_lock :: proc(dir, display: string) -> (entries: [dynamic]Locked, problems: 
 		return list, out
 	}
 	heads: [dynamic]Range
-	with_root := false // version 1 put the root package's name in front of each mount
+	keys: map[String]bool // by the number of the entry
+	with_root := false    // version 1 put the root package's name in front of each mount
 	r := Reader{file = keep(display), text = strings.leak(sink text), end = -1}
 	for {
 		line, more := next_line(inout r)
@@ -73,6 +74,9 @@ load_lock :: proc(dir, display: string) -> (entries: [dynamic]Locked, problems: 
 		}
 		value, value_at, value_ok := read_string(inout r)
 		last := len(list) - 1
+		once := fmt.aprintf("%d %s", last, key)
+		if keys[once] { complain(inout out, r, at, fmt.aprintf("`%s` is there twice", key)) }
+		keys[once] = true
 		switch key {
 		case "mount":      list[last].mount = value[strings.index_byte(value, '.')+1:] if with_root else value
 		case "git":        list[last].git = value
@@ -101,8 +105,14 @@ load_lock :: proc(dir, display: string) -> (entries: [dynamic]Locked, problems: 
 		if value_ok && !at_line_end(inout r) { value_ok, value_at = false, line }
 		if !value_ok { complain(inout out, r, value_at, fmt.aprintf("invalid `%s` in the lockfile", key)) }
 	}
+	mounts: map[string]bool
 	for e, i in list {
 		if len(out) > 0 { break }
+		if mounts[e.mount] { complain(inout out, r, heads[i], fmt.aprintf("two entries for `%s` in the lockfile", e.mount), "restore it from version control, or delete it and run `odin update`") }
+		mounts[e.mount] = true
+		if v, valid := semver.parse(e.version); e.registry != "" && valid && !semver.meets(v, e.rev) {
+			complain(inout out, r, heads[i], fmt.aprintf("version %s of `%s` in the lockfile does not meet `%s`", e.version, e.name, e.rev), "restore it from version control, or delete it and run `odin update`")
+		}
 		if e.mount == "" || e.sha256 == "" || !(is_from_git(e) || is_from_registry(e)) {
 			complain(inout out, r, heads[i], String("incomplete entry in the lockfile"), "restore it from version control, or delete it and run `odin update`")
 		}

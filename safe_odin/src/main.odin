@@ -61,12 +61,12 @@ main :: proc() {
 }
 
 fail :: proc(message: string) -> int {
-	fmt.eprintfln("error: %s", message)
+	fmt.eprintfln("error: %s", strings.printable(message))
 	return 1
 }
 
 status :: proc(verb, what: string) {
-	fmt.eprintfln("%12s %s", verb, what)
+	fmt.eprintfln("%12s %s", verb, strings.printable(what))
 }
 
 run :: proc(argv: []string) -> int {

@@ -60,6 +60,15 @@ phase9() {
 	run fmt_bad fmt "$T/broken"
 	want "a file with a syntax error is reported and left alone" "$WORK/fmt_bad.err" test "$(rc fmt_bad) $(grep -c 'error\[E0001\]' "$WORK/fmt_bad.err") $(sed -n 2p "$T/broken/good.odin")" = "1 1 x :: 1" -a -z "$(cmp "$T/bad.want" "$T/broken/bad.odin" 2>&1)" -a "$(ls "$T/broken" | wc -l | tr -d ' ')" = 2
 
+	# Line breaks that are none, and a long run of comments.
+	mkdir "$T/joined"
+	printf 'package main\nimport "std:fmt"\nmain :: proc() {\n\tx := 1; /* a\n\tb */ fmt.println(x)\n}\n' >"$T/joined/a.odin"
+	printf 'package main\nf :: proc() {\n\tx := 1; \\\n\tx += 1; // c\n\tx += 1; /* d */ \\\n x += 1\n}\n' >"$T/joined/b.odin"
+	printf 'package main\nX :: 1\n\\\nY :: 2 \\\n' >"$T/joined/c.odin"
+	{ printf 'package main\ng :: proc() {\n'; for n in 1 2 3 4 5 6 7 8 9 10; do printf '// a\n// b\n'; done; printf 'switch 1 {\n// one\n// two\ncase 1:\n}\n}\n'; } >"$T/joined/e.odin"
+	run joined1 fmt "$T/joined"; run joined2 fmt --check "$T/joined"
+	want "a \\ or a comment between two lines changes neither the program nor the result" "$WORK/joined1.err" test "$(rc joined1)$(rc joined2) $(grep -c '^	// one$\|^	case 1:$' "$T/joined/e.odin")" = "00 2"
+
 	# Links never lead out of the project.
 	mkdir -p "$T/outside/dir" "$T/project/src/sub" "$T/project/build/x"
 	for d in outside/file outside/dir/a project/src/in project/build/x/made; do printf 'package a\nx::1\n' >"$T/$d.odin"; done
@@ -71,17 +80,26 @@ phase9() {
 	run fmt_link1 fmt "$T/project/src/link.odin"; run fmt_link2 fmt "$T/project/src/sub/linked"; run fmt_link3 fmt "$T/project/src/sub/linked/a.odin"
 	( cd "$T/project/src" && "$ODIN" fmt sub/linked/a.odin link.odin ) >"$WORK/fmt_link4.err" 2>&1; echo $? >"$WORK/fmt_link4.rc"
 	want "also when they are named, or on the way to what is named" "$WORK/fmt_link3.err" test "$(rc fmt_link1)$(rc fmt_link2)$(rc fmt_link3)$(rc fmt_link4) $(cat "$WORK"/fmt_link[1-4].err | grep -c 'leads out of the project')" = "1111 5"
+	mkdir -p "$T/dots../src"; printf '[package]\n' >"$T/dots../odin.toml"; ( cd "$T/dots.." && ln -s ../outside/dir ld ); ( cd "$T/project" && ln -s ../outside/dir ld )
+	( cd "$T/project/src" && "$ODIN" fmt ../ld/a.odin; cd .. && "$ODIN" fmt ./src/../ld/a.odin; cd .. && "$ODIN" fmt dots../ld/a.odin; "$ODIN" fmt dots../ld ) >"$WORK/log" 2>&1
+	want "or behind a .. or a name that ends like it" "$WORK/log" test "$(grep -c 'leads out of the project' "$WORK/log")" = 4
+	mkdir -p "$T/nested/in" "$T/nested/next"; printf '[package]\n' >"$T/nested/odin.toml"; cp "$T/nested/odin.toml" "$T/nested/in/"; printf 'package a\nx::1\n' >"$T/nested/next/a.odin"; ( cd "$T/nested/in" && ln -s ../next ld )
+	run fmt_nested fmt "$T/nested/in/ld/a.odin"; want "a link inside of the outermost project is fine, however it is named" "$WORK/fmt_nested.err" test "$(rc fmt_nested) $(sed -n 2p "$T/nested/next/a.odin")" = "0 x :: 1"
 	want "nothing outside was touched" /dev/null test "$(cat "$T/outside/file.odin" "$T/outside/dir/a.odin" | grep -c 'x::1')" = 2
 	want "nor in build/, while the file inside was formatted and its link still is one" /dev/null test "$(sed -n 2p "$T/project/src/in.odin")|$(sed -n 2p "$T/project/build/x/made.odin")" = "x :: 1|x::1" -a -h "$T/project/src/same.odin"
 	case $(uname -s) in MINGW*|MSYS*|CYGWIN*) ;; *)
 		printf 'package a\nx::1\n' >"$T/run.odin"; chmod 750 "$T/run.odin"; run fmt_mode fmt "$T/run.odin"
-		want "a file keeps its permissions" /dev/null test "$(ls -l "$T/run.odin" | cut -c1-10) $(sed -n 2p "$T/run.odin")" = "-rwxr-x--- x :: 1";;
+		want "a file keeps its permissions" /dev/null test "$(ls -l "$T/run.odin" | cut -c1-10) $(sed -n 2p "$T/run.odin")" = "-rwxr-x--- x :: 1"
+		if [ "$(id -u)" = 0 ]; then
+			printf 'package a\nx::1\n' >"$T/run.odin"; chown 12:34 "$T/run.odin"; run fmt_owner fmt "$T/run.odin"
+			want "and its owner, when root formats it" /dev/null test "$(ls -ln "$T/run.odin" | awk '{ print $3, $4 }') $(sed -n 2p "$T/run.odin")" = "12 34 x :: 1"
+		fi;;
 	esac
 }
 
 # Packages from a registry: `odin search`, `add`, `publish`, and what a registry must not be able to do.
 phase10() {
-	local T="$WORK/phase10" U n k v server python forged
+	local T="$WORK/phase10" U U2 n k v server other python forged
 	mkdir "$T" "$T/srv"
 	mkdir "$T/units"; cp tests/phase10_registry/units/main.odin "$T/units/"; cp -R safe_odin/src/pkgman/json safe_odin/src/pkgman/semver safe_odin/src/pkgman/tar "$T/units/"
 	run reg_units run ${BACKEND:+--backend=$BACKEND} "$T/units"
@@ -131,6 +149,18 @@ assert w[0][0]==h(open(sys.argv[1],"rb").read()) and [[h(t.extractfile(n).read()
 	odd link; ( cd "$T/bad_link" && ln -s ../secrets/a.odin b.odin ); refused link "links" 'is a link|E0101'
 	odd needs; mkdir "$T/bad_needs/.gen"; printf 'package bad_needs\nimport ".gen"\n' >"$T/bad_needs/a.odin"; refused needs "sources that are not in the archive" 'error'
 
+	odd nested_git; mkdir "$T/bad_nested_git/in"; printf '[package]\nname = "in"\n[dependencies]\nx = { git = "%s" }\n' "$T" >"$T/bad_nested_git/in/odin.toml"; printf 'package in_\n' >"$T/bad_nested_git/in/a.odin"; refused nested_git "a dependency on git in a package inside" 'in/odin.toml comes from git'
+	odd header; mkdir "$T/bad_header/build"; echo 'int k(void) { return 7; }' >"$T/bad_header/build/gen.h"; printf '#include "build/gen.h"\nint v(void) { return k(); }\n' >"$T/bad_header/v.c"
+	printf 'package bad_header\nimport "std:c"\nforeign import lib "v.c"\nforeign lib { v :: proc() -> c.int --- }\n' >"$T/bad_header/a.odin"; refused header "C sources that include what is not packed" 'uses a file that is not in the archive'
+	k=0; for n in 'S(.incbin "/etc/passwd")' '".inc\142in \"/etc/passwd\""' '".\x69ncbin \"/etc/passwd\""' '".inc" "lude \"/etc/passwd\""' 'S(.include "/etc/passwd")'; do
+		k=$((k+1)); odd asm$k; printf 'package bad_asm\nforeign import lib "v.c"\n' >"$T/bad_asm$k/a.odin"; printf '%s\n' '#define S_(x) #x' '#define S(x) S_(x)' "__asm__($n);" 'struct a { int include; }; int f(struct a a) { return a.include; }' >"$T/bad_asm$k/v.c"
+		at bad_asm$k asm$k publish --dry-run; fails asm$k 'inline assembly in package .bad_asm.* reads a file' || { echo "$n"; cat "$WORK/asm$k.err"; }
+	done >"$WORK/log" 2>&1
+	want "assembly in C sources cannot read files, however it spells that" "$WORK/log" test ! -s "$WORK/log"
+	package built built 1.0.0; printf 'package built\nx :: 1\n' >"$T/built/a.odin"; mkdir -p "$T/built/tool" "$T/built/build"; printf 'package main\nmain :: proc() { }\n' >"$T/built/tool/a.odin"; printf 'package build\ny :: 1\n' >"$T/built/build/b.odin"
+	at built built1 publish --dry-run; at built built2 build ${BACKEND:+--backend=$BACKEND} tool; at built built3 publish --dry-run
+	want "what was built is not packed, also below a package without a manifest, but a package called build is" "$WORK/built3.out" test "$(rc built1)$(rc built2)$(rc built3) $(text built1 | wc -l | tr -d ' ')" = "000 5" -a -z "$(cmp "$WORK/built1.out" "$WORK/built3.out" 2>&1)"
+
 	# search and add
 	at mathx find1 search tests --registry "$U"; at mathx find2 search nothing --registry "$U"; at . find3 search mathx
 	want "search prints the newest version and the description" "$WORK/find1.out" test "$(rc find1) $(text find1)" = '0 mathx@2.0.0  Tests "mathx"'
@@ -163,6 +193,22 @@ assert w[0][0]==h(open(sys.argv[1],"rb").read()) and [[h(t.extractfile(n).read()
 	app deep '' user; at deep deep1 add user --registry "$U"; at deep deep2 run ${BACKEND:+--backend=$BACKEND}
 	want "dependencies of dependencies are found in the same registry" "$WORK/deep1.err" test "$(rc pub_user)$(rc deep1) $(text deep2) $(grep -c 'mount = "user.mathx"' "$T/deep/odin.lock")" = "00 220 1"
 
+	# So do those of the packages inside of it, unless its own manifest names a registry, as it did where it was made and checked.
+	mkdir "$T/srv2"; "$python" tools/registry.py "$T/srv2" >"$T/url2" 2>>"$T/server.err" & other=$!
+	for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -s "$T/url2" ] && break; sleep 0.5; done; U2=$(tr -d '\r\n' <"$T/url2")
+	for n in 1 2; do package util$n util 1.0.0; printf 'package util\nvalue :: proc() -> int { return %s0 }\n' $n >"$T/util$n/a.odin"; done
+	at util1 pub_util1 publish --registry "$U"; at util2 pub_util2 publish --registry "$U2"
+	package outer outer 1.0.0 "[registry]\nurl = \"$U2\"\n[dependencies]\ninner = { path = \"inner\" }\n"; mkdir "$T/outer/inner"; printf 'package outer\nimport "inner"\nvalue :: proc() -> int { return inner.value() }\n' >"$T/outer/a.odin"
+	printf '[package]\nname = "inner"\n[dependencies]\nutil = "1"\n' >"$T/outer/inner/odin.toml"; printf 'package inner\nimport "util"\nvalue :: proc() -> int { return util.value() }\n' >"$T/outer/inner/a.odin"
+	at outer pub_outer publish --registry "$U"; app uses_outer '' outer; at uses_outer outer1 add outer --registry "$U"; at uses_outer outer2 run ${BACKEND:+--backend=$BACKEND}
+	want "the registry in a package's own manifest also counts for the packages inside of it" "$WORK/outer1.err" test "$(rc pub_outer)$(rc outer1) $(text outer2) $(grep -c '"name": "util", "req": "1", "registry": "'"$U2"'"' "$T/srv/index/ou/te/outer")" = "00 20 1"
+	kill $other; wait $other 2>/dev/null
+
+	# What is there twice could be read either way.
+	app twice1 '[dependencies]\nmathx = { version = "1", version = "2" }\n'; app twice2 '[registry]\nurl = "https://a.example/"\nurl = "https://b.example/"\n'
+	at twice1 twice1 check --registry "$U"; at twice2 twice2 check; { cat "$T/exact/odin.lock"; tail -1 "$T/exact/odin.lock"; } >"$T/x"; cp "$T/x" "$T/exact/odin.lock"; at exact twice3 check
+	want "a key that is there twice is an error, in odin.toml and in odin.lock" "$WORK/twice3.err" eval 'fails twice1 ".version. is there twice" && fails twice2 ".url. is there twice" && fails twice3 "is there twice"'
+
 	# yanked versions
 	forge yank mathx 1.1.0
 	app late; at late late1 add mathx@1 --registry "$U"
@@ -178,7 +224,7 @@ assert w[0][0]==h(open(sys.argv[1],"rb").read()) and [[h(t.extractfile(n).read()
 	forge tamper mathx 2.0.0; at victim evil1 add mathx@2 --registry "$U"
 	want "a wrong checksum stops everything before the archive is opened" "$WORK/evil1.err" eval 'fails evil1 "checksum mismatch" && [ ! -e "$T/evil/pkg" ] && [ -z "$(ls "$T/evil/registry/archives")" ] && cmp "$T/x" "$T/victim/odin.toml" && [ ! -e "$T/victim/odin.lock" ]'
 	at newest evil2 check; want "also for a version that odin.lock names" "$WORK/evil2.err" fails evil2 "checksum mismatch"
-	forged="dotdot dotdot_end absolute backslash drive stream outside sibling hidden device empty_part dot control trailing again case file_below_file symlink through_symlink hardlink fifo device_node pax gnu truncated trailing_data huge_size gzip no_manifest other_name other_version"
+	forged="dotdot dotdot_end absolute backslash drive stream outside sibling hidden non_ascii case_directory device empty_part dot control trailing again case file_below_file symlink through_symlink hardlink fifo device_node pax gnu truncated trailing_data huge_size gzip no_manifest other_name other_version"
 	forged="$forged index_name index_cksum index_version index_no_yanked index_twice index_same_version"
 	n=0; for k in $forged; do
 		n=$((n+1)); forge "f_$k" 1.0.0 "$k"; at victim "forged_$k" add "f_$k" --registry "$U"
@@ -194,12 +240,30 @@ assert w[0][0]==h(open(sys.argv[1],"rb").read()) and [[h(t.extractfile(n).read()
 	want "a package from a registry cannot import what is around it: neither add nor check accept it" "$WORK/f_upward.err" eval 'fails f_upward.add E0101 && fails f_upward E0101'
 	want "nor can it mount that" "$WORK/f_manifest.err" eval 'fails f_manifest.add E0101 && fails f_manifest E0101'
 
+	forge f_git 1.0.0 git; forge f_escapes 1.0.0 escapes
+	for n in f_git f_escapes; do app $n '' $n; at $n $n add $n --registry "$U"; done
+	want "nor make git fetch something" "$WORK/f_git.err" fails f_git 'cannot depend on git'
+	want "nor send anything to the terminal but text" "$WORK/f_escapes.err" eval 'fails f_escapes "PWNED" && [ -z "$(tr -d "\n\t -~" <"$WORK/f_escapes.err")" ]'
+
+	# Packages of a few lines that mount each other twice: each doubles the size of the tree.
+	k=0; for n in 1 2 3 4 5 6 7 8 9 10 11; do
+		if [ $n = 1 ]; then package fan1 fan1 1.0.0; printf 'package fan1\nx :: 1\n' >"$T/fan1/a.odin"
+		else package fan$n fan$n 1.0.0 "[dependencies]\nx = { version = \"1\", package = \"fan$k\" }\ny = { version = \"1\", package = \"fan$k\" }\n"; printf 'package fan%s\nimport "x"\nimport "y"\n' $n >"$T/fan$n/a.odin"; fi
+		k=$n; at fan$n fan$n publish --registry "$U"
+	done
+	want "a tree that grows without end is refused before it is large" "$WORK/fan11.err" eval '[ "$(rc fan10)" = 0 ] && fails fan11 "more than 2000 packages"'
+
 	# Hands on the lockfile and on the cache
 	export ODIN_CACHE_DIR="$T/clean"
 	at late lock1 check; cp "$T/late/odin.lock" "$T/good.lock"
 	k=0; for n in 's/^version = "1.*/version = "..\/..\/x"/' 's/^name = .*/name = "..\/x"/' 's/^checksum = .*/checksum = "..\/x"/' 's/^registry = .*/registry = "http:\/\/example.com"/' '/^checksum/d' 's/^sha256 = .*/sha256 = "'"$(printf '%064d' 0)"'"/'; do
 		k=$((k+1)); sed "$n" "$T/good.lock" >"$T/late/odin.lock"; at late lock_$k check; fails lock_$k 'E0002|checksum mismatch' || { echo "$n"; cat "$WORK/lock_$k.err"; }
 	done >"$WORK/log" 2>&1
+	# The archive is a real one that the cache knows, but not this package's; or it is not what the manifest wants; or there are two.
+	at uses_outer lock_outer check; { grep -v '^checksum\|^sha256' "$T/good.lock"; sed -n '/^mount = "outer"/,/^sha256/p' "$T/uses_outer/odin.lock" | grep '^checksum\|^sha256'; } >"$T/late/odin.lock"
+	at late lock_other check; fails lock_other 'archive of .mathx. 1.0.0 is refused' || { echo other; cat "$WORK/lock_other.err"; } >>"$WORK/log"
+	sed 's/^req = .*/req = "=1.1.0"/' "$T/good.lock" >"$T/late/odin.lock"; at late lock_req check; fails lock_req 'does not meet .=1.1.0.' || { echo req; cat "$WORK/lock_req.err"; } >>"$WORK/log"
+	{ cat "$T/good.lock"; sed -n '/^\[\[/,$p' "$T/good.lock"; } >"$T/late/odin.lock"; at late lock_two check; fails lock_two 'two entries for .mathx.' || { echo two; cat "$WORK/lock_two.err"; } >>"$WORK/log"
 	want "a lockfile that was tampered with is refused" "$WORK/log" test "$(rc lock1)" = 0 -a ! -s "$WORK/log"
 	cp "$T/good.lock" "$T/late/odin.lock"
 	n=$(sed -n 's/^checksum = "\(.*\)"/\1/p' "$T/good.lock"); echo x >>"$T/clean/registry/archives/$n.tar"; mv "$T/clean/pkg" "$T/clean/gone"
@@ -216,6 +280,9 @@ assert w[0][0]==h(open(sys.argv[1],"rb").read()) and [[h(t.extractfile(n).read()
 	want "a token is not sent to a registry that only the manifest names" "$WORK/token1.err" fails token1 'only sent to a registry that you name yourself'
 	want "but to one that is named" "$WORK/token2.err" test "$(rc token2) $(cat "$WORK"/token[12].*  | grep -c secret123)" = "0 0" -a -z "$(ls "$T/clean/registry" | grep tmp)"
 	want "what has not changed is not sent again" "$T/srv/log" grep -q 'GET /index/ma/th/mathx.* 304' "$T/srv/log"
+
+	( export http_proxy=http://127.0.0.1:9 all_proxy=http://127.0.0.1:9 NO_PROXY= no_proxy=; at env proxy1 add mathx@=1.0.0 --registry "$U" )
+	want "nor anything to a proxy, if the registry is on this machine" "$WORK/proxy1.err" test "$(rc proxy1)" = 0
 
 	kill $server; wait $server 2>/dev/null
 	at late off1 check; at victim off2 add mathx --registry "$U"

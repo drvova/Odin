@@ -22,6 +22,19 @@ to_bytes :: proc(s: string) -> [dynamic]u8 {
 // A copy that belongs to the caller.
 copy_of :: proc(s: string) -> String { return String(s) }
 
+// Text from elsewhere, to be shown: a `?` stands for every character that would do something to a terminal, change the
+// direction of the text around it, or not be seen. Tabs and line breaks stay.
+printable :: proc(s: string) -> String {
+	b := builder_make()
+	for at := 0; at < len(s); {
+		r, size := decode_rune(s[at:])
+		at += size
+		hidden := r < 0x20 && r != '\n' && r != '\t' || r >= 0x7f && r < 0xa0 || r == 0x61c || r >= 0x200b && r <= 0x200f || r >= 0x2028 && r <= 0x202e || r >= 0x2060 && r <= 0x206f || r == 0xfeff
+		write_rune(inout b, '?' if hidden else r)
+	}
+	return finish(sink b)
+}
+
 // The same text for the rest of the program's life, for tables that are never taken down. Its memory
 // is given up for good; do not do this over and over.
 leak :: proc(sink s: String) -> string {

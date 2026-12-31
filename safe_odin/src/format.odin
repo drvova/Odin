@@ -64,24 +64,20 @@ project_of :: proc(path: string) -> string {
 	}
 }
 
-// Going by the names in `path`: the project that it is in, if `full`, where it really leads, is not. Else "".
+// The project that a link on the way to `path` seems to be in, if `full`, where it all really leads, is not in there. Else "".
 leaves_project :: proc(path, full: string) -> String {
-	name := backend.normalize(path)
-	at := name[:]
-	for {
-		up := fs.dir(at)
-		if up == at || up == "." || strings.has_suffix(up, "..") { break }
-		at = up
-		if !has_manifest(at) { continue }
-		project, err := fs.absolute(at)
-		if err == .None && !is_within(full, project) { return project }
+	slashes, _ := strings.replace_all(path, "\\", "/")
+	name := strings.trim_right(slashes, "/")
+	for i in 1..=len(name) {
+		is_last := i == len(name)
+		if !is_last && name[i] != '/' || name[i-1] == '/' || fs.link_kind(name[:i]) != .Symlink { continue }
+		around, err := fs.absolute(fs.dir(name[:i]))
+		if err != .None { continue }
+		project := project_of(around)
+		// The system has links too, such as `/tmp` on macOS.
+		if (is_last || has_manifest(project)) && !is_within(full, project) { return clone(project) }
 	}
-	is_relative := !strings.has_prefix(name, "/") && !strings.has_prefix(name, "..") && !(len(name) > 1 && name[1] == ':')
-	if !is_relative && fs.link_kind(name) != .Symlink { return "" }
-	from, _ := fs.absolute("." if is_relative else fs.dir(name))
-	project := project_of(from)
-	if is_within(full, project) { return "" }
-	return clone(project)
+	return ""
 }
 
 // `full` is where the directory really is, and `display` what to call it.

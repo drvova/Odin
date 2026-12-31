@@ -76,7 +76,8 @@ run_publish :: proc(root: string, opt: Options) -> int {
 @(private)
 verify :: proc(root: string, archive: pkgman.Archive, opt: Options) -> int {
 	loaded: map[String]bool
-	if code := verify_tree(root, opt, inout loaded); code != 0 { return code }
+	here, there, rest: map[String]String
+	if code := verify_tree(root, opt, inout loaded, inout here); code != 0 { return code }
 	// Nobody imports the rest, but the tree rule is for every package.
 	seen: map[String]bool
 	for path in archive.paths {
@@ -89,24 +90,41 @@ verify :: proc(root: string, archive: pkgman.Archive, opt: Options) -> int {
 		full, unknown := fs.absolute(dir)
 		if unknown != .None { return fail(fmt.aprintf("cannot read `%s`", dir)) }
 		if loaded[full] || loaded[fmt.aprintf("%s/src", full)] { continue }
-		if code := verify_tree(dir, opt, inout loaded); code != 0 { return code }
+		if code := verify_tree(dir, opt, inout loaded, inout rest); code != 0 { return code }
 	}
 	staging, err := pkgman.unpack_for_check(archive)
 	if err != "" { return fail(err) }
 	checked := Options{registry = opt.registry}
 	code := compile("check", staging, checked)
+	if code == 0 { code = verify_tree(staging, checked, inout loaded, inout there) }
+	if code == 0 {
+		// C sources that lack a file are the C compiler's to complain about, but it is not asked here.
+		for path in sorted_keys(here) {
+			if there[path] != here[path] { code = fail(fmt.aprintf("`%s` uses a file that is not in the archive, because it is hidden or in a `build` directory", path)) }
+		}
+	}
 	fs.remove_all(fs.dir(staging))
 	return code
 }
 
-// Checks that the tree below `dir` is one, and adds the directories of its packages to `loaded`.
 @(private)
-verify_tree :: proc(dir: string, opt: Options, inout loaded: map[String]bool) -> int {
+sorted_keys :: proc(m: map[String]String) -> [dynamic]String {
+	out: [dynamic]String
+	for key in m { append(inout out, clone(key)) }
+	return out
+}
+
+// Checks that the tree below `dir` is one, and adds the directories of its packages to `loaded`, and to `sources` what identifies those of its own.
+@(private)
+verify_tree :: proc(dir: string, opt: Options, inout loaded: map[String]bool, inout sources: map[String]String) -> int {
 	sink := make_sink()
 	packages, opened := open_packages(inout sink, dir, dir, opt.registry)
 	if !opened { return max(finish(sink), 1) }
 	tree, ok := load_tree(inout sink, inout packages, dir, opt)
 	if !ok || backend.error_count(sink) > 0 { return max(finish(sink), 1) }
-	for id in tree.order { loaded[String(tree.packages[id].dir)] = true }
+	for id in tree.order {
+		loaded[String(tree.packages[id].dir)] = true
+		sources[backend.tree_path(tree, id)] = String(tree.packages[id].source_hash)
+	}
 	return 0
 }

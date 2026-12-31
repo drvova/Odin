@@ -187,7 +187,7 @@ render :: proc(s: Sink, d: Diagnostic) -> String {
 	fmt.sbprintf(inout b, "error[%s]", d.code)
 	paint(inout b, s.color, .Reset)
 	paint(inout b, s.color, .Bold)
-	fmt.sbprintf(inout b, ": %s\n", d.message)
+	fmt.sbprintf(inout b, ": %s\n", strings.printable(d.message))
 	paint(inout b, s.color, .Reset)
 
 	max_line := 1
@@ -208,11 +208,11 @@ render :: proc(s: Sink, d: Diagnostic) -> String {
 		strings.write_string(inout b, "--> " if file_index == 0 else "::: ")
 		paint(inout b, s.color, .Reset)
 		if file not_in s.sources {
-			fmt.sbprintf(inout b, "%s\n", file)
+			fmt.sbprintf(inout b, "%s\n", strings.printable(file))
 			continue
 		}
 		loc := locate(s, file, d.labels[placed[0]].span.start)
-		fmt.sbprintf(inout b, "%s:%d:%d\n", s.sources[file].display, loc.line, loc.column)
+		fmt.sbprintf(inout b, "%s:%d:%d\n", strings.printable(s.sources[file].display), loc.line, loc.column)
 		bar(inout b, s.color, gutter, "|\n")
 
 		// Insertion sort by position: label lists are tiny.
@@ -228,11 +228,11 @@ render :: proc(s: Sink, d: Diagnostic) -> String {
 	if len(d.notes)+len(d.helps) > 0 { bar(inout b, s.color, gutter, "|\n") }
 	for n in d.notes {
 		bar(inout b, s.color, gutter, "= ")
-		fmt.sbprintf(inout b, "note: %s\n", n)
+		fmt.sbprintf(inout b, "note: %s\n", strings.printable(n))
 	}
 	for h in d.helps {
 		bar(inout b, s.color, gutter, "= ")
-		fmt.sbprintf(inout b, "help: %s\n", h)
+		fmt.sbprintf(inout b, "help: %s\n", strings.printable(h))
 	}
 	return strings.finish(sink b)
 }
@@ -257,8 +257,9 @@ render_lines :: proc(inout b: strings.Builder, src: Source, labels: []Label, ord
 			fmt.sbprintf(inout b, "%s | ", num)
 			paint(inout b, color, .Reset)
 			if cut > 0 { strings.write_string(inout b, "...") }
-			for at in 0..<len(text) {
-				if text[at] == '\t' { fill(inout b, TAB, ' ') } else { strings.write_byte(inout b, text[at]) }
+			shown := strings.printable(text) // each character that it replaces has the width of one
+			for at in 0..<len(shown) {
+				if shown[at] == '\t' { fill(inout b, TAB, ' ') } else { strings.write_byte(inout b, shown[at]) }
 			}
 			if rest < len(whole) { strings.write_string(inout b, "...") }
 			strings.write_byte(inout b, '\n')
@@ -271,7 +272,7 @@ render_lines :: proc(inout b: strings.Builder, src: Source, labels: []Label, ord
 		fill(inout b, visual_width(text[:from])+(3 if cut > 0 else 0), ' ')
 		paint(inout b, color, .Error if primary else .Blue)
 		fill(inout b, max(1, visual_width(text[from:to])), '^' if primary else '-')
-		if len(labels[i].text) > 0 { fmt.sbprintf(inout b, " %s", labels[i].text) }
+		if len(labels[i].text) > 0 { fmt.sbprintf(inout b, " %s", strings.printable(labels[i].text)) }
 		paint(inout b, color, .Reset)
 		strings.write_byte(inout b, '\n')
 	}

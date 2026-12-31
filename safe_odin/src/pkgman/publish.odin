@@ -13,8 +13,9 @@ Archive :: struct {
 	name, version: string,
 	bytes:         [dynamic]u8,
 	checksum:      String,
-	paths:         [dynamic]String, // of the files in it, below the package's directory
-	listing:       String,          // the checksums, of the archive and of every file, as `sha256sum` writes them
+	dependencies:  [dynamic]Dependency, // of every package in it
+	paths:         [dynamic]String,     // of the files in it, below the package's directory
+	listing:       String,              // the checksums, of the archive and of every file, as `sha256sum` writes them
 }
 
 make_archive :: proc(root: string, m: Manifest) -> (archive: Archive, err: String) {
@@ -27,9 +28,6 @@ make_archive :: proc(root: string, m: Manifest) -> (archive: Archive, err: Strin
 	case !is_registry_name(m.name): return Archive{}, fmt.aprintf("`%s` cannot be the name of a package in a registry: use lowercase letters, digits and `_`, at most 64 of them", m.name)
 	}
 	if _, ok := semver.parse(m.version); !ok { return Archive{}, fmt.aprintf("`%s` is not a semantic version, such as `1.2.3`", m.version) }
-	for d in m.dependencies {
-		if d.git != "" { return Archive{}, fmt.aprintf("dependency `%s` comes from git; a published package may only depend on packages in a registry and on its own directories", d.name) }
-	}
 	top := fmt.aprintf("%s-%s/", m.name, m.version)
 	files: [dynamic]tar.File
 	if failed := collect(inout files, root, "", top); failed != "" { return Archive{}, failed }
@@ -40,6 +38,17 @@ make_archive :: proc(root: string, m: Manifest) -> (archive: Archive, err: Strin
 	if _, unreadable := tar.read(bytes[:]); unreadable != "" { return Archive{}, unreadable }
 	sum := hash_bytes(bytes[:])
 	out := Archive{name = m.name, version = m.version, checksum = sum, bytes = bytes}
+	for f in files {
+		if f.path[strings.last_index_byte(f.path, '/')+1:] != MANIFEST { continue }
+		inner, problems := read_manifest(strings.leak(String(strings.from_bytes(f.data[:]))), strings.leak(String(f.path[len(top):])))
+		if len(problems) > 0 { return Archive{}, fmt.aprintf("%s: %s", inner.display, problems[0].message) }
+		for d in inner.dependencies {
+			if d.git != "" { return Archive{}, fmt.aprintf("dependency `%s` in %s comes from git; a published package may only depend on packages in a registry and on its own directories", d.name, inner.display) }
+			dep := d
+			if dep.registry == "" { dep.registry = inner.registry if inner.registry != "" else m.registry }
+			append(inout out.dependencies, dep)
+		}
+	}
 	b := strings.builder_make()
 	fmt.sbprintf(inout b, "%s  %s-%s.tar\n", out.checksum, m.name, m.version)
 	for f in files {
@@ -52,17 +61,18 @@ make_archive :: proc(root: string, m: Manifest) -> (archive: Archive, err: Strin
 
 // Everything in the package's directory but what is hidden, what was built, and its lockfile.
 @(private)
-collect :: proc(inout files: [dynamic]tar.File, root, rel, top: string) -> String {
+collect :: proc(inout files: [dynamic]tar.File, root, rel, top: string, is_output := false) -> String {
 	dir := fmt.aprintf("%s/%s", root, rel)
 	entries, unread := fs.read_directory(dir)
 	if unread != .None { return fmt.aprintf("cannot read `%s`", dir) }
-	is_home := fs.exists(fmt.aprintf("%s/%s", dir, MANIFEST))
+	is_package := false // so `build` in there is the compiler's
+	for e in entries { is_package ||= e.name == MANIFEST || e.kind == .File && strings.has_suffix(e.name, ".odin") }
 	for e in entries {
 		path := fmt.aprintf("%s%s", rel, e.name)
-		if strings.has_prefix(e.name, ".") || e.name == LOCKFILE || is_home && e.name == "build" { continue }
+		if strings.has_prefix(e.name, ".") || e.name == LOCKFILE || is_package && e.name == "build" && !has_sources(fmt.aprintf("%s/build", dir)) || is_output && is_built(e.name) { continue }
 		#partial switch e.kind {
 		case .Directory:
-			if failed := collect(inout files, root, fmt.aprintf("%s/", path), top); failed != "" { return failed }
+			if failed := collect(inout files, root, fmt.aprintf("%s/", path), top, is_package && e.name == "build"); failed != "" { return failed }
 		case .File:
 			data, unreadable := fs.read_entire_file(fmt.aprintf("%s/%s", root, path))
 			if unreadable != .None { return fmt.aprintf("cannot read `%s`", path) }
@@ -74,6 +84,17 @@ collect :: proc(inout files: [dynamic]tar.File, root, rel, top: string) -> Strin
 	return ""
 }
 
+// A subpackage may be called `build` as well.
+@(private)
+has_sources :: proc(dir: string) -> bool {
+	entries, _ := fs.read_directory(dir)
+	for e in entries { if e.kind == .File && strings.has_suffix(e.name, ".odin") { return true } }
+	return false
+}
+
+@(private)
+is_built :: proc(name: string) -> bool { return name == "debug" || name == "release" || name == "package" }
+
 // The body is what Cargo sends: the length of the metadata, the metadata, the length of the archive, the archive.
 upload :: proc(registry: string, m: Manifest, a: Archive, token: string) -> String {
 	api, failed := api_of(registry)
@@ -81,12 +102,14 @@ upload :: proc(registry: string, m: Manifest, a: Archive, token: string) -> Stri
 	b := strings.builder_make()
 	fmt.sbprintf(inout b, `{{"name":%s,"vers":%s,"description":%s,"license":%s,"cksum":%s,"deps":[`, json.quote(m.name), json.quote(m.version), json.quote(m.description), json.quote(m.license), json.quote(a.checksum))
 	first := true
-	for d in m.dependencies {
-		if d.req == "" { continue } // a directory of the package
+	seen: map[String]bool
+	for d in a.dependencies {
+		once := fmt.aprintf("%s %s %s", d.package_name, d.req, d.registry)
+		if d.req == "" || seen[once] { continue } // a directory of the package
+		seen[once] = true
 		if !first { strings.write_byte(inout b, ',') }
 		first = false
-		from := d.registry if d.registry != "" else m.registry
-		fmt.sbprintf(inout b, `{{"name":%s,"req":%s,"registry":%s}}`, json.quote(d.package_name), json.quote(d.req), json.quote(from) if from != "" && from != registry else String("null"))
+		fmt.sbprintf(inout b, `{{"name":%s,"req":%s,"registry":%s}}`, json.quote(d.package_name), json.quote(d.req), json.quote(d.registry) if d.registry != "" && d.registry != registry else String("null"))
 	}
 	strings.write_string(inout b, "]}")
 	metadata := strings.finish(sink b)

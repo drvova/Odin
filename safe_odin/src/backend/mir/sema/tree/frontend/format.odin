@@ -58,6 +58,7 @@ Formatter :: struct {
 	matching: [dynamic]int,    // the other bracket, or -1
 	heads:    [dynamic]bool,   // in the head of a statement, where every `;` counts
 	items:    [dynamic]Item,
+	cases:    [dynamic]bool, // for each item: a `case`, or a comment right above one
 	lines:    [dynamic]Line,
 	out:      strings.Builder,
 }
@@ -429,7 +430,7 @@ collect_items :: proc(inout f: Formatter) {
 @(private="file")
 is_needless :: proc(f: Formatter, at: int) -> bool {
 	next := f.tokens[at+1]
-	if f.heads[at] || at == 0 || next.line == f.tokens[at].line && next.kind != .EOF { return false }
+	if f.heads[at] || at == 0 || !ends_line(f.src[f.tokens[at].end:next.start], next.kind == .EOF) { return false }
 	#partial switch next.kind {
 	case .Open_Brace, .Else, .Where: return false // would go on with the statement
 	}
@@ -437,6 +438,20 @@ is_needless :: proc(f: Formatter, at: int) -> bool {
 	case .Break, .Continue, .Fallthrough, .Return, .Increment, .Decrement, .Or_Break, .Or_Continue: return true
 	}
 	return f.tokens[at-1].kind != .Pointer && f.roles[at-1] != .Mode && ends_operand(f, at-1)
+}
+
+// Whether the lexer sees a line break between two tokens: one that is neither in a comment nor behind a `\`.
+@(private="file")
+ends_line :: proc(between: string, at_end: bool) -> bool {
+	for i := 0; i < len(between); {
+		switch between[i] {
+		case '\n':     return true
+		case '\\':     return false
+		case '/', '#': i = end_of_comment(between, i)
+		case:          i += 1
+		}
+	}
+	return at_end
 }
 
 // Adds the comments between two tokens, and counts the line breaks before `item`, which comes after them.
@@ -448,7 +463,7 @@ collect_comments :: proc(inout f: Formatter, inout item: Item, from, to: int) {
 		c := f.src[i]
 		switch c {
 		case '\n': breaks += 1
-		case '\\': joined = true
+		case '\\': joined ||= breaks == 0 // else the line had ended already
 		case '/', '#':
 			end := end_of_comment(f.src, i)
 			append(inout f.items, Item{-1, i, end, breaks, joined})
@@ -498,6 +513,10 @@ Bracket :: struct {
 
 @(private="file")
 write_lines :: proc(inout f: Formatter) {
+	f.cases = make([dynamic]bool, len(f.items))
+	for i := len(f.items) - 1; i >= 0; i -= 1 {
+		if f.items[i].token >= 0 { f.cases[i] = f.tokens[f.items[i].token].kind == .Case } else if i+1 < len(f.items) { f.cases[i] = f.items[i+1].breaks == 1 && f.cases[i+1] }
+	}
 	open: [dynamic]Bracket // those that are not closed yet, and how far the statement is indented that they are in
 	base := 0          // the same for whatever comes next in this line
 	continued := false // whether this line goes on with a statement from the one before
@@ -555,6 +574,7 @@ end_line :: proc(inout f: Formatter) { if len(f.lines) > 0 { f.lines[len(f.lines
 @(private="file")
 indent_at :: proc(f: Formatter, at, last: int, open: []Bracket) -> (indent: int, continued: bool) {
 	item := f.items[at]
+	if len(open) > 0 && f.cases[at] { return open[len(open)-1].indent, false }
 	// A brace in a line of its own stands below what it belongs to.
 	is_body := item.token >= 0 && f.tokens[item.token].kind == .Open_Brace && f.roles[item.token] != .Literal
 	if len(open) == 0 {
@@ -562,17 +582,7 @@ indent_at :: proc(f: Formatter, at, last: int, open: []Bracket) -> (indent: int,
 		return 1 if goes else 0, goes
 	}
 	inner := open[len(open)-1]
-	if item.token < 0 {
-		// A comment right above a `case` is about it.
-		for i in at+1..<len(f.items) {
-			if f.items[i].breaks != 1 { break }
-			if f.items[i].token < 0 { continue }
-			if f.tokens[f.items[i].token].kind == .Case { return inner.indent, false }
-			break
-		}
-	} else if f.tokens[item.token].kind == .Case {
-		return inner.indent, false
-	} else if is_closing(f.tokens[item.token].kind) {
+	if item.token >= 0 && is_closing(f.tokens[item.token].kind) {
 		// As far as the statement in which the last of the brackets was opened that this line starts by closing.
 		left := len(open)
 		for i := at; i < len(f.items) && left > 0; i += 1 {
@@ -792,6 +802,13 @@ comments_of :: proc(src: string, tokens: []Token) -> [dynamic]Comment {
 @(private="file")
 same_program :: proc(a, b: string) -> bool {
 	left, right := lex(a), lex(b)
+	// The last line may not have ended, because of a `\` after it.
+	n, m := len(left.tokens), len(right.tokens)
+	if m == n+1 && m > 1 && right.tokens[m-2].newline && !left.tokens[n-1].newline {
+		end := right.tokens[m-1]
+		pop(inout right.tokens)
+		right.tokens[m-2] = end
+	}
 	if len(right.problems) > 0 || len(left.tokens) != len(right.tokens) { return false }
 	for x, i in left.tokens {
 		y := right.tokens[i]
