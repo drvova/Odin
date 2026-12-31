@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# The gates for a machine without FTLC: builds the Safe Odin compiler with the host `odin` and runs the fixtures
-# with `--backend=cc`. Needs nothing beyond bash 3.2 and a C compiler, so it works on macOS and in Git Bash.
+# The gates for a machine without FTLC: lets the Safe Odin compiler build itself and runs the fixtures with
+# `--backend=cc`. Needs nothing beyond bash 3.2 and a C compiler, so it works on macOS and in Git Bash.
 #
-#   tools/check_native.sh            CC names the C compiler, HOST_ODIN the host compiler
+#   tools/check_native.sh            CC names the C compiler, HOST_ODIN the host compiler, and
+#                                    STAGE0_CC the one for the C parts of stage 0 if that has to be another
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT" || exit 2
@@ -20,13 +21,9 @@ report() {
 	else FAIL=$((FAIL+1)); printf '  FAIL  %s\n' "$2"; sed 's/^/        | /' "$3" | head -40; fi
 }
 
-mkdir -p safe_odin/build "$WORK/stage0"
-"$HOST_ODIN" build tools/bootstrap -out:"$WORK/bootstrap$EXE" -vet -o:minimal &&
-"$WORK/bootstrap$EXE" safe_odin/src "$WORK/stage0" tools/bootstrap &&
-"$HOST_ODIN" build "$WORK/stage0/src" -collection:safe="$WORK/stage0/std" -out:"$ODIN" -vet -o:minimal ||
-	{ echo "check_native.sh: the compiler does not build"; exit 1; }
-
-"$ODIN" check --tree-only safe_odin >"$WORK/log" 2>&1; report $? "the compiler's own source tree obeys the rule" "$WORK/log"
+# Three stages, whose C23 has to be the same; it leaves the second one in safe_odin/build.
+HOST_ODIN="$HOST_ODIN" OUT="$WORK/bootstrap" tools/bootstrap.sh --backend=cc || exit 1
+"$ODIN" check --no-cache safe_odin >"$WORK/log" 2>&1; report $? "the compiler accepts its own source" "$WORK/log"
 
 echo "Fixtures that have to be rejected, or to pass"
 for d in tests/phase3_types/fail/*/ tests/phase4_safety/fail/*/; do
@@ -41,13 +38,23 @@ done
 
 echo "Programs"
 cp -R tests/phase5_codegen "$WORK/programs"
-for d in "$WORK"/programs/E*/ "$WORK"/programs/runs/*/; do
-	d=${d%/}; want=0; [ -f "$d/panic.txt" ] && want=101
+program() { # program <directory> <mode>: leaves $1.$2/{out,log,rc}
+	mkdir "$1.$2"; cp -R "$1" "$1.$2/src"
+	"$ODIN" run --backend=cc $([ $2 = release ] && echo --release) "$1.$2/src" >"$1.$2/out" 2>"$1.$2/log" </dev/null; echo $? >"$1.$2/rc"
+}
+PROGRAMS=$(ls -d "$WORK"/programs/E* "$WORK"/programs/runs/*)
+n=0
+for d in $PROGRAMS; do
+	program "$d" debug & program "$d" release &
+	n=$((n+1)); [ $((n%2)) = 1 ] || wait # four at a time
+done; wait
+for d in $PROGRAMS; do
+	want=0; [ -f "$d/panic.txt" ] && want=101
 	for mode in debug release; do
-		"$ODIN" run --backend=cc $([ $mode = release ] && echo --release) "$d" >"$WORK/out" 2>"$WORK/log" </dev/null; rc=$?
-		[ $rc = $want ] && cmp -s "$d/expected.txt" "$WORK/out" && ! grep -q 'runtime error' "$WORK/log"; ok=$?
-		[ $ok = 0 ] || { echo "exit code $rc, not $want"; diff "$d/expected.txt" "$WORK/out"; } >>"$WORK/log"
-		report $ok "$(basename "$d") $mode" "$WORK/log"
+		log=$d.$mode/log rc=$(cat "$d.$mode/rc")
+		[ "$rc" = $want ] && cmp -s "$d/expected.txt" "$d.$mode/out" && ! grep -q 'runtime error' "$log"; ok=$?
+		[ $ok = 0 ] || { echo "exit code $rc, not $want"; diff "$d/expected.txt" "$d.$mode/out"; } >>"$log"
+		report $ok "$(basename "$d") $mode" "$log"
 	done
 done
 

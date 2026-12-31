@@ -1,145 +1,165 @@
 package mir
 
-import "core:fmt"
-import "core:strings"
+import "std:fmt"
+import "std:strings"
 import "sema"
 
-@(private)
-local_name :: proc(body: ^Body, id: Local_Id) -> string {
+@(private="file")
+local_name :: proc(body: Body, id: Local_Id) -> String {
 	l := body.locals[id]
 	if l.name == "" { return fmt.aprintf("_%d", int(id)) }
 	for other, i in body.locals {
 		if Local_Id(i) != id && other.name == l.name { return fmt.aprintf("%s'%d", l.name, int(id)) }
 	}
-	return l.name
+	return String(l.name)
 }
 
-place_name :: proc(body: ^Body, p: Place) -> string {
-	s := local_name(body, p.local) if p.local != GLOBAL else p.global.name
-	t := body.locals[p.local].type if p.local != GLOBAL else p.global.type
-	for proj in p.proj {
+place_name :: proc(c: Checker, body: Body, p: Place) -> String {
+	b: strings.Builder
+	if p.local != GLOBAL { strings.write_string(inout b, local_name(body, p.local)) } else { strings.write_string(inout b, c.entities[p.global].name) }
+	t := body.locals[p.local].type if p.local != GLOBAL else c.entities[p.global].type
+	for i in 0..<int(p.proj.count) {
+		proj := proj_at(body, p, i)
 		switch proj.kind {
-		case .Deref:   if t.kind != .Ref { s = fmt.aprintf("%s^", s) }
-		case .Field:   s = fmt.aprintf("%s.%s", s, t.fields[proj.index].name)
-		case .Index:   s = fmt.aprintf("%s[%s]", s, local_name(body, proj.local))
-		case .Key:     s = fmt.aprintf("%s.key(%s)", s, local_name(body, proj.local))
-		case .Value:   s = fmt.aprintf("%s.value(%s)", s, local_name(body, proj.local))
-		case .Payload: s = fmt.aprintf("%s.(%s)", s, t.variants[proj.index].name)
+		case .Deref:   if kind_of(c, t) != .Ref { strings.write_string(inout b, "^") }
+		case .Field:   fmt.sbprintf(inout b, ".%s", sema.field_of(c.types, t, proj.index).name)
+		case .Index:   fmt.sbprintf(inout b, "[%s]", local_name(body, proj.local))
+		case .Key:     fmt.sbprintf(inout b, ".key(%s)", local_name(body, proj.local))
+		case .Value:   fmt.sbprintf(inout b, ".value(%s)", local_name(body, proj.local))
+		case .Payload: fmt.sbprintf(inout b, ".(%s)", type_name(c, sema.variant_of(c.types, t, proj.index)))
 		}
-		t = project_type(t, proj)
+		t = project_type(c, t, proj)
 	}
-	return s
+	return strings.finish(sink b)
 }
 
-@(private)
-operand_text :: proc(body: ^Body, o: Operand) -> string {
+// Text inside of something else is shown as a literal.
+@(private="file")
+quoted :: proc(s: string) -> String {
+	shown := fmt.aprint([]string{s})
+	return String(shown[1:len(shown)-1])
+}
+
+@(private="file")
+operand_text :: proc(c: Checker, body: Body, o: Operand) -> String {
 	switch o.kind {
-	case .Copy: return place_name(body, o.place)
-	case .Move: return fmt.aprintf("move %s", place_name(body, o.place))
-	case .Proc: return o.inst.cname if !o.inst.is_foreign else o.inst.link_name
+	case .Copy: return place_name(c, body, o.place)
+	case .Move: return fmt.aprintf("move %s", place_name(c, body, o.place))
+	case .Proc: return String(c.insts[o.inst].link_name if c.insts[o.inst].is_foreign else c.insts[o.inst].cname)
 	case .Const:
-		#partial switch o.value.kind {
-		case .Const_Int:    return fmt.aprintf("%d", o.value.int_val)
-		case .Const_Float:  return fmt.aprintf("%v", o.value.flt_val)
-		case .Const_Bool:   return "true" if o.value.flag else "false"
-		case .Const_String: return fmt.aprintf("%q", o.value.str_val)
+		value := c.exprs[o.value]
+		#partial switch value.kind {
+		case .Const_Int:    return sema.w_text(value.int_val)
+		case .Const_Float:  return fmt.aprintf("%v", value.flt_val)
+		case .Const_Bool:   return String("true" if value.flag else "false")
+		case .Const_String: return quoted(value.str_val)
 		}
 		return "zero"
 	}
 	return "?"
 }
 
-@(private)
-operands_text :: proc(body: ^Body, ops: []Operand) -> string {
-	parts := make([]string, len(ops))
-	for o, i in ops { parts[i] = operand_text(body, o) }
-	return strings.join(parts, ", ")
+@(private="file")
+operands_text :: proc(c: Checker, body: Body, ops: List) -> String {
+	b: strings.Builder
+	for i in 0..<int(ops.count) {
+		if i > 0 { strings.write_string(inout b, ", ") }
+		strings.write_string(inout b, operand_text(c, body, operand_at(body, ops, i)))
+	}
+	return strings.finish(sink b)
 }
 
-@(private)
-rvalue_text :: proc(body: ^Body, v: Rvalue) -> string {
-	op := sema.op_text(v.op)
+@(private="file")
+rvalue_text :: proc(c: Checker, body: Body, v: Rvalue) -> String {
+	op := op_text(v.op)
+	mode := "inout" if v.mut else "in"
 	switch v.kind {
-	case .Use:       return operand_text(body, v.a)
-	case .Unary:     return fmt.aprintf("%s%s", op, operand_text(body, v.a))
-	case .Binary:    return fmt.aprintf("%s %s %s", operand_text(body, v.a), op, operand_text(body, v.b))
-	case .Cast:      return fmt.aprintf("%s as %s", operand_text(body, v.a), v.type.name)
-	case .Transmute: return fmt.aprintf("%s bits_as %s", operand_text(body, v.a), v.type.name)
-	case .Ref:       return fmt.aprintf("&%s %s", "inout" if v.mut else "in", place_name(body, v.place))
-	case .Address:   return fmt.aprintf("&raw %s", place_name(body, v.place))
-	case .Slice:     return fmt.aprintf("&%s %s[%s:%s]", "inout" if v.mut else "in", place_name(body, v.place), operand_text(body, v.a) if v.has_a else "", operand_text(body, v.b) if v.has_b else "")
-	case .Len:       return fmt.aprintf("len(%s)", place_name(body, v.place))
-	case .Cap:       return fmt.aprintf("cap(%s)", place_name(body, v.place))
-	case .Tag:       return fmt.aprintf("tag(%s)", place_name(body, v.place))
-	case .Aggregate: return fmt.aprintf("%s{{%s}}", v.type.name, operands_text(body, v.ops))
-	case .Lookup:    return fmt.aprintf("&%s %s[%s]", "inout" if v.mut else "in", place_name(body, v.place), operand_text(body, v.a))
-	case .Next:      return fmt.aprintf("next entry of %s from %s", place_name(body, v.place), operand_text(body, v.a))
-	case .Wrap:      return fmt.aprintf("%s(%s)", v.type.name, operand_text(body, v.a))
+	case .Use:       return operand_text(c, body, v.a)
+	case .Unary:     return fmt.aprintf("%s%s", op, operand_text(c, body, v.a))
+	case .Binary:    return fmt.aprintf("%s %s %s", operand_text(c, body, v.a), op, operand_text(c, body, v.b))
+	case .Cast:      return fmt.aprintf("%s as %s", operand_text(c, body, v.a), type_name(c, v.type))
+	case .Transmute: return fmt.aprintf("%s bits_as %s", operand_text(c, body, v.a), type_name(c, v.type))
+	case .Ref:       return fmt.aprintf("&%s %s", mode, place_name(c, body, v.place))
+	case .Address:   return fmt.aprintf("&raw %s", place_name(c, body, v.place))
+	case .Slice:
+		b: strings.Builder
+		fmt.sbprintf(inout b, "&%s %s[", mode, place_name(c, body, v.place))
+		if v.has_a { strings.write_string(inout b, operand_text(c, body, v.a)) }
+		strings.write_string(inout b, ":")
+		if v.has_b { strings.write_string(inout b, operand_text(c, body, v.b)) }
+		strings.write_string(inout b, "]")
+		return strings.finish(sink b)
+	case .Len:       return fmt.aprintf("len(%s)", place_name(c, body, v.place))
+	case .Cap:       return fmt.aprintf("cap(%s)", place_name(c, body, v.place))
+	case .Tag:       return fmt.aprintf("tag(%s)", place_name(c, body, v.place))
+	case .Aggregate: return fmt.aprintf("%s{{%s}}", type_name(c, v.type), operands_text(c, body, v.ops))
+	case .Lookup:    return fmt.aprintf("&%s %s[%s]", mode, place_name(c, body, v.place), operand_text(c, body, v.a))
+	case .Next:      return fmt.aprintf("next entry of %s from %s", place_name(c, body, v.place), operand_text(c, body, v.a))
+	case .Wrap:      return fmt.aprintf("%s(%s)", type_name(c, v.type), operand_text(c, body, v.a))
 	}
 	return "?"
 }
 
-reachable_blocks :: proc(body: ^Body) -> []bool {
-	seen := make([]bool, len(body.blocks))
-	stack := make([dynamic]Block_Id)
-	append(&stack, 0)
+reachable_blocks :: proc(body: Body) -> [dynamic]bool {
+	seen := make([dynamic]bool, len(body.blocks))
+	stack: [dynamic]Block_Id
+	append(inout stack, 0)
 	for len(stack) > 0 {
-		b := pop(&stack)
+		b := pop(inout stack)
 		if seen[b] { continue }
 		seen[b] = true
-		for t in body.blocks[b].term.targets { append(&stack, t) }
+		for i in 0..<int(body.blocks[b].term.targets.count) { append(inout stack, target_at(body, body.blocks[b].term, i)) }
 	}
 	return seen
 }
 
-dump :: proc(m: ^Module) -> string {
-	b := strings.builder_make()
-	for body in m.bodies { dump_body(&b, body) }
-	return strings.to_string(b)
+dump :: proc(c: Checker, m: Module) -> String {
+	b: strings.Builder
+	for body in m.bodies { dump_body(c, inout b, body) }
+	return strings.finish(sink b)
 }
 
-@(private)
-dump_body :: proc(b: ^strings.Builder, body: ^Body) {
-	fmt.sbprintf(b, "proc %s(", body.name)
+@(private="file")
+dump_body :: proc(c: Checker, inout b: strings.Builder, body: Body) {
+	fmt.sbprintf(inout b, "proc %s(", body.name)
 	for i in 1..=body.params {
-		l := body.locals[i]
-		fmt.sbprintf(b, "%s%s: %s", ", " if i > 1 else "", local_name(body, Local_Id(i)), l.type.name)
+		fmt.sbprintf(inout b, "%s%s: %s", ", " if i > 1 else "", local_name(body, Local_Id(i)), type_name(c, body.locals[i].type))
 	}
-	fmt.sbprintf(b, ") -> %s {{\n", body.locals[0].type.name)
+	fmt.sbprintf(inout b, ") -> %s {{\n", type_name(c, body.locals[0].type))
 	seen := reachable_blocks(body)
 	for block, i in body.blocks {
 		if !seen[i] { continue }
-		fmt.sbprintf(b, "  bb%d:", i)
-		if block.split { fmt.sbprintf(b, " // on the edge bb%d -> bb%d", int(block.from), int(block.to)) }
-		strings.write_string(b, "\n")
+		fmt.sbprintf(inout b, "  bb%d:", i)
+		if block.split { fmt.sbprintf(inout b, " // on the edge bb%d -> bb%d", int(block.from), int(block.to)) }
+		strings.write_string(inout b, "\n")
 		for s in block.stmts {
-			strings.write_string(b, "    ")
+			strings.write_string(inout b, "    ")
 			switch s.kind {
-			case .Assign:       fmt.sbprintf(b, "%s = %s", place_name(body, s.place), rvalue_text(body, s.value))
+			case .Assign:       fmt.sbprintf(inout b, "%s = %s", place_name(c, body, s.place), rvalue_text(c, body, s.value))
 			case .Call:
-				if s.has_place { fmt.sbprintf(b, "%s = ", place_name(body, s.place)) }
-				fmt.sbprintf(b, "call %s(%s)", operand_text(body, s.callee), operands_text(body, s.args))
+				if s.has_place { fmt.sbprintf(inout b, "%s = ", place_name(c, body, s.place)) }
+				fmt.sbprintf(inout b, "call %s(%s)", operand_text(c, body, s.callee), operands_text(c, body, s.args))
 			case .Builtin:
-				if s.has_place { fmt.sbprintf(b, "%s = ", place_name(body, s.place)) }
-				name := strings.to_lower(fmt.aprint(s.builtin))
-				fmt.sbprintf(b, "%s(%s)", name, operands_text(body, s.args))
-			case .Bounds_Check: fmt.sbprintf(b, "check %s < len(%s)", operand_text(body, s.args[0]), place_name(body, s.place))
-			case .Drop:         fmt.sbprintf(b, "drop(%s)", place_name(body, s.place))
-			case .Dead:         fmt.sbprintf(b, "dead(%s)", place_name(body, s.place))
+				if s.has_place { fmt.sbprintf(inout b, "%s = ", place_name(c, body, s.place)) }
+				name := fmt.aprint(s.builtin)
+				fmt.sbprintf(inout b, "%s(%s)", strings.to_lower(name), operands_text(c, body, s.args))
+			case .Bounds_Check: fmt.sbprintf(inout b, "check %s < len(%s)", operand_text(c, body, operand_at(body, s.args, 0)), place_name(c, body, s.place))
+			case .Drop:         fmt.sbprintf(inout b, "drop(%s)", place_name(c, body, s.place))
+			case .Dead:         fmt.sbprintf(inout b, "dead(%s)", place_name(c, body, s.place))
 			}
-			strings.write_string(b, "\n")
+			strings.write_string(inout b, "\n")
 		}
 		t := block.term
 		switch t.kind {
-		case .Goto:   fmt.sbprintf(b, "    goto bb%d\n", int(t.targets[0]))
-		case .Branch: fmt.sbprintf(b, "    if %s goto bb%d else bb%d\n", operand_text(body, t.cond), int(t.targets[0]), int(t.targets[1]))
+		case .Goto:   fmt.sbprintf(inout b, "    goto bb%d\n", int(target_at(body, t, 0)))
+		case .Branch: fmt.sbprintf(inout b, "    if %s goto bb%d else bb%d\n", operand_text(c, body, t.cond), int(target_at(body, t, 0)), int(target_at(body, t, 1)))
 		case .Switch:
-			fmt.sbprintf(b, "    switch %s [", operand_text(body, t.cond))
-			for v, j in t.values { fmt.sbprintf(b, "%d: bb%d, ", v, int(t.targets[j])) }
-			fmt.sbprintf(b, "else: bb%d]\n", int(t.targets[len(t.targets)-1]))
-		case .Return: strings.write_string(b, "    return\n")
-		case .Unreachable, .Missing_Return, .None: strings.write_string(b, "    unreachable\n")
+			fmt.sbprintf(inout b, "    switch %s [", operand_text(c, body, t.cond))
+			for j in 0..<int(t.values.count) { fmt.sbprintf(inout b, "%s: bb%d, ", sema.w_text(body.values[int(t.values.first)+j]), int(target_at(body, t, j))) }
+			fmt.sbprintf(inout b, "else: bb%d]\n", int(target_at(body, t, int(t.targets.count)-1)))
+		case .Return: strings.write_string(inout b, "    return\n")
+		case .Unreachable, .Missing_Return, .None: strings.write_string(inout b, "    unreachable\n")
 		}
 	}
-	strings.write_string(b, "}\n\n")
+	strings.write_string(inout b, "}\n\n")
 }

@@ -2,9 +2,8 @@
 // the C23 + FTLC pair below is one implementation of it.
 package backend
 
-import "core:fmt"
-import "core:strconv"
-import "core:strings"
+import "std:fmt"
+import "std:strings"
 
 // Where an item goes in the finished program.
 Section :: enum { Fwd, Type, Proto, Global, Func, Init, Main, Test, Foreign }
@@ -12,9 +11,9 @@ Section :: enum { Fwd, Type, Proto, Global, Func, Init, Main, Test, Foreign }
 // One definition. Items are deduplicated by section and name: equal names must mean equal text.
 Item :: struct {
 	section: Section,
-	name:    string,
-	note:    string, // Test: name shown to the user; Foreign: symbol to link against
-	text:    string,
+	name:    String,
+	note:    String, // Test: name shown to the user; Foreign: symbol to link against
+	text:    String,
 	origin:  int,    // Foreign: 0 for a library, 1+i for C source i of the package, -1 for one of them
 }
 
@@ -28,12 +27,12 @@ Fragment :: struct {
 @(private) DIR  :: "\x02" // the package's directory, in panic locations
 
 Unit :: struct {
-	pkg:      ^Package,
+	pkg:      Package_Id,
 	fragment: Fragment,
 }
 
 Program :: struct {
-	units:   []Unit, // bottom-up; the root package is last
+	units:   [dynamic]Unit, // bottom-up; the root package is last
 	test:    bool,
 	release: bool,
 	dir:     string, // where intermediate files go
@@ -48,70 +47,82 @@ Codegen_Backend :: struct {
 	language: string, // what `lower` produces; backends that agree on it share cached fragments
 	compiler: string, // the C compiler to run, if the backend leaves a choice
 	// Translates verified MIR. Must not depend on where in the tree the package is mounted.
-	lower: proc(sink: ^Sink, m: ^Module) -> Fragment,
-	// Joins the fragments and produces the executable at `output`.
-	build: proc(p: Program) -> (err: string),
+	lower: proc(c: Checker, m: Module) -> Fragment,
+	// Joins the fragments and produces the executable at `output`, or says what went wrong.
+	build: proc(c: Checker, p: Program) -> String,
 }
 
 BACKENDS :: "`ftlc`, `cc`, `clang` or `gcc`"
 
 // The backend called `name`, or the default for this machine.
 find_backend :: proc(name: string) -> (b: Codegen_Backend, ok: bool) {
-	name := name
-	if name == "" { name = "ftlc" if ODIN_OS == .Linux && ODIN_ARCH == .amd64 else "cc" }
-	switch name {
-	case "ftlc": return {name = name, language = "c23", lower = lower_to_c, build = build_with_ftlc}, true
-	case "cc", "clang", "gcc": return {name = name, language = "c23", compiler = name, lower = lower_to_c, build = build_with_cc}, true
+	wanted := name
+	if wanted == "" { wanted = "ftlc" if ODIN_OS == .Linux && ODIN_ARCH == .amd64 else "cc" }
+	switch wanted {
+	case "ftlc": return Codegen_Backend{name = "ftlc", language = "c23", lower = lower_to_c, build = build_with_ftlc}, true
+	case "cc":    return with_cc("cc"), true
+	case "clang": return with_cc("clang"), true
+	case "gcc":   return with_cc("gcc"), true
 	}
-	return {}, false
+	return Codegen_Backend{}, false
+}
+
+@(private)
+with_cc :: proc(name: string) -> Codegen_Backend {
+	return Codegen_Backend{name = name, language = "c23", compiler = name, lower = lower_to_c, build = build_with_cc}
 }
 
 // The text form kept in the cache.
-write_fragment :: proc(f: Fragment) -> string {
-	b := strings.builder_make()
+write_fragment :: proc(f: Fragment) -> String {
+	b: strings.Builder
 	for it in f.items {
-		fmt.sbprintf(&b, "%d %d %d %d %d\n", int(it.section), it.origin, len(it.name), len(it.note), len(it.text))
-		strings.write_string(&b, it.name)
-		strings.write_string(&b, it.note)
-		strings.write_string(&b, it.text)
+		fmt.sbprintf(inout b, "%d %d %d %d %d\n", int(it.section), it.origin, len(it.name), len(it.note), len(it.text))
+		strings.write_string(inout b, it.name)
+		strings.write_string(inout b, it.note)
+		strings.write_string(inout b, it.text)
 	}
-	return strings.to_string(b)
+	return strings.finish(sink b)
 }
 
 read_fragment :: proc(text: string) -> (f: Fragment, ok: bool) {
+	items: [dynamic]Item
 	rest := text
 	for rest != "" {
 		end := strings.index_byte(rest, '\n')
-		if end < 0 { return }
+		if end < 0 { return Fragment{}, false }
 		parts := strings.split(rest[:end], " ")
 		rest = rest[end+1:]
-		if len(parts) != 5 { return }
+		if len(parts) != 5 { return Fragment{}, false }
 		n: [5]int
-		for p, i in parts { n[i] = strconv.parse_int(p) or_return }
-		if n[0] < 0 || n[0] > int(max(Section)) || n[2] < 0 || n[3] < 0 || n[4] < 0 || n[2]+n[3]+n[4] > len(rest) { return }
-		it := Item{section = Section(n[0]), origin = n[1]}
-		it.name = rest[:n[2]]
-		it.note = rest[n[2]:][:n[3]]
-		it.text = rest[n[2]+n[3]:][:n[4]]
-		rest = rest[n[2]+n[3]+n[4]:]
-		append(&f.items, it)
+		for p, i in parts {
+			value, number := strings.parse_int(p)
+			if !number { return Fragment{}, false }
+			n[i] = value
+		}
+		if n[0] < 0 || n[0] > int(Section.Foreign) || n[2] < 0 || n[3] < 0 || n[4] < 0 { return Fragment{}, false }
+		// One after the other, so that no sum can overflow.
+		if n[2] > len(rest) || n[3] > len(rest)-n[2] || n[4] > len(rest)-n[2]-n[3] { return Fragment{}, false }
+		note, body, next := n[2], n[2]+n[3], n[2]+n[3]+n[4]
+		append(inout items, Item{section = Section(n[0]), origin = n[1], name = String(rest[:note]), note = String(rest[note:body]), text = String(rest[body:next])})
+		rest = rest[next:]
 	}
-	return f, true
+	return Fragment{items}, true
 }
 
 // The package's home directory as it appears in panic locations: relative to the root, "" or "a/b/".
 @(private)
-home_prefix :: proc(p: ^Package) -> string {
-	rel := p.rel
-	if p.dir != p.home { rel = strings.trim_suffix(strings.trim_suffix(rel, "src"), "/") }
-	return "" if rel == "" else strings.concatenate({rel, "/"})
+home_prefix :: proc(t: Tree, p: Package_Id) -> String {
+	rel := t.packages[p].rel
+	if t.packages[p].dir != t.packages[p].home { rel = strings.trim_suffix(strings.trim_suffix(rel, "src"), "/") }
+	if rel == "" { return "" }
+	return strings.concatenate({rel, "/"})
 }
 
 // Replaces every mention of the package's own place in the tree by placeholders. Child packages live
 // below it, so their symbols move along; it cannot mention anything else.
-unplace_text :: proc(p: ^Package, text: string) -> string {
-	self := strings.concatenate({path_cname(p), "__"})
-	b := strings.builder_make()
+unplace_text :: proc(t: Tree, p: Package_Id, text: string) -> String {
+	self := strings.concatenate({path_cname(t, p), "__"})
+	b: strings.Builder
 	at := 0
 	for i := 0; i < len(text); {
 		switch {
@@ -121,20 +132,21 @@ unplace_text :: proc(p: ^Package, text: string) -> string {
 			for i += 1; i < len(text) && text[i] != '"'; i += 1 { if text[i] == '\\' { i += 1 } }
 			i += 1
 		case strings.has_prefix(text[i:], self):
-			strings.write_string(&b, text[at:i])
-			strings.write_string(&b, SELF + "__")
+			strings.write_string(inout b, text[at:i])
+			strings.write_string(inout b, SELF)
+			strings.write_string(inout b, "__")
 			i += len(self)
 			at = i
 		case: i += 1
 		}
 	}
-	strings.write_string(&b, text[min(at, len(text)):])
-	return strings.to_string(b)
+	strings.write_string(inout b, text[min(at, len(text)):])
+	return strings.finish(sink b)
 }
 
 // The inverse, for wherever the package is mounted now.
-place_text :: proc(p: ^Package, text: string) -> string {
-	s, _ := strings.replace_all(text, SELF, path_cname(p))
-	s, _ = strings.replace_all(s, DIR, home_prefix(p))
-	return s
+place_text :: proc(t: Tree, p: Package_Id, text: string) -> String {
+	named, _ := strings.replace_all(text, SELF, path_cname(t, p))
+	placed, _ := strings.replace_all(named, DIR, home_prefix(t, p))
+	return placed
 }

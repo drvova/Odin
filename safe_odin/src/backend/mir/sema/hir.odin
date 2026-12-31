@@ -43,39 +43,46 @@ Format :: struct {
 }
 
 Arg :: struct {
-	expr: ^Expr,
-	mode: Mode, // how the callee receives it; .None means `in` was left implicit
-	verb: u8,   // Print: the format verb, or 0
+	expr:   Expr_Id,
+	mode:   Mode, // how the callee receives it; .None means `in` was left implicit
+	verb:   u8,   // Print: the format verb, or 0
 	format: Format,
-	span: Span,
+	span:   Span,
 }
 
+// An index into `Checker.exprs`. Zero is "no expression".
+Expr_Id :: distinct u32
+
+// Plain data: the checker hands expressions around by value, and `keep` gives one a place in the
+// table once another one is to refer to it. Nothing there changes any more.
 Expr :: struct {
 	kind:    Expr_Kind,
-	type:    ^Type,
+	type:    Type_Id,
 	span:    Span,
-	a, b, c: ^Expr,
-	list:    []^Expr,
-	args:    []Arg,
+	a, b, c: Expr_Id,
+	list:    List, // of `Checker.links`
+	args:    List, // of `Checker.args`
 	op:      Op,
 	index:   int,
-	keys:    []^Expr, // Aggregate of a map; `list` has the values
-	int_val: i128,
+	keys:    List, // Aggregate of a map: of `Checker.links`; `list` has the values
+	int_val: Wide,
 	flt_val: f64,
 	str_val: string,
 	flag:    bool, // Const_Bool: value; Print: stderr; Slice: exclusive
 	spaced:  bool, // Print: separate the arguments with spaces
-	local:   ^Local,
-	global:  ^Entity,
-	inst:    ^Proc_Inst,
+	local:   Local_Id,
+	global:  Entity_Id,
+	inst:    Inst_Id,
 	builtin: Builtin,
 }
 
 Ref_Kind :: enum { None, Shared, Mut }
 
+Local_Id :: distinct u32 // of `Checker.locals`; zero is none
+
 Local :: struct {
 	name:    string,
-	type:    ^Type,
+	type:    Type_Id,
 	span:    Span,
 	ref:     Ref_Kind, // the local is a borrow of a place of this type
 	mutable: bool,
@@ -89,50 +96,55 @@ Stmt_Kind :: enum {
 
 Case :: struct {
 	span:       Span,
-	values:     []Case_Value,
-	variants:   []int, // type switch; -1 is nil
-	binding:    ^Local,
+	values:     List, // of `Checker.case_values`
+	variants:   List, // type switch; of `Checker.numbers`; -1 is nil
+	binding:    Local_Id,
 	is_default: bool,
-	body:       []Stmt,
+	body:       List, // of `Checker.stmts`
 }
 
 Case_Value :: struct {
-	lo, hi:    ^Expr, // hi is nil for a single value
+	lo, hi:    Expr_Id, // hi is zero for a single value
 	inclusive: bool,
 }
 
+// Lists of statements are of `Checker.stmts`, lists of expressions of `Checker.links`.
 Stmt :: struct {
 	kind:     Stmt_Kind,
 	node:     Node_Id, // of a statement that can be left
 	span:     Span,
 	end:      Span,     // closing brace, where the scope's owners are dropped
-	local:    ^Local,   // Let, loop element
-	index:    ^Local,   // loop index, or the value of a map's entry
-	x, y:     ^Expr,
-	lhs, rhs: []^Expr,
+	local:    Local_Id, // Let, loop element
+	index:    Local_Id, // loop index, or the value of a map's entry
+	x, y:     Expr_Id,
+	lhs, rhs: List,
 	op:       Op,
-	init:     []Stmt, // Assign: takes the values from a call that returns several, once the targets are known
-	post:     []Stmt,
-	body:     []Stmt,
-	els:      []Stmt,
-	cases:    []Case,
+	init:     List, // Assign: takes the values from a call that returns several, once the targets are known
+	post:     List,
+	body:     List,
+	els:      List,
+	cases:    List, // of `Checker.cases`
 	target:   Node_Id,  // Break, Continue: the `node` they leave or go on with
 	exhaustive: bool,
 	inclusive:  bool,   // For_Range
 }
 
+Defaults :: enum { Unchecked, Checked, Bad }
+
+Inst_Id :: distinct u32 // of `Checker.insts`; zero is none
+
 Proc_Inst :: struct {
-	entity:     ^Entity,
-	pkg:        ^Package,
+	entity:     Entity_Id,
+	pkg:        Package_Id,
 	name:       string,
 	cname:      string,
-	type:       ^Type,
-	env:        map[string]^Type,
+	type:       Type_Id,
+	env:        List, // of `Checker.bindings`
 	lit:        tree.Proc_Lit,
-	outer:      ^Ctx,
-	params:     []^Local,
-	results:    []^Local, // named results
-	body:       []Stmt,
+	outer:      Ctx,
+	params:     List, // of `Checker.variables`
+	results:    List, // named results, likewise
+	body:       List, // of `Checker.stmts`
 	span:       Span,
 	end:        Span,
 	is_foreign: bool,
@@ -142,6 +154,6 @@ Proc_Inst :: struct {
 	generic:    bool,
 	depth:      int, // of nested generic instantiations that led here
 	checked:    bool,
-	defaults:   enum { Unchecked, Checked, Bad }, // the parameters' default values
-	deps:       [dynamic]^Proc_Inst, // generic instances the body uses
+	defaults:   Defaults, // the parameters' default values
+	deps:       [dynamic]Inst_Id, // generic instances the body uses
 }

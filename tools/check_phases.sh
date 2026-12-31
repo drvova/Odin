@@ -193,12 +193,13 @@ phase1_origin() {
 
 phase2() {
 	local T=tests/phase2_diagnostics d n rc
-	# Unit tests of the frontend and the diagnostic renderer, run by the host toolchain on stage 0's source.
+	# Unit tests of the frontend, the diagnostic renderer and the wide integers, run by the host toolchain on stage 0's source.
 	cp -R "$WORK/../stage0" "$WORK/unit_src"
 	cp tools/unit/frontend_test.odin "$WORK/unit_src/src/backend/mir/sema/tree/frontend/"
 	cp tools/unit/diag_test.odin "$WORK/unit_src/src/backend/mir/sema/tree/frontend/diag/"
-	for d in frontend frontend/diag; do
-		"$HOST_ODIN" test "$WORK/unit_src/src/backend/mir/sema/tree/$d" -collection:safe="$WORK/unit_src/std" -out:"$WORK/unit" -define:ODIN_TEST_LOG_LEVEL=warning >"$WORK/unit.log" 2>&1
+	cp tools/unit/wide_test.odin "$WORK/unit_src/src/backend/mir/sema/"
+	for d in . tree/frontend tree/frontend/diag; do
+		"$HOST_ODIN" test "$WORK/unit_src/src/backend/mir/sema/$d" -collection:safe="$WORK/unit_src/std" -out:"$WORK/unit" -define:ODIN_TEST_LOG_LEVEL=warning >"$WORK/unit.log" 2>&1
 		rc=$?
 		want "unit tests: $d ($(grep -o 'Finished [0-9]* tests' "$WORK/unit.log"))" "$WORK/unit.log" test $rc = 0
 	done
@@ -402,7 +403,7 @@ phase6() {
 	run greedy check --no-cache "$T/greedy"
 	want "a program may import std:strings where std:mem may not" "$WORK/greedy.err" passes greedy
 	mkdir "$T/other"; cp -R safe_odin/src "$T/other/src"; cp "$T/greedy/mem.odin" "$T/other/src/library/mem/mem.odin"
-	stage0 "$T/other/src" "$T/other/stage0" "$T/other/odin" >"$WORK/log" 2>&1
+	cp safe_odin/odin.toml "$T/other/"; run other build --no-cache -o "$T/other/odin" "$T/other"
 	printf 'package main\n\nimport "std:mem"\n\nmain :: proc() { mem.hash(nil) }\n' >"$T/other/main.odin"; mkdir "$T/uses_mem"; mv "$T/other/main.odin" "$T/uses_mem/"
 	( ODIN="$T/other/odin"; run sibling check --no-cache "$T/uses_mem" )
 	want "std: packages cannot see one another" "$WORK/sibling.err" rejects sibling E0101
@@ -429,42 +430,30 @@ phase6() {
 	run namesake run --no-cache "$T/std:strings"
 	want "a program may be called std:strings" "$WORK/namesake.err" test "$(cat "$WORK/namesake.out")" = "2 -7"
 
-	# Not self-hosting yet, but the compiler must read its own source without crashing, and find its tree in order.
+	# The compiler is a Safe Odin program like any other. tools/bootstrap.sh has built the stages; what
+	# it found is looked at once more here, for the compiler under test and so that it cannot be vacuous.
 	run own check --no-cache safe_odin
-	want "the compiler's own source gets diagnostics, not a crash" "$WORK/own.err" test "$(rc own) $(grep -cE '^error: aborting due to [0-9]+ previous errors$' "$WORK/own.err")" = "1 1"
-	want "none of them about its tree" "$WORK/own.err" test "$(grep -c '^error\[E0101' "$WORK/own.err")" = 0
-	# A count is worth nothing unless every package was looked at.
+	want "self-host errors: $(grep -c '^error' "$WORK/own.err"), and none are allowed" "$WORK/own.err" passes own
 	run own_tree check --tree-only safe_odin
-	covered "$WORK/own_tree.err" "$WORK/own.err" >"$WORK/own.missed"
-	want "every package of it was checked" "$WORK/own.missed" test ! -s "$WORK/own.missed" -a "$(grep -c '^ *Checking odin' "$WORK/own.err")" -ge 10
-	# The ratchet: what stands between the compiler and compiling itself may only become less.
-	# UPDATE_SELFHOST=1 lowers the mark to what is left now, and never raises it.
-	selfhost_count "$WORK/own.err" >"$WORK/own.count"
-	complete "$(rc own)" "$(rc own_tree)" "$WORK/own.err" "$WORK/own.count" "$WORK/own.missed" || : >"$WORK/own.count"
-	local now mark; now=$(total "$WORK/own.count") mark=$(total tools/selfhost.txt)
-	if [ -n "${UPDATE_SELFHOST:-}" ] && ratchet "$now" "$mark"; then cp "$WORK/own.count" tools/selfhost.txt; mark=$now; fi
-	diff tools/selfhost.txt "$WORK/own.count" >"$WORK/log"
-	want "self-host errors: $now, not above the mark of $mark" "$WORK/log" ratchet "$now" "$mark"
-	head -n 3000 "$WORK/own.err" >"$WORK/cut.err"; selfhost_count "$WORK/cut.err" >"$WORK/cut.count"
-	want "nor does half a run count" /dev/null test "$(complete 139 0 "$WORK/own.err" "$WORK/own.count" /dev/null; echo $?) $(complete 1 0 "$WORK/cut.err" "$WORK/cut.count" /dev/null; echo $?) $(complete 1 0 "$WORK/own.err" "$WORK/own.count" /dev/null; echo $?)" = "1 1 0"
-	want "a ratchet that is off by one says so" /dev/null test "$(ratchet 5 5; echo $?) $(ratchet 6 5; echo $?) $(ratchet '' 5; echo $?) $(ratchet 0 5; echo $?)" = "0 1 1 0"
-	[ "${now:-0}" -ge "${mark:-0}" ] || echo "  note  fewer self-host errors than the mark: run UPDATE_SELFHOST=1 tools/check.sh 6"
+	want "every package of the compiler was checked" "$WORK/own.err" test \
+		"$(awk '$1=="Resolved"{print $2}' "$WORK/own_tree.err" | sort)" = "$(awk '$1=="Checking"{print $2}' "$WORK/own.err" | sort)" -a "$(grep -c '^ *Checking odin' "$WORK/own.err")" -ge 10
+	local up; up=$(dirname "$WORK")
+	want "stage 0 accepted the same source" "$up/check.log" test "$(grep -c '^error' "$up/check.log") $(grep -c '^ *Checking odin' "$up/check.log")" = "0 $(grep -c '^ *Checking odin' "$WORK/own.err")"
+	for n in 2 3; do want "odin$((n-1)) emits the C23 that odin$((n-2)) does, to the byte" "$up/build$n.log" diff -rq "$up/c1" "$up/c$n"; done
+	want "which is that of the whole compiler" /dev/null test "$(grep -c '^static .*odin__odin__backend.*{$' "$up/c3/odin.c")" -gt 500
+	want "odin2 and odin3 are the same executable, and odin2 is the compiler under test" /dev/null eval 'cmp "$up/odin2" "$up/odin3" && cmp "$up/odin2" "$ODIN"'
+	grep -rnE '(^|[^_`[:alnum:]])unsafe *\{|^import .*"(core|base|vendor):|^foreign ' safe_odin/src --include='*.odin' | grep -v '^safe_odin/src/library/' >"$WORK/log"
+	want "the compiler needs no unsafe block and nothing of core:" "$WORK/log" test ! -s "$WORK/log" -a -n "$(grep -rlE 'unsafe *\{' $L)"
+	mkdir "$T/own"; cp -R safe_odin/src safe_odin/odin.toml "$T/own/"
+	printf '\nbroken :: proc() -> int {\n\ta := make([dynamic]int, 1)\n\tb := a\n\treturn len(a) + len(b)\n}\n' >>"$T/own/src/driver.odin"
+	run own_broken check --no-cache "$T/own"
+	want "a mistake in the compiler's source is noticed" "$WORK/own_broken.err" rejects own_broken E0382
+	for d in $L/*/*; do grep -qF "#load(\"${d#safe_odin/src/}\", string)" safe_odin/src/library.odin || echo "$d"; done >"$WORK/log"
+	want "every source of std: travels in the compiler" "$WORK/log" test ! -s "$WORK/log"
 
 	run clean cache clean
 	want "cache clean removes the entries" "$WORK/clean.err" test ! -d "$ODIN_CACHE_DIR/build"
 }
-
-# The packages that `check --tree-only` found, but that were not checked after all.
-covered() { comm -23 <(awk '$1=="Resolved"{print $2}' "$1" | sort -u) <(awk '$1=="Checking"{print $2}' "$2" | sort -u); }
-# The number of errors in a compiler's output, then the same by code, most frequent first.
-selfhost_count() {
-	echo "total $(grep -c '^error\[E[0-9]*\]' "$1")"
-	grep -o '^error\[E[0-9]*\]' "$1" | tr -d '[]' | sed 's/^error//' | sort | uniq -c | sort -k1,1nr -k2 | awk '{print $2, $1}'
-}
-# Whether a count is that of a whole run: the compiler ended by itself, saw every package, and counted the same.
-complete() { [ "$1 $2" = "1 0" ] && [ ! -s "$5" ] && [ "$(grep -c '^ *Checking odin' "$3")" -ge 10 ] && grep -q "^error: aborting due to $(total "$4") previous errors$" "$3"; }
-total() { awk '$1=="total"{print $2}' "$1"; }
-ratchet() { [ -n "$1" ] && [ -n "$2" ] && [ "$1" -le "$2" ]; }
 
 # Backend parity: every program of phase 5, built from the same C23 by FTLC and by each other C
 # compiler around, does the same. Debug builds run under the address and undefined behaviour
@@ -476,6 +465,12 @@ phase7() {
 	cp -R tests/phase5_codegen "$T"
 	run warm build "$T/E01_tree"; run shared build -v --backend=cc "$T/E01_tree"
 	want "backends share the cached C23" "$WORK/shared.err" test "$(rc shared) $(grep -c Fresh "$WORK/shared.err") $(grep -c Compiling "$WORK/shared.err")" = "0 $(grep -c Compiling "$WORK/warm.err") 0"
+	# The compiler itself is the largest program there is: as built by another C compiler, with every check there is.
+	mkdir "$WORK/own"; cp -R safe_odin/src safe_odin/odin.toml "$WORK/own/"
+	for cc in $ccs; do
+		cp -R "$WORK/own" "$WORK/own_$cc"
+		{ run "own_$cc" build --no-cache --backend=$cc -o "$WORK/odin_$cc" "$WORK/own_$cc"; ( ODIN="$WORK/odin_$cc"; run "by_$cc" check --no-cache "$WORK/own" ); } &
+	done
 	for d in "$T"/E*/ "$T"/runs/*/; do
 		n=$(basename "$d"); d=${d%/}
 		pool parity "$d" "$n" ftlc debug; pool parity "$d" "$n" ftlc release
@@ -489,6 +484,7 @@ phase7() {
 		[ -e "$WORK/${n}_${cc}_$mode.rc" ] || continue
 		want "$n: $cc $mode does what ftlc does" "$WORK/${n}_${cc}_$mode.err" agree "${n}_ftlc_$mode" "${n}_${cc}_$mode"
 	done; done; done
+	for cc in $ccs; do want "a compiler built by $cc with its sanitizers accepts the compiler" "$WORK/by_$cc.err" test "$(rc "own_$cc") $(rc "by_$cc") $(grep -c 'Checking' "$WORK/by_$cc.err")" = "0 0 $(awk '$1=="Checking"' "$WORK/../check.log" | wc -l | tr -d ' ')"; done
 	# What the driver does when the machine is not as well equipped.
 	mkdir "$WORK/none" "$WORK/weak"
 	( PATH="$WORK/none"; unset CC FTLC; run no_ftlc build --backend=ftlc "$T/E01_tree"; run no_cc build --backend=cc "$T/E01_tree"; run no_clang build --backend=clang "$T/E01_tree" ) 2>/dev/null

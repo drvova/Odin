@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Phase gates for the Safe Odin compiler in safe_odin/.
+# Phase gates for the Safe Odin compiler in safe_odin/, which is built with itself first.
 #
 #   tools/check.sh            run every gate
 #   tools/check.sh 1 4        run only the named gates
@@ -46,20 +46,8 @@ snapshot() {
 }
 passes()  { [ "$(rc "$1")" = 0 ] && ! grep -q '^error' "$WORK/$1.err"; }
 
-# stage0 <source> <scratch directory> <executable>: the compiler's source is Safe Odin; tools/bootstrap
-# writes it as stock Odin, which the host can build.
-stage0() {
-	mkdir -p "$2" &&
-	"$HOST_ODIN" build tools/bootstrap -out:"$2/bootstrap" -vet -o:minimal &&
-	"$2/bootstrap" "$1" "$2" tools/bootstrap &&
-	"$HOST_ODIN" build "$2/src" -collection:safe="$2/std" -out:"$3" -vet -o:minimal
-}
-
-build_compiler() {
-	[ -n "$HOST_ODIN" ] || { echo "check.sh: no host odin; run ./build_odin.sh release first"; exit 2; }
-	mkdir -p safe_odin/build
-	stage0 safe_odin/src "$WORK/stage0" "$ODIN" || { echo "check.sh: the compiler does not build"; exit 1; }
-}
+# The compiler under test is the one that a compiler built by itself has built; see tools/bootstrap.sh.
+build_compiler() { HOST_ODIN="$HOST_ODIN" OUT="$WORK" tools/bootstrap.sh --backend=ftlc || { echo "check.sh: the compiler does not build itself"; exit 1; }; }
 
 source "$ROOT/tools/check_phases.sh"
 
@@ -72,6 +60,8 @@ run_phase() {
 	echo "$PASS $FAIL" >"$WORK.count"
 }
 
+[ -n "$HOST_ODIN" ] || { echo "check.sh: no host odin; run ./build_odin.sh release first"; exit 2; }
+[ -n "$FTLC" ] || { echo "check.sh: no ftlc; tools/check_native.sh does without"; exit 2; }
 build_compiler
 PHASES=${ARGS:-1 2 3 4 5 6 7 8}
 for phase in $PHASES; do

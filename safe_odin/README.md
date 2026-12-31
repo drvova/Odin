@@ -1,17 +1,17 @@
 # Safe Odin
 
-An all-in-one compiler and package manager for a memory-safe subset of Odin, written in Odin.
+An all-in-one compiler and package manager for a memory-safe subset of Odin, written in that subset. It compiles itself.
 It builds native executables through C23: with [FTLC](https://github.com/rysana-os/ftlc) on x86-64 Linux, which needs no
 external linker, and with the system's Clang or GCC everywhere else.
 
 ```
 ./build_odin.sh release                                    # host compiler, once
-tools/check.sh 1                                           # Safe Odin, into safe_odin/build/odin
+tools/bootstrap.sh                                         # Safe Odin, into safe_odin/build/odin
 safe_odin/build/odin new hello && safe_odin/build/odin run hello
 tools/check.sh                                             # all eight gates
 ```
 
-`ftlc` must be on `PATH` or named by `$FTLC`; `--backend=cc|clang|gcc` does without it. `odin --help` lists the commands.
+`ftlc` must be on `PATH` or named by `$FTLC`; `--backend=cc|clang|gcc` does without it, also as an argument of `tools/bootstrap.sh`. `odin --help` lists the commands.
 
 ## Rules
 
@@ -47,6 +47,8 @@ and exit code 101. Signed arithmetic wraps; `INT_MIN / -1` panics; shifts by the
 **Text.** `String` owns its bytes and is freed with its scope. `string` is a view of text somewhere else, checked like any other borrow, and passing a `String` where
 a `string` is expected lends it at no cost. `clone(s)` and `String(s)` copy; a literal is copied where a `String` is expected, and nothing else is copied unasked.
 `String(sink bytes)` and `strings.finish(sink b)` turn a buffer into text without copying. `append` adds to a `String`; its bytes cannot be changed in place.
+
+`#load("file", string)` is a constant with the text of a file, which has to lie inside the package's directory (E0101). It has no other form yet.
 
 Two rules are stricter than Odin's: names are ASCII, and two statements on one line need a `;` between them.
 
@@ -109,6 +111,9 @@ src/                    commands; wires the three subtrees below
   becomes an `Unsupported` node and an E0658. After a syntax error the parser goes on with the next statement.
 - **Maps** keep their entries in one array in the order of insertion, next to an index of open addressing. All maps share the code that grows and probes; hashing
   and comparing keys is generated for each type.
+- **Types, entities, procedures and MIR** live in flat tables as well, and are named by ids (`Type_Id`, `Inst_Id`, ..., all `distinct u32`) whose zero means none.
+  What a run of the compiler knows is in structs that are handed down as `in` or `inout`. The compiler has no raw pointer, no global variable and no `unsafe` block;
+  those are left to `std:fs`, `std:os`, `std:strings`, `std:fmt` and `std:mem`.
 - **MIR** (`check --dump-mir`). Drops are explicit on every exit. Where paths disagree on whether a value was moved, the
   drop sits on the edge, so there are no run-time drop flags.
 - **C23.** One file per program, assembled from per-package fragments; locals are zeroed, signed arithmetic goes through unsigned, reinterpretation uses `memcpy`.
@@ -125,15 +130,19 @@ src/                    commands; wires the three subtrees below
 
 ## Gates
 
-`tools/check.sh` builds the compiler and runs, side by side:
+`tools/check.sh` lets the compiler build itself, takes the result, `odin2`, as the compiler under test, and runs:
 
 | | |
 |---|---|
 | 1-4 | Fixtures: the tree rule, diagnostics, types, memory safety. Each has to fail with exactly its code, or pass; M01-M08 are compared to the letter |
 | 5 | Programs built with FTLC, debug and release, with UBSan and a leak count at exit |
-| 6 | The cache, the packages of `std:`, and the self-host ratchet |
-| 7 | The programs of 5 with Clang and GCC under ASan and UBSan, compared with FTLC |
+| 6 | The cache, the packages of `std:`, and self-hosting: no error in the compiler's source, the same C23 from every stage |
+| 7 | The programs of 5 with Clang and GCC under ASan and UBSan, compared with FTLC; the compiler built by both, checking itself |
 | 8 | 500 seeded mutants of all fixtures: no compiler crash, and every accepted mutant runs clean under ASan and UBSan. `--extended-fuzz` makes it 15,000 |
+
+845 checks in all. `tools/check_native.sh` is for machines without FTLC: it bootstraps with `--backend=cc` and runs the fixtures of 3 and 4 and the programs of 5.
+`tools/check_windows.sh` cross-compiles for Windows with MinGW and runs the results under Wine, the compiler included. `.github/workflows/safe-odin.yml` runs the first
+on x86-64 Linux, and the second on arm64 Linux, macOS and Windows.
 
 ## Limits
 
@@ -146,28 +155,36 @@ not numbers. Structs cannot declare lifetimes; a struct that holds a slice is ch
 - Checking time grows faster than linearly with the number of simultaneous borrows: about 15 seconds for one procedure with 1,400 of them.
 - One value takes at most 4 GiB, one in a map at most 16 MiB.
 - Stack overflow ends in the operating system's signal, not a panic message.
-- **Platforms.** Everything is tested on x86-64 Linux. Generated programs were also run as arm64 Linux binaries under QEMU. For Windows,
-  `tools/check_windows.sh` builds some of the tests with MinGW and runs them under Wine, not on Windows itself. The compiler was only type-checked for
-  macOS, Windows and arm64. On Windows `std:os` refuses to run batch files.
+- **Platforms.** All gates run on x86-64 Linux. On arm64 Linux, macOS and Windows it is those of `tools/check_native.sh`, without the sanitizers' parity runs and the fuzzer.
+  On Windows it takes MinGW's GCC or Clang for the generated C, not MSVC, and `std:os` refuses to run batch files.
 - FTLC 0.5.9 has one fixed target per binary, so there is no cross-compilation option.
 - FTLC reports undefined behaviour on standard error but keeps exit code 0, so the gates search for `runtime error`.
 - FTLC does not bind `__asm__` labels to libc symbols, so foreign calls go through generated files, `<package>.foreign.c` and one for each vendored source.
 
-## Towards self-hosting
+## Self-hosting
 
-The compiler is being rewritten in the language it compiles, from the leaves of its tree upwards. The packages `frontend`, `diag`, `syntax`, `pkgman` and `cache` are
-done; the rest is still stock Odin. Until all of it is done, a stock `odin` builds it in two steps, which `tools/check.sh` does:
+`tools/bootstrap.sh` does these steps and compares the C23 of the stages. By hand:
 
 ```
-odin build tools/bootstrap -out:bootstrap
-./bootstrap safe_odin/src stage0 tools/bootstrap                        # Safe Odin source in, stock Odin source out
-odin build stage0/src -collection:safe=stage0/std -out:safe_odin/build/odin
+# Stage 0: the source, written as stock Odin, compiled by a stock `odin`
+./odin build tools/bootstrap -out:translate
+./translate safe_odin/src stage0 tools/bootstrap
+./odin build stage0/src -collection:safe=stage0/std -out:odin0
+./odin0 check --no-cache safe_odin                                      # 0 errors
+
+# Stage 1: built by odin0            Stage 2: built by odin1
+./odin0 build --no-cache --release -o odin1 safe_odin && cp -R safe_odin/build/release c1
+./odin1 build --no-cache --release -o odin2 safe_odin && cp -R safe_odin/build/release c2
+./odin2 build --no-cache --release -o odin3 safe_odin && cp -R safe_odin/build/release c3
+diff -r c1 c2 && diff -r c2 c3 && cmp odin2 odin3                       # the fixed point
 ```
 
-`tools/bootstrap` turns `inout x: T` into `x: ^T` and `inout e` into `&e`, and leaves `in`, `sink` and `unsafe` out. It checks nothing, and what it builds frees nothing.
+`c1`, `c2` and `c3` are what `odin0`, `odin1` and `odin2` emit for the compiler. The gates allow no difference between them and no error in the source.
 
-`safe_odin/build/odin check safe_odin` accepts the compiler's package tree and then reports 5,203 errors. `tools/selfhost.txt` records that number by category, and
-gate 6 fails if it rises or if a package was left out; `UPDATE_SELFHOST=1 tools/check.sh 6` records a lower number, never a higher one.
+`tools/bootstrap` turns `inout x: T` into `x: ^T` and `inout e` into `&e`, leaves `in`, `sink` and `unsafe` out, and replaces `std:fmt`. It checks nothing, and what it builds
+frees nothing, so `odin0` takes 1.2 GB and 4.9 seconds to check the compiler. `odin2` takes 150 MB and 1.4 seconds. The source has to stay within what `tools/bootstrap` can translate.
+
+Errors that the compiler found in its own source, on the way here:
 
 | | Errors |
 |---|---|
@@ -178,6 +195,4 @@ gate 6 fails if it rises or if a package was left out; `UPDATE_SELFHOST=1 tools/
 | With statements as values that name each other by syntax node | 5,239 |
 | With `map` and `String`, which uncover what an E0658 for every map had hidden | 5,672 |
 | With the parser, diagnostics, package manager and cache in Safe Odin | 5,203 |
-
-What is left are the packages that hold types, entities, HIR and MIR: raw pointers (E0133) and what follows from them (E0282), globals (E0277),
-and a few features that have to be written differently, such as `context`, spreading and `i128`.
+| With types, HIR, MIR and the backends in flat tables, and no globals | 0 |

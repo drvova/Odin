@@ -1,0 +1,5 @@
+check app
+E0101
+`#load` escapes package `app.a`: `../b/secret.txt`
+ --> app/a/a.odin:2:11
+must lie inside the package's directory

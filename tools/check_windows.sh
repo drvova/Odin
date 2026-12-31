@@ -2,6 +2,7 @@
 # Builds test programs for Windows with MinGW and really runs them, under Wine.
 #
 #   tools/check_windows.sh [compiler]     the Safe Odin compiler, safe_odin/build/odin by default
+#   TESTS="E22_files" TESTS_ONLY=1        some of the programs, and not the compiler itself
 #
 # UPDATE=1 rewrites what the programs in tests/phase5_windows are expected to print.
 set -u
@@ -44,4 +45,19 @@ for n in $TESTS; do
 		else echo "  FAIL  $n: ${mode% *}, exit code $rc"; { cat "$t/log"; head -5 "$t/${mode% *}/err"; } | sed 's/^/        | /'; FAILED=1; fi
 	done
 done
+
+# The compiler itself, cross-compiled: under Wine it accepts its own source, and emits the C23 that it does here.
+# Only the wrappers of vendored C differ, which name the directory of the cache.
+if [ -z "${TESTS_ONLY:-}" ]; then
+	t=$WORK/tests/compiler
+	mkdir "$t"; cp -R safe_odin/src safe_odin/odin.toml "$t/"
+	{ "$ODIN" build --no-cache --release --backend=gcc -o "$t/here" "$t" && mv "$t/build" "$t/build_here" &&
+		CC=$GCC "$ODIN" build --no-cache --release --backend=cc -o "$t/odin.exe" "$t"; } >"$t/log" 2>&1 || { echo "  FAIL  the compiler does not build for Windows"; sed 's/^/        | /' "$t/log"; exit 1; }
+	rm -rf "$t/build"
+	( cd "$t" && export ODIN_CACHE_DIR="Z:$t/cache" && "$WINE" odin.exe check --no-cache . >check.out 2>check.err; echo $? >check.rc; "$WINE" odin.exe build --no-cache --release --backend=cc -o none.exe . >build.log 2>&1 )
+	if [ "$(cat "$t/check.rc")" = 0 ] && [ "$(grep -c Checking "$t/check.err")" -ge 10 ]; then echo "  ok    odin.exe accepts the compiler, under Wine"
+	else echo "  FAIL  odin.exe check, exit code $(cat "$t/check.rc")"; head -40 "$t/check.err" | sed 's/^/        | /'; FAILED=1; fi
+	if cmp "$t/build_here/release/odin.c" "$t/build/release/odin.c" >"$t/log" 2>&1; then echo "  ok    odin.exe emits the compiler's C23 as on Linux, to the byte"
+	else echo "  FAIL  odin.exe emits other C23"; cat "$t/log" "$t/build.log" | sed 's/^/        | /'; FAILED=1; fi
+fi
 exit $FAILED

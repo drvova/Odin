@@ -1,6 +1,7 @@
 package mir
 
-import "core:fmt"
+import "std:fmt"
+import "sema"
 
 Access_Kind :: enum { Read, Move, Borrow, Borrow_Mut, Raw, Write, Drop, Dead }
 
@@ -12,101 +13,123 @@ Access :: struct {
 }
 
 // Everything a statement does to places, in the order it happens.
-accesses_of :: proc(s: Stmt, out: ^[dynamic]Access) {
-	operand :: proc(o: Operand, out: ^[dynamic]Access) {
+accesses_of :: proc(body: Body, s: Stmt, inout out: [dynamic]Access) {
+	operand :: proc(o: Operand, inout out: [dynamic]Access) {
 		#partial switch o.kind {
-		case .Copy: append(out, Access{.Read, o.place, o.span, false})
-		case .Move: append(out, Access{.Move, o.place, o.span, false})
+		case .Copy: append(inout out, Access{.Read, o.place, o.span, false})
+		case .Move: append(inout out, Access{.Move, o.place, o.span, false})
 		}
 	}
-	clear(out)
+	clear(inout out)
 	switch s.kind {
 	case .Assign:
 		v := s.value
 		switch v.kind {
-		case .Use, .Unary, .Cast, .Transmute, .Wrap: operand(v.a, out)
-		case .Binary: operand(v.a, out); operand(v.b, out)
+		case .Use, .Unary, .Cast, .Transmute, .Wrap: operand(v.a, inout out)
+		case .Binary: operand(v.a, inout out); operand(v.b, inout out)
 		case .Slice:
-			if v.has_a { operand(v.a, out) }
-			if v.has_b { operand(v.b, out) }
-			append(out, Access{.Borrow_Mut if v.mut else .Borrow, v.place, s.span, false})
+			if v.has_a { operand(v.a, inout out) }
+			if v.has_b { operand(v.b, inout out) }
+			append(inout out, Access{.Borrow_Mut if v.mut else .Borrow, v.place, s.span, false})
 		case .Lookup:
-			operand(v.a, out)
-			append(out, Access{.Borrow_Mut if v.mut else .Borrow, v.place, s.span, false})
+			operand(v.a, inout out)
+			append(inout out, Access{.Borrow_Mut if v.mut else .Borrow, v.place, s.span, false})
 		case .Next:
-			operand(v.a, out)
-			append(out, Access{.Read, v.place, s.span, false})
-		case .Ref:            append(out, Access{.Borrow_Mut if v.mut else .Borrow, v.place, s.span, false})
-		case .Address:        append(out, Access{.Raw, v.place, s.span, false})
-		case .Len, .Cap, .Tag: append(out, Access{.Read, v.place, s.span, false})
-		case .Aggregate:      for o in v.ops { operand(o, out) }
+			operand(v.a, inout out)
+			append(inout out, Access{.Read, v.place, s.span, false})
+		case .Ref:            append(inout out, Access{.Borrow_Mut if v.mut else .Borrow, v.place, s.span, false})
+		case .Address:        append(inout out, Access{.Raw, v.place, s.span, false})
+		case .Len, .Cap, .Tag: append(inout out, Access{.Read, v.place, s.span, false})
+		case .Aggregate:      for i in 0..<int(v.ops.count) { operand(operand_at(body, v.ops, i), inout out) }
 		}
-		append(out, Access{.Write, s.place, s.span, false})
+		append(inout out, Access{.Write, s.place, s.span, false})
 	case .Call, .Builtin:
-		if s.kind == .Call { operand(s.callee, out) }
-		for o in s.args { operand(o, out) }
-		if s.has_place { append(out, Access{.Write, s.place, s.span, false}) }
+		if s.kind == .Call { operand(s.callee, inout out) }
+		for i in 0..<int(s.args.count) { operand(operand_at(body, s.args, i), inout out) }
+		if s.has_place { append(inout out, Access{.Write, s.place, s.span, false}) }
 	case .Bounds_Check:
-		operand(s.args[0], out)
+		operand(operand_at(body, s.args, 0), inout out)
 		// An array's length is part of its type. Everywhere else it is stored next to the elements, and
 		// checking it before lending an element is part of that borrow.
 		if s.fixed { return }
-		append(out, Access{.Borrow_Mut if s.lending else .Read, s.place, s.span, true})
-	case .Drop: append(out, Access{.Drop, s.place, s.span, false})
-	case .Dead: append(out, Access{.Dead, s.place, s.span, false})
+		append(inout out, Access{.Borrow_Mut if s.lending else .Read, s.place, s.span, true})
+	case .Drop: append(inout out, Access{.Drop, s.place, s.span, false})
+	case .Dead: append(inout out, Access{.Dead, s.place, s.span, false})
 	}
 }
 
-// Whether storage reached by `proj` belongs to something other than the place it starts from.
+// Whether the storage of `p` belongs to something other than the local or global it starts from.
 @(private)
-is_indirect :: proc(t: ^Type, proj: []Proj) -> bool {
-	t := t
-	for p in proj {
-		if p.kind == .Deref || p.kind == .Index && (t.kind == .Slice || t.kind == .Multi_Pointer || t.kind == .String) { return true }
-		t = project_type(t, p)
+is_indirect :: proc(c: Checker, body: Body, p: Place) -> bool { return leads_away(c, body, root_type(c, body, p), p.proj) }
+
+// Whether the path `proj` leaves the storage of the `start` it begins in.
+@(private)
+leads_away :: proc(c: Checker, body: Body, start: Type_Id, proj: List) -> bool {
+	t := start
+	for i in 0..<int(proj.count) {
+		p := body.projs[int(proj.first)+i]
+		if p.kind == .Deref { return true }
+		if p.kind == .Index {
+			#partial switch kind_of(c, t) {
+			case .Slice, .Multi_Pointer, .String: return true
+			}
+		}
+		t = project_type(c, t, p)
 	}
 	return false
 }
 
 @(private)
-root_type :: proc(body: ^Body, p: Place) -> ^Type { return body.locals[p.local].type if p.local != GLOBAL else p.global.type }
+root_type :: proc(c: Checker, body: Body, p: Place) -> Type_Id { return body.locals[p.local].type if p.local != GLOBAL else c.entities[p.global].type }
 
 @(private)
-analyze :: proc(sink: ^Sink, body: ^Body) {
-	before := error_count((sink)^)
+analyze :: proc(c: Checker, inout found: Sink, inout body: Body) {
 	reachable := reachable_blocks(body)
-	for b, i in body.blocks {
-		if reachable[i] && b.term.kind == .Missing_Return {
-			d := error(sink, "E0308", b.term.span, "missing `return` at the end of the procedure", "this point can be reached")
-			label(d, sink, body.inst.span, fmt.aprintf("must return `%s`", body.locals[RETURN].type.name))
+	for i in 0..<len(body.blocks) {
+		if reachable[i] && body.blocks[i].term.kind == .Missing_Return {
+			d := error(inout found, "E0308", body.blocks[i].term.span, "missing `return` at the end of the procedure", "this point can be reached")
+			label(d, inout found, c.insts[body.inst].span, fmt.aprintf("must return `%s`", type_name(c, body.locals[RETURN].type)))
 		}
 	}
-	check_moves(sink, body)
+	check_moves(c, inout found, inout body)
 	// Drops are placed by now, so the borrow checker sees every one of them. Without a valid
 	// placement its findings would only repeat the ownership errors.
-	if error_count((sink)^) == before { check_borrows(sink, body) }
+	if !has_news(c, found) { check_borrows(c, inout found, body) }
+}
+
+// Whether `found` has an error that was not reported before, for another instance of the same
+// generic body. The keys are those of `diag.error`.
+@(private)
+has_news :: proc(c: Checker, found: Sink) -> bool {
+	for d in found.items {
+		at := d.labels[0].span
+		key := fmt.aprintf("%s|%s|%d|%s", d.code, at.file, at.start, d.message)
+		if key not_in c.sink.seen { return true }
+	}
+	return false
 }
 
 // For messages: names as the user wrote them.
 @(private)
-describe :: proc(body: ^Body, p: Place) -> string {
+describe :: proc(c: Checker, body: Body, p: Place) -> String {
 	if p.local != GLOBAL && body.locals[p.local].name == "" { return "temporary value" }
-	s := body.locals[p.local].name if p.local != GLOBAL else p.global.name
-	t := root_type(body, p)
-	for proj in p.proj {
+	s := fmt.aprint(body.locals[p.local].name if p.local != GLOBAL else c.entities[p.global].name)
+	t := root_type(c, body, p)
+	for i in 0..<int(p.proj.count) {
+		proj := proj_at(body, p, i)
 		switch proj.kind {
-		case .Deref:   if t.kind != .Ref { s = fmt.aprintf("%s^", s) }
-		case .Field:   s = fmt.aprintf("%s.%s", s, t.fields[proj.index].name)
+		case .Deref:   if kind_of(c, t) != .Ref { s = fmt.aprintf("%s^", s) }
+		case .Field:   s = fmt.aprintf("%s.%s", s, sema.field_of(c.types, t, proj.index).name)
 		case .Index, .Key, .Value: s = fmt.aprintf("%s[_]", s)
-		case .Payload: s = fmt.aprintf("%s.(%s)", s, t.variants[proj.index].name)
+		case .Payload: s = fmt.aprintf("%s.(%s)", s, type_name(c, sema.variant_of(c.types, t, proj.index)))
 		}
-		t = project_type(t, proj)
+		t = project_type(c, t, proj)
 	}
 	return fmt.aprintf("`%s`", s)
 }
 
 @(private)
-declared :: proc(body: ^Body, p: Place) -> Span {
-	if p.local == GLOBAL { return p.global.span }
-	return body.locals[p.local].span if body.locals[p.local].name != "" else {}
+declared :: proc(c: Checker, body: Body, p: Place) -> Span {
+	if p.local == GLOBAL { return c.entities[p.global].span }
+	return body.locals[p.local].span if body.locals[p.local].name != "" else Span{}
 }

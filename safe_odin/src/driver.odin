@@ -2,138 +2,131 @@ package main
 
 import "backend"
 import "cache"
-import "core:fmt"
-import "core:os"
-import "core:strings"
 import "pkgman"
+import "std:fmt"
+import "std:fs"
+import "std:os"
+import "std:strings"
 
-Session :: struct {
-	sink:     ^backend.Sink,
-	packages: ^Packages,
-	dir:      string,
-	opt:      Options,
+make_sink :: proc() -> backend.Sink {
+	plain, _ := os.get_env("NO_COLOR")
+	return backend.Sink{color = os.is_terminal(2) && plain == ""}
 }
 
-open_session :: proc(dir: string, opt: Options) -> (s: ^Session, ok: bool) {
-	s = new(Session)
-	s.sink = new(backend.Sink)
-	s.sink.color = os.is_tty(os.stderr) && os.get_env("NO_COLOR", context.allocator) == ""
-	s.dir, s.opt = dir, opt
-	s.packages, ok = open_packages(s.sink, dir, dir)
-	if !ok { finish(s) }
-	return
-}
-
-load_tree :: proc(s: ^Session) -> (^backend.Tree, bool) {
-	return backend.load_tree({
-		sink = s.sink, collections = s.opt.collections, root_display = backend.normalize(s.dir),
-		load_manifest = adapt_manifest, fetch = adapt_fetch, library = adapt_library, user = s.packages,
-	}, s.dir)
+load_tree :: proc(inout sink: backend.Sink, inout packages: Packages, dir: string, opt: Options) -> (tree: backend.Tree, ok: bool) {
+	hooks := backend.Hooks(Packages){load_manifest = adapt_manifest, fetch = adapt_fetch, library = adapt_library}
+	return backend.load_tree(inout sink, inout packages, hooks, opt.collections, dir, strings.leak(backend.normalize(dir)))
 }
 
 // Prints whatever was reported and turns it into an exit code.
-finish :: proc(s: ^Session) -> int {
-	if backend.error_count(s.sink^) == 0 { return 0 }
-	fmt.eprint(backend.render_all(s.sink^))
+finish :: proc(sink: backend.Sink) -> int {
+	if backend.error_count(sink) == 0 { return 0 }
+	fmt.eprint(backend.render_all(sink))
 	return 1
 }
 
 compile :: proc(command, dir: string, opt: Options) -> int {
-	s, ok := open_session(dir, opt)
-	if !ok { return 1 }
-	tree, tree_ok := load_tree(s)
-	if !tree_ok { return max(finish(s), 1) }
-	if len(s.packages.used) > 0 || len(s.packages.lock) > 0 {
-		if !pkgman.save_lock(dir, locked_after(s.packages, tree)) { return fail("cannot write odin.lock") }
+	sink := make_sink()
+	packages, opened := open_packages(inout sink, dir, dir)
+	if !opened { return max(finish(sink), 1) }
+	tree, loaded := load_tree(inout sink, inout packages, dir, opt)
+	if !loaded { return max(finish(sink), 1) }
+	if len(packages.used) > 0 || len(packages.lock) > 0 {
+		if !pkgman.save_lock(dir, locked_after(packages, tree)[:]) { return fail("cannot write odin.lock") }
 	}
 	if opt.tree_only {
-		for p in tree.order { status("Resolved", backend.tree_path(p)) }
-		return finish(s)
+		for p in tree.order { status("Resolved", backend.tree_path(tree, p)) }
+		return finish(sink)
 	}
 	generator, _ := backend.find_backend(opt.backend)
-	checker := backend.make_checker(s.sink, !opt.release)
+	c := backend.make_checker(sink sink, sink tree, !opt.release)
 	units: [dynamic]backend.Unit
-	entries := open_cache(generator.language, opt)
-	for p in tree.order {
-		key := cache_key(&entries, p)
+	entries := open_cache(generator.language, opt, len(c.tree.packages))
+	for i in 0..<len(c.tree.order) {
+		p := c.tree.order[i]
+		path := backend.tree_path(c.tree, p)
+		key := cache_key(inout entries, c.tree, p)
 		if command == "check" {
-			if text, hit := cached(&entries, key, "mir"); hit {
-				status("Fresh", backend.tree_path(p))
-				if opt.dump_mir { fmt.print(backend.place_text(p, text)) }
+			text, hit := cached(entries, key, "mir")
+			if hit {
+				status("Fresh", path)
+				if opt.dump_mir { fmt.print(backend.place_text(c.tree, p, text)) }
 				continue
 			}
-		} else if text, hit := cached(&entries, key, "c23"); hit {
-			if fragment, valid := backend.read_fragment(text); valid {
-				status("Fresh", backend.tree_path(p))
-				append(&units, backend.Unit{p, fragment})
-				continue
+		} else {
+			text, hit := cached(entries, key, "c23")
+			if hit {
+				fragment, valid := backend.read_fragment(text)
+				if valid {
+					status("Fresh", path)
+					append(inout units, backend.Unit{p, fragment})
+					continue
+				}
 			}
 		}
-		status("Checking" if command == "check" else "Compiling", backend.tree_path(p))
-		errors := backend.error_count(s.sink^)
-		info := backend.check_package(checker, p)
+		status("Checking" if command == "check" else "Compiling", path)
+		errors := backend.error_count(c.sink)
+		backend.check_package(inout c, p)
 		if opt.dump_symbols {
-			for i in info.insts { fmt.println(i.link_name if i.is_foreign else i.cname) }
+			for inst in c.infos[p].insts { fmt.println(c.insts[inst].link_name if c.insts[inst].is_foreign else c.insts[inst].cname) }
 		}
-		if backend.error_count(s.sink^) > errors { continue }
-		module := backend.build_module(checker, info)
-		if backend.error_count(s.sink^) > errors { continue } // its arena holds the diagnostics
-		mir := backend.dump_mir(module)
+		if backend.error_count(c.sink) > errors { continue }
+		module := backend.build_module(inout c, p)
+		if backend.error_count(c.sink) > errors { continue }
+		mir := backend.dump_mir(c, module)
 		if opt.dump_mir { fmt.print(mir) }
-		remember(&entries, key, "mir", backend.unplace_text(p, mir))
+		remember(entries, key, "mir", backend.unplace_text(c.tree, p, mir))
 		if command != "check" {
-			fragment := generator.lower(s.sink, module)
-			remember(&entries, key, "c23", backend.write_fragment(fragment))
-			append(&units, backend.Unit{p, fragment})
+			fragment := generator.lower(c, module)
+			remember(entries, key, "c23", backend.write_fragment(fragment))
+			append(inout units, backend.Unit{p, fragment})
 		}
-		backend.destroy_module(module)
 	}
-	if code := finish(s); code != 0 || command == "check" { return code }
+	code := finish(c.sink)
+	if code != 0 || command == "check" { return code }
 
-	mode := "release" if opt.release else "debug"
-	name := tree.root.path[0]
-	program := backend.Program{units = units[:], test = opt.test, release = opt.release, name = name, verbose = opt.verbose, compiler = generator.compiler}
-	program.dir = fmt.aprintf("%s/build/%s", tree.root.home, mode)
-	if opt.test { program.dir = fmt.aprintf("%s/test", program.dir) }
-	if err := os.make_directory_all(program.dir); err != nil && err != .Exist { return fail(fmt.tprintf("cannot create `%s`", program.dir)) }
-	program.output = opt.out if opt.out != "" else fmt.aprintf("%s/%s%s", program.dir, name, ".exe" if ODIN_OS == .Windows else "")
-	if err := generator.build(program); err != "" { return fail(err) }
-	status("Finished", program.output)
+	root := c.tree.root
+	name := c.tree.packages[root].path[0]
+	build := fmt.aprintf("%s/build/%s%s", c.tree.packages[root].home, "release" if opt.release else "debug", "/test" if opt.test else "")
+	made := fs.make_directory_all(build)
+	if made != .None && made != .Exists { return fail(fmt.aprintf("cannot create `%s`", build)) }
+	output := String(opt.out) if opt.out != "" else fmt.aprintf("%s/%s%s", build, name, ".exe" if ODIN_OS == .Windows else "")
+	program := backend.Program{units = units, test = opt.test, release = opt.release, dir = build, output = output, name = name, verbose = opt.verbose, compiler = generator.compiler}
+	err := generator.build(c, program)
+	if err != "" { return fail(err) }
+	status("Finished", output)
 	switch command {
-	case "run":  return execute(program.output, opt.program)
-	case "test": return run_tests(program.output)
+	case "run":  return execute(output, opt.program)
+	case "test": return run_tests(output)
 	}
 	return 0
 }
 
 // Runs a program on this process's own terminal and returns its exit code.
 execute :: proc(path: string, args: []string) -> int {
+	full, _ := fs.absolute(path)
 	command: [dynamic]string
-	full, _ := os.get_absolute_path(path, context.allocator)
-	append(&command, full)
-	append(&command, ..args)
-	process, err := os.process_start({command = command[:], stdin = os.stdin, stdout = os.stdout, stderr = os.stderr})
-	if err != nil { return fail(fmt.tprintf("cannot run `%s`", path)) }
-	state, wait_err := os.process_wait(process)
-	if wait_err != nil { return fail(fmt.tprintf("lost track of `%s`", path)) }
-	return state.exit_code
+	append(inout command, string(full))
+	for a in args { append(inout command, a) }
+	code, err := os.run(command[:])
+	return code if err == .None else fail(fmt.aprintf("cannot run `%s`", path))
 }
 
 run_tests :: proc(path: string) -> int {
-	full, _ := os.get_absolute_path(path, context.allocator)
-	_, list, _, err := os.process_exec({command = {full}}, context.allocator)
-	if err != nil { return fail(fmt.tprintf("cannot run `%s`", path)) }
-	names := strings.split_lines(strings.trim_space(string(list)))
-	if names[0] == "" { names = nil }
+	full, _ := fs.absolute(path)
+	list, err := os.run_split({full})
+	if err != .None { return fail(fmt.aprintf("cannot run `%s`", path)) }
+	names := strings.split_lines(strings.trim_space(list.out))
+	if names[0] == "" { pop(inout names) }
 	failed := 0
 	for name, i in names {
-		state, out, errs, run_err := os.process_exec({command = {full, fmt.aprintf("%d", i)}}, context.allocator)
-		if run_err == nil && state.exit_code == 0 && !strings.contains(string(errs), "runtime error:") {
+		result, run_err := os.run_split({full, fmt.aprintf("%d", i)})
+		if run_err == .None && result.code == 0 && !strings.contains(result.errors, "runtime error:") {
 			fmt.printfln("test %s ... ok", name)
 			continue
 		}
 		failed += 1
-		fmt.printfln("test %s ... FAILED\n%s%s", name, string(out), string(errs))
+		fmt.printfln("test %s ... FAILED\n%s%s", name, result.out, result.errors)
 	}
 	fmt.printfln("\ntest result: %s. %d passed; %d failed", "ok" if failed == 0 else "FAILED", len(names)-failed, failed)
 	return 0 if failed == 0 else 1
@@ -145,45 +138,47 @@ Entries :: struct {
 	root:     string,
 	compiler: string,
 	flags:    string,
-	keys:     map[^backend.Package]string,
+	keys:     [dynamic]string, // by Package_Id
 }
 
-open_cache :: proc(language: string, opt: Options) -> (e: Entries) {
+open_cache :: proc(language: string, opt: Options, packages: int) -> Entries {
 	// The symbol dump lists what was checked, so it has to be checked.
-	e.enabled = !opt.no_cache && !opt.dump_symbols
-	if !e.enabled { return }
-	e.root = pkgman.cache_root()
-	path, err := os.get_executable_path(context.allocator)
-	e.compiler = cache.file_digest(path) if err == nil else "unknown"
-	if e.compiler == "unknown" { e.enabled = false } // cannot tell outputs of different compilers apart
-	e.flags = fmt.aprintf("%s %s", language, "release" if opt.release else "debug")
-	return
+	if opt.no_cache || opt.dump_symbols { return Entries{} }
+	path, found := os.executable_path()
+	compiler := cache.file_digest(path) if found else String("unknown")
+	return Entries{
+		enabled  = compiler != "unknown", // cannot tell outputs of different compilers apart
+		root     = strings.leak(pkgman.cache_root()),
+		compiler = strings.leak(sink compiler),
+		flags    = strings.leak(fmt.aprintf("%s %s", language, "release" if opt.release else "debug")),
+		keys     = make([dynamic]string, packages),
+	}
 }
 
 // Children come first in the bottom-up order, so their keys are known.
-cache_key :: proc(e: ^Entries, p: ^backend.Package) -> string {
+cache_key :: proc(inout e: Entries, t: backend.Tree, p: backend.Package_Id) -> string {
 	if !e.enabled { return "" }
-	children := make([]cache.Child, len(p.children))
-	for c, i in p.children {
-		// Panic locations inside a child's generic procedures name its directory.
-		children[i] = {fmt.aprintf("%s %s", c.name, strings.trim_prefix(c.pkg.rel, p.rel)), e.keys[c.pkg]}
-	}
-	// The packages of `std:` are no children, but what they say matters just as much.
+	rel := t.packages[p].rel
+	names: [dynamic]String
+	// Panic locations inside a child's generic procedures name its directory.
+	for c in t.packages[p].children { append(inout names, fmt.aprintf("%s %s", c.name, strings.trim_prefix(t.packages[c.pkg].rel, rel))) }
 	all: [dynamic]cache.Child
-	append(&all, ..children)
-	for f in p.files {
-		for imp in p.imports[f] { if imp.pkg != nil && imp.pkg.library { append(&all, cache.Child{imp.pkg.rel, e.keys[imp.pkg]}) } }
+	for c, i in t.packages[p].children { append(inout all, cache.Child{names[i], e.keys[c.pkg]}) }
+	// The packages of `std:` are no children, but what they say matters just as much.
+	for f in t.packages[p].files {
+		for imp in t.imports[f] { if imp.pkg != 0 && t.packages[imp.pkg].library { append(inout all, cache.Child{t.packages[imp.pkg].rel, e.keys[imp.pkg]}) } }
 	}
-	layout := "src" if p.dir != p.home else "flat"
-	e.keys[p] = cache.key(e.compiler, fmt.aprintf("%v-%v", ODIN_OS, ODIN_ARCH), fmt.aprintf("%s %s", e.flags, layout), p.source_hash, all[:])
+	layout := "src" if t.packages[p].dir != t.packages[p].home else "flat"
+	key := cache.key(e.compiler, fmt.aprintf("%v-%v", ODIN_OS, ODIN_ARCH), fmt.aprintf("%s %s", e.flags, layout), t.packages[p].source_hash, all[:])
+	e.keys[p] = strings.leak(sink key)
 	return e.keys[p]
 }
 
-cached :: proc(e: ^Entries, key, kind: string) -> (text: string, hit: bool) {
-	if !e.enabled { return }
+cached :: proc(e: Entries, key, kind: string) -> (text: String, hit: bool) {
+	if !e.enabled { return String{}, false }
 	return cache.load(e.root, key, kind)
 }
 
-remember :: proc(e: ^Entries, key, kind, text: string) {
+remember :: proc(e: Entries, key, kind, text: string) {
 	if e.enabled { cache.store(e.root, key, kind, text) }
 }

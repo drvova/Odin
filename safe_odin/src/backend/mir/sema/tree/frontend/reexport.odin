@@ -13,6 +13,7 @@ error        :: diag.error
 label        :: diag.label
 help         :: diag.help
 note         :: diag.note
+absorb       :: diag.absorb
 error_count  :: diag.error_count
 render_all   :: diag.render_all
 locate       :: diag.locate
@@ -21,7 +22,7 @@ display_path :: diag.display_path
 // The syntax tree.
 Node_Id, List, Data, Op, op_text :: syntax.Node_Id, syntax.List, syntax.Data, syntax.Op, syntax.op_text
 Unsupported, Unsupported_Type :: syntax.Unsupported, syntax.Unsupported_Type
-Bad_Expr, Ident, Undef, Basic_Lit :: syntax.Bad_Expr, syntax.Ident, syntax.Undef, syntax.Basic_Lit
+Bad_Expr, Ident, Undef, Basic_Lit, Load_Expr :: syntax.Bad_Expr, syntax.Ident, syntax.Undef, syntax.Basic_Lit, syntax.Load_Expr
 Proc_Lit, Comp_Lit, Unary_Expr, Binary_Expr :: syntax.Proc_Lit, syntax.Comp_Lit, syntax.Unary_Expr, syntax.Binary_Expr
 Paren_Expr, Selector_Expr :: syntax.Paren_Expr, syntax.Selector_Expr
 Implicit_Selector_Expr, Index_Expr, Deref_Expr, Slice_Expr :: syntax.Implicit_Selector_Expr, syntax.Index_Expr, syntax.Deref_Expr, syntax.Slice_Expr

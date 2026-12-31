@@ -14,16 +14,16 @@ Span :: struct {
 
 Label :: struct {
 	span:    Span,
-	text:    String,
+	text:    string,
 	primary: bool,
 }
 
 Diagnostic :: struct {
 	code:    string,
-	message: String,
+	message: string,
 	labels:  [dynamic]Label,
-	notes:   [dynamic]String,
-	helps:   [dynamic]String,
+	notes:   [dynamic]string,
+	helps:   [dynamic]string,
 }
 
 Source :: struct {
@@ -35,10 +35,12 @@ Source :: struct {
 // Names one entry of `Sink.items`, counted from 1. Zero is a repetition that was not recorded.
 Diag_Id :: distinct u32
 
+// What it says is kept until the program ends, so it owns no text, and whoever holds a sink next to
+// text of its own cannot end up with a borrow into it.
 Sink :: struct {
 	sources: map[string]Source,
 	items:   [dynamic]Diagnostic,
-	seen:    map[String]bool,
+	seen:    map[string]bool,
 	color:   bool,
 }
 
@@ -57,27 +59,37 @@ add_source :: proc(inout s: Sink, path, display, text: string) {
 error :: proc(inout s: Sink, code: string, span: Span, sink message: String, sink label_text: String = "") -> Diag_Id {
 	key := fmt.aprintf("%s|%s|%d|%s", code, span.file, span.start, message)
 	if key in s.seen { return 0 }
-	s.seen[key] = true
-	d := Diagnostic{code = code, message = message}
-	append(inout d.labels, Label{span, label_text, true})
+	s.seen[strings.leak(sink key)] = true
+	d := Diagnostic{code = code, message = strings.leak(sink message)}
+	append(inout d.labels, Label{span, strings.leak(sink label_text), true})
 	append(inout s.items, sink d)
 	return Diag_Id(len(s.items))
 }
 
 // These come after the diagnostic they extend, so that it can be made in their first argument.
 label :: proc(d: Diag_Id, inout s: Sink, span: Span, sink text: String) -> Diag_Id {
-	if d != 0 && span.file != "" { append(inout s.items[d-1].labels, Label{span, text, false}) }
+	if d != 0 && span.file != "" { append(inout s.items[d-1].labels, Label{span, strings.leak(sink text), false}) }
 	return d
 }
 
 help :: proc(d: Diag_Id, inout s: Sink, sink text: String) -> Diag_Id {
-	if d != 0 { append(inout s.items[d-1].helps, sink text) }
+	if d != 0 { append(inout s.items[d-1].helps, strings.leak(sink text)) }
 	return d
 }
 
 note :: proc(d: Diag_Id, inout s: Sink, sink text: String) -> Diag_Id {
-	if d != 0 { append(inout s.items[d-1].notes, sink text) }
+	if d != 0 { append(inout s.items[d-1].notes, strings.leak(sink text)) }
 	return d
+}
+
+// Takes over what was reported to another sink about the same sources.
+absorb :: proc(inout s: Sink, sink more: Sink) {
+	for d in more.items {
+		key := fmt.aprintf("%s|%s|%d|%s", d.code, d.labels[0].span.file, d.labels[0].span.start, d.message)
+		if key in s.seen { continue }
+		s.seen[strings.leak(sink key)] = true
+		append(inout s.items, clone(d))
+	}
 }
 
 error_count :: proc(s: Sink) -> int { return len(s.items) }

@@ -10,7 +10,12 @@ help         :: mir.help
 error_count  :: mir.error_count
 render_all   :: mir.render_all
 Tree         :: mir.Tree
+List         :: mir.List
 Package      :: mir.Package
+Package_Id   :: mir.Package_Id
+File_Id      :: mir.File_Id
+Hooks        :: mir.Hooks
+Library_Source :: mir.Library_Source
 Manifest     :: mir.Manifest
 Dependency   :: mir.Dependency
 load_tree    :: mir.load_tree
@@ -22,7 +27,6 @@ check_package :: mir.check_package
 
 Module         :: mir.Module
 build_module   :: mir.build_module
-destroy_module :: mir.destroy_module
 dump_mir       :: mir.dump
 locate         :: mir.locate
 
@@ -35,6 +39,18 @@ Terminator      :: mir.Terminator
 Access          :: mir.Access
 Type            :: mir.Type
 Param           :: mir.Param
+Type_Id         :: mir.Type_Id
+Expr_Id         :: mir.Expr_Id
+Entity_Id       :: mir.Entity_Id
+Inst_Id         :: mir.Inst_Id
+Local_Id        :: mir.Local_Id
+Block_Id        :: mir.Block_Id
+Wide            :: mir.Wide
+kind_of         :: mir.kind_of
+type_name       :: mir.type_name
+proj_at         :: mir.proj_at
+operand_at      :: mir.operand_at
+target_at       :: mir.target_at
 Proc_Inst       :: mir.Proc_Inst
 RETURN          :: mir.RETURN
 GLOBAL          :: mir.GLOBAL
@@ -54,3 +70,13 @@ is_raw       :: mir.is_raw
 c_type_of    :: mir.c_type_of
 c_shared     :: mir.c_shared
 mount_path   :: mir.mount_path
+field_of     :: mir.field_of
+variant_of   :: mir.variant_of
+member_of    :: mir.member_of
+param_of     :: mir.param_of
+arg_at       :: mir.arg_at
+wide         :: mir.wide
+w_add        :: mir.w_add
+w_cmp        :: mir.w_cmp
+w_text       :: mir.w_text
+w_f64        :: mir.w_f64

@@ -5,7 +5,7 @@ import "std:strings"
 import "syntax"
 
 // Something that parses, but that Safe Odin does not support.
-Refusal :: struct { span: Span, what: String }
+Refusal :: struct { span: Span, what: string }
 
 File :: struct {
 	path:        string, // canonical path; the key of the file's diagnostic source
@@ -30,7 +30,7 @@ parse_file :: proc(inout sink: Sink, path, name, display, src: string) -> (file:
 	parsed := parse_tokens(sink tokens, src)
 	f.annotations = annotations
 	if f.for_host {
-		for x in parsed.problems { if x.kind == .Unsupported { append(inout f.refused, Refusal{Span{path, x.start, x.end}, clone(x.text)}) } }
+		for x in parsed.problems { if x.kind == .Unsupported { append(inout f.refused, Refusal{Span{path, x.start, x.end}, strings.leak(clone(x.text))}) } }
 		f.syntax = parsed.tree
 	}
 	report(inout sink, path, f.for_host, sink parsed.problems)

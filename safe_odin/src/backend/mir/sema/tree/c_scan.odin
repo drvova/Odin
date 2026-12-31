@@ -3,13 +3,11 @@
 // generated calls against the real declarations.
 package tree
 
-import "core:slice"
-import "core:strings"
+import "std:strings"
 
 C_Scan :: struct {
-	done:    bool,
 	procs:   map[string]int,    // functions with a body, and the C source they are in or first included from
-	shared:  map[string]bool,   // functions and variables with external linkage
+	shared:  map[string]bool,   // functions and variables with external linkage, unless they are macros too
 	types:   map[string]string, // struct tags and typedef names, and how C code writes them
 	macros:  map[string]bool,
 }
@@ -18,7 +16,7 @@ C_Scan :: struct {
 @(private)
 C_Token :: struct {
 	kind:       C_Kind,
-	text:       string,
+	text:       string, // lasts until the program ends
 	start, end: int, // in the source text
 }
 
@@ -26,114 +24,133 @@ C_Token :: struct {
 C_Kind :: enum { Word, String, Char, Header, System_Header, Mark, Directive, Directive_End }
 
 @(private)
-is_c_name :: proc(s: string) -> bool {
-	return s != "" && (s[0] == '_' || s[0] == '$' || s[0] >= 'a' && s[0] <= 'z' || s[0] >= 'A' && s[0] <= 'Z' || s[0] >= 0x80)
+is_c_letter :: proc(c: u8) -> bool { return c == '_' || c == '$' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= 0x80 }
+
+@(private)
+is_c_name :: proc(s: string) -> bool { return s != "" && is_c_letter(s[0]) }
+
+@(private="file")
+is_digit :: proc(c: u8) -> bool { return c >= '0' && c <= '9' }
+
+@(private="file")
+is_blank :: proc(c: u8) -> bool { return c == ' ' || c == '\t' || c == '\r' || c == '\v' || c == '\f' }
+
+@(private="file")
+Lexer :: struct {
+	text: string,         // the source without spliced line ends
+	from: [dynamic]int,   // where each byte of it came from
+	i:    int,
+	out:  [dynamic]C_Token,
 }
 
-// Translation phases 1 to 3 of C: lines are spliced and comments dropped before anything is looked
-// at. A directive is its `#`, the tokens after it, and an end mark. What `#if 0` hides is left out.
-@(private)
-c_tokens :: proc(source: string) -> []C_Token {
-	Lexer :: struct {
-		text:    []byte, // the source without spliced line ends
-		from:    []int,  // where each byte of it came from
-		i:       int,
-		out:     [dynamic]C_Token,
-	}
-	push :: proc(l: ^Lexer, kind: C_Kind, start: int, text: string) {
-		append(&l.out, C_Token{kind, text, l.from[start], l.from[l.i]})
-	}
-	until :: proc(l: ^Lexer, close: byte, escapes: bool) -> string {
-		start := l.i
-		for l.i < len(l.text) && l.text[l.i] != close && l.text[l.i] != '\n' { l.i += 2 if escapes && l.text[l.i] == '\\' else 1 }
-		l.i = min(l.i, len(l.text))
-		text := string(l.text[start:l.i])
-		if l.i < len(l.text) && l.text[l.i] == close { l.i += 1 }
-		return text
-	}
-	text: [dynamic]byte
+@(private="file")
+push :: proc(inout l: Lexer, kind: C_Kind, start: int, text: string) {
+	append(inout l.out, C_Token{kind, text, l.from[start], l.from[l.i]})
+}
+
+@(private="file")
+until :: proc(inout l: Lexer, close: u8, escapes: bool) -> string {
+	start := l.i
+	for l.i < len(l.text) && l.text[l.i] != close && l.text[l.i] != '\n' { l.i += 2 if escapes && l.text[l.i] == '\\' else 1 }
+	l.i = min(l.i, len(l.text))
+	text := l.text[start:l.i]
+	if l.i < len(l.text) && l.text[l.i] == close { l.i += 1 }
+	return text
+}
+
+@(private="file")
+splice :: proc(source: string) -> Lexer {
+	text: strings.Builder
 	from: [dynamic]int
 	for i := 3 if strings.has_prefix(source, "\uFEFF") else 0; i < len(source); i += 1 {
 		if source[i] == '\\' {
 			// Compilers let blanks stand between the backslash and the end of the line.
 			end := i+1
-			for end < len(source) && (source[end] == ' ' || source[end] == '\t' || source[end] == '\r' || source[end] == '\v' || source[end] == '\f') { end += 1 }
+			for end < len(source) && is_blank(source[end]) { end += 1 }
 			if end < len(source) && source[end] == '\n' { i = end; continue }
 		}
-		append(&text, source[i])
-		append(&from, i)
+		strings.write_byte(inout text, source[i])
+		append(inout from, i)
 	}
-	append(&from, len(source))
-	l := Lexer{text = text[:], from = from[:]}
+	append(inout from, len(source))
+	return Lexer{text = strings.leak(strings.finish(sink text)), from = from}
+}
+
+// Translation phases 1 to 3 of C: lines are spliced and comments dropped before anything is looked
+// at. A directive is its `#`, the tokens after it, and an end mark. What `#if 0` hides is left out.
+@(private)
+c_tokens :: proc(source: string) -> [dynamic]C_Token {
+	l := splice(source)
 	line_start, in_directive := true, false
 	hidden := 0 // depth of conditionals below an `#if 0`, itself included
 	directive := 0 // index of the directive being read
 	for {
-		c := l.text[l.i] if l.i < len(l.text) else '\n'
+		c := l.text[l.i] if l.i < len(l.text) else u8('\n')
+		after := l.text[l.i+1] if l.i+1 < len(l.text) else u8('\n')
 		start := l.i
 		switch {
 		case c == '\n':
 			if in_directive {
 				in_directive = false
-				words := l.out[directive+1:]
-				word := words[0].text if len(words) > 0 else ""
+				count := len(l.out)-directive-1
+				word := l.out[directive+1].text if count > 0 else ""
 				if hidden > 0 {
 					switch word {
 					case "if", "ifdef", "ifndef": hidden += 1
 					case "endif": hidden -= 1
 					case "else", "elif", "elifdef", "elifndef": if hidden == 1 { hidden = 0 }
 					}
-					if hidden > 0 { resize(&l.out, directive) }
-				} else if word == "if" && len(words) == 2 && words[1].text == "0" {
+					if hidden > 0 { for len(l.out) > directive { pop(inout l.out) } }
+				} else if word == "if" && count == 2 && l.out[directive+2].text == "0" {
 					hidden = 1
 				}
-				if hidden == 0 || len(l.out) > directive { push(&l, .Directive_End, min(l.i, len(l.text)), "") }
+				if hidden == 0 || len(l.out) > directive { push(inout l, .Directive_End, min(l.i, len(l.text)), "") }
 			}
-			if l.i >= len(l.text) { return l.out[:] }
+			if l.i >= len(l.text) { return l.out }
 			line_start = true
 			l.i += 1
 			continue
-		case c == ' ', c == '\t', c == '\r', c == '\v', c == '\f':
+		case is_blank(c):
 			l.i += 1
 			continue
-		case c == '/' && l.i+1 < len(l.text) && l.text[l.i+1] == '/':
+		case c == '/' && after == '/':
 			for l.i < len(l.text) && l.text[l.i] != '\n' { l.i += 1 }
 			continue
-		case c == '/' && l.i+1 < len(l.text) && l.text[l.i+1] == '*':
-			end := strings.index(string(l.text[l.i+2:]), "*/")
+		case c == '/' && after == '*':
+			end := strings.index(l.text[l.i+2:], "*/")
 			l.i = len(l.text) if end < 0 else l.i+end+4
 			continue
 		}
-		digraph := c == '%' && l.i+1 < len(l.text) && l.text[l.i+1] == ':'
+		digraph := c == '%' && after == ':'
 		n := len(l.out)
 		switch {
 		case line_start && (c == '#' || digraph):
 			l.i += 2 if digraph else 1
 			in_directive, directive = true, n
-			push(&l, .Directive, start, "#")
+			push(inout l, .Directive, start, "#")
 		case hidden > 0 && !in_directive:
 			l.i += 1
 		case (c == '"' || c == '<') && in_directive && takes_header(l.out[directive:]):
 			l.i += 1
-			name := until(&l, '"' if c == '"' else '>', false)
-			push(&l, .Header if c == '"' else .System_Header, start, name)
+			name := until(inout l, '"' if c == '"' else '>', false)
+			push(inout l, .Header if c == '"' else .System_Header, start, name)
 		case c == '"', c == '\'':
 			l.i += 1
-			body := until(&l, c, true)
-			push(&l, .String if c == '"' else .Char, start, body)
-		case is_c_name(string(l.text[l.i:l.i+1])), c >= '0' && c <= '9':
-			for l.i < len(l.text) && (is_c_name(string(l.text[l.i:l.i+1])) || l.text[l.i] >= '0' && l.text[l.i] <= '9') { l.i += 1 }
-			push(&l, .Word, start, string(l.text[start:l.i]))
+			body := until(inout l, c, true)
+			push(inout l, .String if c == '"' else .Char, start, body)
+		case is_c_letter(c), is_digit(c):
+			for l.i < len(l.text) && (is_c_letter(l.text[l.i]) || is_digit(l.text[l.i])) { l.i += 1 }
+			push(inout l, .Word, start, l.text[start:l.i])
 		case:
 			l.i += 1
-			push(&l, .Mark, start, string(l.text[start:l.i]))
+			push(inout l, .Mark, start, l.text[start:l.i])
 		}
 		line_start = false
 	}
 }
 
 // Whether the next token of a directive names a file.
-@(private)
+@(private="file")
 takes_header :: proc(so_far: []C_Token) -> bool {
 	n := len(so_far)
 	last := so_far[n-1].text
@@ -141,7 +158,7 @@ takes_header :: proc(so_far: []C_Token) -> bool {
 	return n > 2 && last == "(" && (so_far[n-2].text == "__has_include" || so_far[n-2].text == "__has_embed" || so_far[n-2].text == "__has_include_next")
 }
 
-@(private)
+@(private="file")
 reads_file :: proc(directive: string) -> bool {
 	return directive == "include" || directive == "include_next" || directive == "import" || directive == "embed"
 }
@@ -155,7 +172,7 @@ C_Include :: struct {
 }
 
 @(private)
-c_includes :: proc(tokens: []C_Token) -> []C_Include {
+c_includes :: proc(tokens: []C_Token) -> [dynamic]C_Include {
 	out: [dynamic]C_Include
 	for i := 0; i < len(tokens); i += 1 {
 		if tokens[i].kind != .Directive { continue }
@@ -164,47 +181,42 @@ c_includes :: proc(tokens: []C_Token) -> []C_Include {
 		line := tokens[i+1:end]
 		i = end
 		if len(line) > 1 && reads_file(line[0].text) {
-			append(&out, C_Include{name = line[1], embeds = line[0].text == "embed", opaque = line[1].kind != .Header && line[1].kind != .System_Header})
+			append(inout out, C_Include{name = line[1], embeds = line[0].text == "embed", opaque = line[1].kind != .Header && line[1].kind != .System_Header})
 			continue
 		}
 		for t, k in line {
-			if t.kind == .Header || t.kind == .System_Header { append(&out, C_Include{name = t, tests = true}) }
+			if t.kind == .Header || t.kind == .System_Header { append(inout out, C_Include{name = t, tests = true}) }
 			if strings.has_prefix(t.text, "__has_include") || t.text == "__has_embed" {
 				named := k+2 < len(line) && (line[k+2].kind == .Header || line[k+2].kind == .System_Header)
 				tested_itself := k == 0 || line[0].text == "ifdef" || line[0].text == "ifndef" || line[k-1].text == "defined" || k > 1 && line[k-2].text == "defined"
-				if !named && !tested_itself { append(&out, C_Include{name = t, tests = true, opaque = true}) }
+				if !named && !tested_itself { append(inout out, C_Include{name = t, tests = true, opaque = true}) }
 			}
 		}
 	}
-	return out[:]
+	return out
 }
 
 // The first string that makes the assembler read a file.
 @(private)
 c_assembler_include :: proc(tokens: []C_Token) -> (at: C_Token, found: bool) {
-	joined := strings.builder_make()
+	first: C_Token
+	joined: strings.Builder
 	for t, i in tokens {
-		if t.kind == .String {
-			if i == 0 || tokens[i-1].kind != .String { strings.builder_reset(&joined); at = t }
-			strings.write_string(&joined, t.text)
-			s := strings.to_string(joined)
-			if strings.contains(s, ".incbin") || strings.contains(s, ".include") { return at, true }
+		if t.kind != .String { continue }
+		if i == 0 || tokens[i-1].kind != .String {
+			joined = strings.Builder{}
+			first = t
 		}
+		strings.write_string(inout joined, t.text)
+		s := strings.to_string(joined)
+		if strings.contains(s, ".incbin") || strings.contains(s, ".include") { return first, true }
 	}
-	return {}, false
+	return C_Token{}, false
 }
 
+// Takes note of what a file declares, which C source number `source` is or includes.
 @(private)
-scan_c :: proc(p: ^Package) -> ^C_Scan {
-	if p.c_scan.done { return &p.c_scan }
-	p.c_scan.done = true
-	for f in p.c_files { scan_c_file(&p.c_scan, c_tokens(f.text), f.source) }
-	for name in p.c_scan.macros { delete_key(&p.c_scan.shared, name) }
-	return &p.c_scan
-}
-
-@(private)
-scan_c_file :: proc(s: ^C_Scan, all: []C_Token, source: int) {
+scan_c :: proc(inout s: C_Scan, all: []C_Token, source: int) {
 	// One declaration at a time: its tokens outside of any braces.
 	head: [dynamic]string
 	branches: [dynamic]int // depth of the braces at each enclosing `#if`
@@ -213,56 +225,57 @@ scan_c_file :: proc(s: ^C_Scan, all: []C_Token, source: int) {
 	for i := 0; i < len(all); i += 1 {
 		t := all[i]
 		if t.kind == .Directive {
-			word, name := all[i+1].text, all[i+2].text if i+2 < len(all) else ""
-			switch word {
-			case "if", "ifdef", "ifndef": append(&branches, depth)
+			switch all[i+1].text {
+			case "if", "ifdef", "ifndef": append(inout branches, depth)
 			case "else", "elif", "elifdef", "elifndef": if len(branches) > 0 { depth = branches[len(branches)-1] }
-			case "endif": if len(branches) > 0 { pop(&branches) }
-			case "define": s.macros[name] = true
+			case "endif": if len(branches) > 0 { pop(inout branches) }
+			case "define": s.macros[all[i+2].text if i+2 < len(all) else ""] = true
 			}
 			for all[i].kind != .Directive_End { i += 1 }
 			skipping = depth > 0
 			continue
 		}
 		mark := t.kind == .Mark
+		n := len(head)
 		switch {
 		case mark && t.text == "{":
 			// `extern "C" {` only surrounds declarations.
-			if n := len(head); depth == 0 && n > 0 && head[n-1] == "\"" { clear(&head); continue }
+			if depth == 0 && n > 0 && head[n-1] == "\"" { clear(inout head); continue }
 			if depth == 0 {
 				if name := function_name(head[:]); name != "" {
 					if name not_in s.procs { s.procs[name] = source }
 					if !has_word(head[:], "static") && (!has_inline(head[:]) || has_word(head[:], "extern")) { s.shared[name] = true }
 				}
 			}
-			if n := len(head); n > 1 && (head[n-2] == "struct" || head[n-2] == "union") {
-				s.types[head[n-1]] = strings.concatenate({head[n-2], " ", head[n-1]})
+			if n > 1 && (head[n-2] == "struct" || head[n-2] == "union") {
+				s.types[head[n-1]] = strings.leak(strings.concatenate({head[n-2], " ", head[n-1]}))
 			}
 			// Nested structs are declared too, so what is inside one goes on being read there.
 			depth += 1
 			skipping = true
-			if depth == 1 { append(&head, "{") }
+			if depth == 1 { append(inout head, "{") }
 		case mark && t.text == "}":
 			if depth > 0 { depth -= 1 }
 			skipping = depth > 0
-			if depth == 0 && len(head) > 0 && function_name(head[:len(head)-1]) != "" { clear(&head) }
+			if depth == 0 && n > 0 && function_name(head[:n-1]) != "" { clear(inout head) }
 		case mark && t.text == ";" && depth == 0 && parens == 0:
-			declared(s, head[:])
-			clear(&head)
+			declared(inout s, head[:])
+			clear(inout head)
 		case skipping:
-			if (t.text == "struct" || t.text == "union") && i+2 < len(all) && all[i+2].kind == .Mark && all[i+2].text == "{" && t.text == "struct" {
-				if all[i+1].text not_in s.types { s.types[all[i+1].text] = strings.concatenate({"struct ", all[i+1].text}) }
+			if t.text == "struct" && i+2 < len(all) && all[i+2].kind == .Mark && all[i+2].text == "{" {
+				tag := all[i+1].text
+				if tag not_in s.types { s.types[tag] = strings.leak(strings.concatenate({"struct ", tag})) }
 			}
 		case:
 			if mark && t.text == "(" { parens += 1 }
 			if mark && t.text == ")" && parens > 0 { parens -= 1 }
-			append(&head, t.text if t.kind == .Word || t.kind == .Mark else "\"")
+			append(inout head, t.text if t.kind == .Word || t.kind == .Mark else "\"")
 		}
 	}
 }
 
 // The function whose body follows `head`.
-@(private)
+@(private="file")
 function_name :: proc(head: []string) -> string {
 	parens := 0
 	name := ""
@@ -283,20 +296,20 @@ function_name :: proc(head: []string) -> string {
 	return name
 }
 
-@(private)
+@(private="file")
 has_inline :: proc(head: []string) -> bool {
 	return has_word(head, "inline") || has_word(head, "__inline") || has_word(head, "__inline__")
 }
 
-@(private)
+@(private="file")
 has_word :: proc(head: []string, word: string) -> bool {
 	for t in head { if t == word { return true } }
 	return false
 }
 
 // A declaration that ends in `;`: a type gets its name, a variable its storage.
-@(private)
-declared :: proc(s: ^C_Scan, head: []string) {
+@(private="file")
+declared :: proc(inout s: C_Scan, head: []string) {
 	if len(head) == 0 { return }
 	is_type := has_word(head, "typedef")
 	if !is_type && (has_word(head, "static") || has_word(head, "constexpr") || has_word(head, "extern") && !has_word(head, "=")) { return }
@@ -307,11 +320,14 @@ declared :: proc(s: ^C_Scan, head: []string) {
 		case "(", "[": parens += 1; continue
 		case ")", "]": parens -= 1; continue
 		case "=": value ||= parens == 0; continue
-		case ",": if parens == 0 { value = false }; continue
+		case ",":
+			if parens == 0 { value = false }
+			continue
 		}
 		if parens != 0 || value || i == 0 || !is_c_name(t) { continue }
-		if prev := head[i-1]; !is_c_name(prev) && prev != "*" && prev != "," && prev != "{" && prev != ")" && prev != "]" { continue }
-		switch head[i-1] { case "struct", "union", "enum", "goto": continue }
+		prev := head[i-1]
+		if !is_c_name(prev) && prev != "*" && prev != "," && prev != "{" && prev != ")" && prev != "]" { continue }
+		if prev == "struct" || prev == "union" || prev == "enum" || prev == "goto" { continue }
 		if next != ";" && next != "," && next != "=" && next != "[" { continue }
 		if is_type {
 			if t not_in s.types { s.types[t] = t }
@@ -322,32 +338,51 @@ declared :: proc(s: ^C_Scan, head: []string) {
 }
 
 // The index of the C source of `p` that defines the function `name`, or -1.
-c_source_of :: proc(p: ^Package, name: string) -> int {
-	return scan_c(p).procs[name] or_else -1
+c_source_of :: proc(t: Tree, p: Package_Id, name: string) -> int {
+	source, ok := t.packages[p].c_scan.procs[name]
+	return source if ok else -1
 }
 
 // The symbols the C sources of `p` would otherwise share with every other package's, sorted.
-c_shared :: proc(p: ^Package) -> []string {
+c_shared :: proc(t: Tree, p: Package_Id) -> [dynamic]string {
 	out: [dynamic]string
-	for name in scan_c(p).shared { append(&out, name) }
-	slice.sort(out[:])
-	return out[:]
+	for name in t.packages[p].c_scan.shared { if name not_in t.packages[p].c_scan.macros { append(inout out, name) } }
+	for i := len(out)/2 - 1; i >= 0; i -= 1 { sift(inout out, i, len(out)) }
+	for end := len(out)-1; end > 0; end -= 1 {
+		out[0], out[end] = out[end], out[0]
+		sift(inout out, 0, end)
+	}
+	return out
+}
+
+// Heap sort: lets the entry at `from` sink to where it belongs.
+@(private="file")
+sift :: proc(inout list: [dynamic]string, from, end: int) {
+	for at := from; 2*at+1 < end; {
+		child := 2*at+1
+		if child+1 < end && list[child] < list[child+1] { child += 1 }
+		if list[at] >= list[child] { return }
+		list[at], list[child] = list[child], list[at]
+		at = child
+	}
 }
 
 // How the C sources of `p` spell the type that is called `name` here: the same name, or the only one
 // that differs in nothing but case and underscores. "" if there is none.
-c_type_of :: proc(p: ^Package, name: string) -> string {
-	plain :: proc(s: string) -> string {
-		t, _ := strings.remove_all(s, "_")
-		return strings.to_lower(t)
-	}
-	s := scan_c(p)
-	if t, ok := s.types[name]; ok { return t }
+c_type_of :: proc(t: Tree, p: Package_Id, name: string) -> string {
+	if spelled, ok := t.packages[p].c_scan.types[name]; ok { return spelled }
+	wanted := plain(name)
 	found := ""
-	for other, t in s.types {
-		if plain(other) != plain(name) { continue }
-		if found != "" && found != t { return "" }
-		found = t
+	for other, spelled in t.packages[p].c_scan.types {
+		if plain(other) != wanted { continue }
+		if found != "" && found != spelled { return "" }
+		found = spelled
 	}
 	return found
+}
+
+@(private="file")
+plain :: proc(s: string) -> String {
+	t, _ := strings.replace_all(s, "_", "")
+	return strings.to_lower(t)
 }

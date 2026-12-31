@@ -138,6 +138,7 @@ visit :: proc(v: ^ast.Visitor, n: ^ast.Node) -> ^ast.Visitor {
 		for p in x.fullpaths {
 			lit := p.derived.(^ast.Basic_Lit) or_continue
 			if strings.has_suffix(lit.tok.text, ".c\"") { edit(f, p.pos.offset, len(lit.tok.text), fmt.aprintf("%s.o\"", lit.tok.text[:len(lit.tok.text)-3])) }
+			when ODIN_OS == .Windows { if lit.tok.text == "\"system:c\"" { edit(f, p.pos.offset, len(lit.tok.text), "\"system:libucrt.lib\"") } }
 		}
 		return nil
 	case ^ast.Proc_Lit:
@@ -276,7 +277,7 @@ convert :: proc(from, to: string, library := false) {
 }
 
 main :: proc() {
-	if len(os.args) != 4 { fmt.eprintln("usage: bootstrap <source> <output> <directory with boot/ and fmt/>"); os.exit(2) }
+	if len(os.args) != 4 { fmt.eprintln("usage: bootstrap <source> <output> <directory with boot/, fmt/ and os/>"); os.exit(2) }
 	source, output, own := os.args[1], os.args[2], os.args[3]
 	copy_in :: proc(from, to: string) {
 		if err := os.make_directory_all(to); err != nil && err != .Exist { fmt.eprintfln("cannot create `%s`", to); os.exit(1) }
@@ -289,6 +290,7 @@ main :: proc() {
 	convert(fmt.aprintf("%s/library", source), fmt.aprintf("%s/std", output), true)
 	copy_in(fmt.aprintf("%s/boot", own), fmt.aprintf("%s/std/boot", output))
 	copy_in(fmt.aprintf("%s/fmt", own), fmt.aprintf("%s/std/fmt", output))
+	copy_in(fmt.aprintf("%s/os", own), fmt.aprintf("%s/std/os", output))
 	convert(source, fmt.aprintf("%s/src", output))
 	cc := os.get_env("CC", context.allocator)
 	packages, _ := os.read_all_directory_by_path(fmt.aprintf("%s/library", source), context.allocator)

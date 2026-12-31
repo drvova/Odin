@@ -28,7 +28,7 @@ Tree :: struct {
 Data :: union {
 	Unsupported, Unsupported_Type,
 
-	Bad_Expr, Ident, Undef, Basic_Lit, Proc_Lit, Comp_Lit, Unary_Expr, Binary_Expr, Paren_Expr, Selector_Expr,
+	Bad_Expr, Ident, Undef, Basic_Lit, Load_Expr, Proc_Lit, Comp_Lit, Unary_Expr, Binary_Expr, Paren_Expr, Selector_Expr,
 	Implicit_Selector_Expr, Index_Expr, Deref_Expr, Slice_Expr, Call_Expr, Field_Value, Ternary_If_Expr,
 	Ternary_When_Expr, Or_Else_Expr, Type_Assertion, Type_Cast,
 
@@ -91,6 +91,7 @@ Bad_Expr               :: struct {}
 Ident                  :: struct { name: string }
 Undef                  :: struct {}
 Basic_Lit              :: struct { kind: Literal_Kind, text: string }
+Load_Expr              :: struct { path: Node_Id, text: string } // `#load(path, string)`; whoever knows the package reads the text
 Proc_Lit               :: struct { type, body: Node_Id } // no body: a foreign procedure
 Comp_Lit               :: struct { type: Node_Id, elems: List }
 Unary_Expr             :: struct { op: Op, expr: Node_Id } // no operand: the `?` of `[?]T` and `x.?`

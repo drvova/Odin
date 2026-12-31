@@ -179,7 +179,7 @@ height_of :: proc(p: Parser, d: Data) -> u32 {
 	}
 	h := p.heights[:]
 	switch x in d {
-	case syntax.Unsupported, syntax.Unsupported_Type, syntax.Bad_Expr, syntax.Ident, syntax.Undef, syntax.Basic_Lit,
+	case syntax.Unsupported, syntax.Unsupported_Type, syntax.Bad_Expr, syntax.Ident, syntax.Undef, syntax.Basic_Lit, syntax.Load_Expr,
 	     syntax.Typeid_Type, syntax.Empty_Stmt, syntax.Branch_Stmt, syntax.Import_Decl: return 0
 	case syntax.Proc_Lit:               return max(h[x.type], h[x.body])
 	case syntax.Comp_Lit:               return max(h[x.type], list(p, x.elems))
@@ -286,6 +286,8 @@ check_file_scope :: proc(inout p: Parser, n: Node_Id, in_when: bool) {
 		if call, is_call := p.tree.nodes[x.expr].data.(syntax.Call_Expr); is_call {
 			if _, is_directive := p.tree.nodes[call.expr].data.(syntax.Unsupported); is_directive { return }
 		}
+		if _, is_load := p.tree.nodes[x.expr].data.(syntax.Load_Expr); is_load { return }
+		if _, is_directive := p.tree.nodes[x.expr].data.(syntax.Unsupported); is_directive { return }
 		complain(inout p, node.start, "only declarations are allowed at file scope, got an expression statement")
 		return
 	}
@@ -1328,6 +1330,17 @@ parse_basic :: proc(inout p: Parser, k: syntax.Literal_Kind) -> Node_Id {
 	return add(inout p, t.start, t.end, syntax.Basic_Lit{k, text_of(p.src, t)})
 }
 
+// The path in the arguments of `#load("path", string)`, or zero if they are anything else.
+@(private="file")
+loaded_path :: proc(p: Parser, n: Node_Id) -> Node_Id {
+	call, is_call := p.tree.nodes[n].data.(syntax.Call_Expr)
+	if !is_call || call.args.count != 2 || call.spread { return 0 }
+	path, is_literal := p.tree.nodes[p.tree.links[call.args.first]].data.(syntax.Basic_Lit)
+	type, is_name := p.tree.nodes[p.tree.links[call.args.first+1]].data.(syntax.Ident)
+	fits := is_literal && path.kind == .String && len(path.text) > 2 && is_name && type.name == "string"
+	return p.tree.links[call.args.first] if fits else 0
+}
+
 // An expression that starts with a directive.
 @(private="file")
 parse_directive :: proc(inout p: Parser, lhs: bool) -> Node_Id {
@@ -1341,8 +1354,16 @@ parse_directive :: proc(inout p: Parser, lhs: bool) -> Node_Id {
 		type := parse_type(inout p)
 		return add(inout p, from, p.tree.nodes[type].end, syntax.Helper_Type{type})
 	case "file", "directory", "line", "procedure", "caller_location", "branch_location", "caller_expression",
-	     "location", "exists", "load", "load_directory", "load_hash", "hash", "assert", "panic", "defined", "config":
+	     "location", "exists", "load_directory", "load_hash", "hash", "assert", "panic", "defined", "config":
 		return add(inout p, from, end(p), syntax.Unsupported{"this directive"})
+	case "load":
+		if kind(p) != .Open_Paren { return add(inout p, from, end(p), syntax.Unsupported{"this directive"}) }
+		n := parse_call(inout p, 0, from)
+		if failed(p) { return n }
+		to := p.tree.nodes[n].end
+		path := loaded_path(p, n)
+		if path == 0 { return add(inout p, from, to, syntax.Unsupported{"`#load` other than `#load(\"path\", string)`"}) }
+		return add(inout p, from, to, syntax.Load_Expr{path = path})
 	case "soa", "simd", "sparse":
 		type := parse_type(inout p)
 		return add(inout p, p.tree.nodes[type].start, p.tree.nodes[type].end, syntax.Unsupported_Type{"tagged array types"})
