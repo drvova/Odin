@@ -438,6 +438,28 @@ parity() {
 	mkdir -p "$1.$3"; cp -R "$1" "$1.$3/$4"
 	run "$2_$3_$4" run --backend=$3 $([ $4 = release ] && echo --release) "$1.$3/$4"
 }
+
+# A seeded smoke fuzz: small mutations of the programs above. The compiler must survive all of them,
+# and every one it accepts is built by Clang or GCC and run under ASan and UBSan.
+phase8() {
+	local cc count=500 seed=1 begin=$SECONDS corpus="tests/phase3_types tests/phase4_safety tests/phase5_codegen"
+	[ -z "$EXTENDED_FUZZ" ] || { count=$EXTENDED_FUZZ; seed=2; }
+	cc=$(command -v clang >/dev/null && echo clang || echo gcc)
+	"$HOST_ODIN" build tools/fuzz -out:"$WORK/fuzz" -vet -o:minimal >"$WORK/fuzz.log" 2>&1
+	want "the fuzzer builds" "$WORK/fuzz.log" test $? = 0
+	"$WORK/fuzz" --odin="$ODIN" --cc=$cc --work="$WORK/mutants" --seed=$seed --count=$count $corpus >"$WORK/fuzz.log" 2>&1
+	want "$(tail -1 "$WORK/fuzz.log")" "$WORK/fuzz.log" test $? = 0
+	want "the run is not vacuous" "$WORK/fuzz.log" test "$(sed -n 's/.*(\([0-9]*\) ran to the end.*/\1/p' "$WORK/fuzz.log")" -ge $((count/25))
+	[ -n "$EXTENDED_FUZZ" ] || want "within 30 seconds" /dev/null test $((SECONDS-begin)) -le 30
+	# It has to notice when something is wrong.
+	printf '#!/bin/sh\nkill -SEGV $$\n' >"$WORK/crashes"
+	printf '#!/bin/sh\n[ "$1" = build ] || exit 1\nprintf "#!/bin/sh\\necho runtime error: x >&2\\n" >"$5"; chmod +x "$5"\n' >"$WORK/miscompiles"
+	chmod +x "$WORK/crashes" "$WORK/miscompiles"
+	for n in crashes miscompiles; do
+		"$WORK/fuzz" --odin="$WORK/$n" --work="$WORK/mutants" --count=5 $corpus >"$WORK/$n.log" 2>&1
+		want "a compiler that $n is caught" "$WORK/$n.log" test "$? $(tail -1 "$WORK/$n.log" | grep -c ' 5 bad$')" = "1 1"
+	done
+}
 agree() {
 	[ "$(rc $1)" = "$(rc $2)" ] && cmp -s "$WORK/$1.out" "$WORK/$2.out" && ! grep -q 'runtime error\|Sanitizer' "$WORK/$2.err" &&
 		[ "$(grep '^panic' "$WORK/$1.err")" = "$(grep '^panic' "$WORK/$2.err")" ]

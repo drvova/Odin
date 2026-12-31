@@ -3,6 +3,8 @@
 #
 #   tools/check.sh            run every gate
 #   tools/check.sh 1 4        run only the named gates
+#   tools/check.sh --extended-fuzz[=15000] [8]
+#                             fuzz with this many mutants instead of 500
 #
 # Needs a host `odin` (HOST_ODIN, ./odin or PATH; ./build_odin.sh makes one) and `ftlc` (FTLC or PATH).
 set -u
@@ -16,6 +18,13 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 export ODIN_CACHE_DIR="$WORK/cache" NO_COLOR=1
 PASS=0 FAIL=0
+EXTENDED_FUZZ="" ARGS=""
+for arg in "$@"; do case $arg in
+	--extended-fuzz)   EXTENDED_FUZZ=15000;;
+	--extended-fuzz=*) EXTENDED_FUZZ=${arg#*=};;
+	[1-8])             ARGS="$ARGS $arg";;
+	*) echo "check.sh: unknown argument \`$arg\`"; exit 2;;
+esac; done
 
 ok()  { PASS=$((PASS+1)); printf '  ok    %s\n' "$1"; }
 bad() { FAIL=$((FAIL+1)); printf '  FAIL  %s\n' "$1"; [ $# -gt 1 ] && sed 's/^/        | /' "$2"; return 0; }
@@ -55,8 +64,11 @@ run_phase() {
 }
 
 build_compiler
-PHASES=${@:-1 2 3 4 5 6 7}
-for phase in $PHASES; do ( trap - EXIT; SECONDS=0; run_phase "$phase" ) >"$WORK/p$phase.log" 2>&1 & done
+PHASES=${ARGS:-1 2 3 4 5 6 7 8}
+for phase in $PHASES; do
+	[ "$phase" != 8 ] || wait # the fuzzer keeps all processors busy, and to a time limit
+	( trap - EXIT; SECONDS=0; run_phase "$phase" ) >"$WORK/p$phase.log" 2>&1 &
+done
 wait
 for phase in $PHASES; do
 	cat "$WORK/p$phase.log"
