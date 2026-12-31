@@ -498,16 +498,20 @@ Bracket :: struct {
 
 @(private="file")
 write_lines :: proc(inout f: Formatter) {
-	open: [dynamic]Bracket // those that are not closed yet, and how far the line is indented that they are in
-	last := -1             // token
-	first := -1            // token of this line
+	open: [dynamic]Bracket // those that are not closed yet, and how far the statement is indented that they are in
+	base := 0          // the same for whatever comes next in this line
+	continued := false // whether this line goes on with a statement from the one before
+	last := -1         // token
+	first := -1        // token of this line
 	for i in 0..<len(f.items) {
 		item := f.items[i]
 		k := f.tokens[item.token].kind if item.token >= 0 else Token_Kind.EOF
 		if i == 0 || item.breaks > 0 {
 			end_line(inout f)
 			after_open := last >= 0 && f.items[i-1].token == last && is_opening(f.tokens[last].kind)
-			line := Line{start = len(f.out.buf), comment = -1, indent = indent_at(f, i, last, open[:]), joined = item.joined}
+			line := Line{start = len(f.out.buf), comment = -1, joined = item.joined}
+			line.indent, continued = indent_at(f, i, last, open[:])
+			base = line.indent
 			line.blank = i > 0 && item.breaks > 1 && !after_open && !is_closing(k)
 			append(inout f.lines, line)
 			first = -1
@@ -523,8 +527,14 @@ write_lines :: proc(inout f: Formatter) {
 			}
 			if first < 0 { first = item.token }
 			if f.lines[at].anchor != .None && f.lines[at].column == 0 && f.aligned[first] == item.token { f.lines[at].column = len(f.out.buf) - f.lines[at].start }
-			if is_closing(k) && len(open) > 0 { pop(inout open) }
-			if is_opening(k) { append(inout open, Bracket{item.token, f.lines[at].indent, false}) }
+			if is_closing(k) && len(open) > 0 {
+				if open[len(open)-1].indent < base { base, continued = open[len(open)-1].indent, false }
+				pop(inout open)
+			}
+			if is_opening(k) {
+				is_body := k == .Open_Brace && f.roles[item.token] != .Literal
+				append(inout open, Bracket{item.token, base-1 if is_body && continued else base, false})
+			}
 			if len(open) > 0 && (k == .Case || f.roles[item.token] == .Case_Colon) { open[len(open)-1].in_case = k == .Case }
 			last = item.token
 		} else if is_line_comment(f, item) && len(f.out.buf) > f.lines[at].start {
@@ -540,34 +550,39 @@ write_lines :: proc(inout f: Formatter) {
 @(private="file")
 end_line :: proc(inout f: Formatter) { if len(f.lines) > 0 { f.lines[len(f.lines)-1].end = len(f.out.buf) } }
 
-// How far the line is indented that starts with the item `at`. `last` is the token before it.
+// How far the line is indented that starts with the item `at`, and whether that is one more because it goes on with a statement.
+// `last` is the token before it.
 @(private="file")
-indent_at :: proc(f: Formatter, at, last: int, open: []Bracket) -> int {
+indent_at :: proc(f: Formatter, at, last: int, open: []Bracket) -> (indent: int, continued: bool) {
 	item := f.items[at]
 	// A brace in a line of its own stands below what it belongs to.
 	is_body := item.token >= 0 && f.tokens[item.token].kind == .Open_Brace && f.roles[item.token] != .Literal
-	if len(open) == 0 { return 1 if !is_body && goes_on(f, last, -1) else 0 }
+	if len(open) == 0 {
+		goes := !is_body && goes_on(f, last, -1)
+		return 1 if goes else 0, goes
+	}
 	inner := open[len(open)-1]
 	if item.token < 0 {
 		// A comment right above a `case` is about it.
 		for i in at+1..<len(f.items) {
 			if f.items[i].breaks != 1 { break }
 			if f.items[i].token < 0 { continue }
-			if f.tokens[f.items[i].token].kind == .Case { return inner.indent }
+			if f.tokens[f.items[i].token].kind == .Case { return inner.indent, false }
 			break
 		}
 	} else if f.tokens[item.token].kind == .Case {
-		return inner.indent
+		return inner.indent, false
 	} else if is_closing(f.tokens[item.token].kind) {
-		// As far as the line in which the last of the brackets was opened that this line starts by closing.
+		// As far as the statement in which the last of the brackets was opened that this line starts by closing.
 		left := len(open)
 		for i := at; i < len(f.items) && left > 0; i += 1 {
 			if f.items[i].token < 0 || !is_closing(f.tokens[f.items[i].token].kind) || i > at && f.items[i].breaks > 0 { break }
 			left -= 1
 		}
-		return open[left].indent
+		return open[left].indent, false
 	}
-	return inner.indent + 1 + (1 if !inner.in_case && !is_body && goes_on(f, last, inner.token) else 0)
+	goes := !inner.in_case && !is_body && goes_on(f, last, inner.token)
+	return inner.indent+1+(1 if goes else 0), goes
 }
 
 // Whether what comes after `last` belongs to the same statement or element, in the brackets that `inner` opens.

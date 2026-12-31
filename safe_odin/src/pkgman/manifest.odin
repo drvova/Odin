@@ -6,6 +6,7 @@
 // leaked, or leaked by itself. So they are plain data, and can be copied around.
 package pkgman
 
+import "semver"
 import "std:fmt"
 import "std:fs"
 import "std:strings"
@@ -20,13 +21,16 @@ Problem :: struct {
 Range :: struct { start, end: int }
 
 Dependency :: struct {
-	name:  string,
-	path:  string,
-	git:   string,
-	rev:   string,
-	at:    Range, // the name
-	value: Range, // the path or git string
-	line:  Range, // the whole line, including its newline
+	name:         string, // what it is mounted as
+	path:         string,
+	git:          string,
+	rev:          string,
+	req:          string, // the versions that will do, for a package from a registry
+	package_name: string, // what the registry calls it
+	registry:     string, // "" for the one that applies to the whole manifest
+	at:           Range,  // the name
+	value:        Range,  // the path or git string
+	line:         Range,  // the whole line, including its newline
 }
 
 Manifest :: struct {
@@ -35,6 +39,9 @@ Manifest :: struct {
 	text:         string,
 	name:         string,
 	version:      string,
+	description:  string,
+	license:      string,
+	registry:     string, // "" if there is no [registry]
 	dependencies: [dynamic]Dependency,
 	deps_end:     int, // offset at which a new dependency line goes; -1 without a [dependencies] table
 }
@@ -180,9 +187,9 @@ parse_manifest :: proc(inout m: Manifest, inout out: [dynamic]Problem) {
 			}
 			section = key
 			switch key {
-			case "package":
+			case "package", "registry":
 			case "dependencies": m.deps_end = line.end
-			case: complain(inout out, r, at, fmt.aprintf("unknown table `[%s]`", key), "expected [package] or [dependencies]")
+			case: complain(inout out, r, at, fmt.aprintf("unknown table `[%s]`", key), "expected [package], [dependencies] or [registry]")
 			}
 			continue
 		}
@@ -204,10 +211,23 @@ parse_manifest :: proc(inout m: Manifest, inout out: [dynamic]Problem) {
 				if !is_valid_name(value) {
 					complain(inout out, r, value_at, fmt.aprintf("`%s` is not a valid package name", value), "use letters, digits and `_`, not starting with a digit")
 				}
-			case "version": m.version = value
-			case "authors", "description", "license":
+			case "version":     m.version = value
+			case "description": m.description = value
+			case "license":     m.license = value
+			case "authors":
 			case: complain(inout out, r, at, fmt.aprintf("unknown key `%s` in [package]", key))
 			}
+		case "registry":
+			value, value_at, value_ok := read_string(inout r)
+			if !value_ok || !at_line_end(inout r) {
+				complain(inout out, r, value_at, String("expected a string"))
+				continue
+			}
+			if key != "url" {
+				complain(inout out, r, at, fmt.aprintf("unknown key `%s` in [registry]", key), "expected `url`")
+				continue
+			}
+			m.registry = read_registry(r, value, value_at, inout out)
 		case "dependencies":
 			dep := Dependency{name = key, at = at, line = line}
 			if !is_valid_name(key) {
@@ -226,12 +246,28 @@ parse_manifest :: proc(inout m: Manifest, inout out: [dynamic]Problem) {
 }
 
 @(private)
+read_registry :: proc(r: Reader, value: string, at: Range, inout out: [dynamic]Problem) -> string {
+	url, err := registry_url(value)
+	if err != "" { complain(inout out, r, at, sink err) }
+	return url
+}
+
+@(private)
 parse_dependency :: proc(inout r: Reader, inout dep: Dependency, inout out: [dynamic]Problem) {
-	FORM :: "write `name = { path = \"dir\" }` or `name = { git = \"url\", rev = \"commit, tag or branch\" }`"
+	FORM :: "write `name = \"version\"`, `name = { path = \"dir\" }` or `name = { git = \"url\", rev = \"commit, tag or branch\" }`"
+	dep.package_name = dep.name
+	skip_space(inout r)
+	if r.pos < r.end && (r.text[r.pos] == '"' || r.text[r.pos] == '\'') {
+		value, at, ok := read_string(inout r)
+		dep.value = at
+		if !ok || !at_line_end(inout r) { complain(inout out, r, at, String("expected a string"), FORM) } else { read_requirement(inout dep, r, value, at, inout out) }
+		return
+	}
 	if !expect_byte(inout r, '{') {
 		complain(inout out, r, {r.pos, r.end}, fmt.aprintf("dependency `%s` needs a source", dep.name), FORM)
 		return
 	}
+	version, version_at, has_version := "", Range{}, false
 	for !expect_byte(inout r, '}') {
 		key, at, ok := read_key(inout r)
 		if !ok || !expect_byte(inout r, '=') {
@@ -244,10 +280,14 @@ parse_dependency :: proc(inout r: Reader, inout dep: Dependency, inout out: [dyn
 			return
 		}
 		switch key {
-		case "path": dep.path, dep.value = value, value_at
-		case "git":  dep.git, dep.value = value, value_at
-		case "rev":  dep.rev = value
-		case "version":
+		case "path":     dep.path, dep.value = value, value_at
+		case "git":      dep.git, dep.value = value, value_at
+		case "rev":      dep.rev = value
+		case "version":  version, version_at, has_version = value, value_at, true
+		case "registry": dep.registry = read_registry(r, value, value_at, inout out)
+		case "package":
+			dep.package_name = value
+			if !is_registry_name(value) { complain(inout out, r, value_at, fmt.aprintf("`%s` cannot be the name of a package in a registry", value)) }
 		case: complain(inout out, r, at, fmt.aprintf("unknown key `%s`", key), FORM)
 		}
 		if !expect_byte(inout r, ',') {
@@ -255,8 +295,15 @@ parse_dependency :: proc(inout r: Reader, inout dep: Dependency, inout out: [dyn
 			break
 		}
 	}
-	if (dep.path == "") == (dep.git == "") {
-		complain(inout out, r, dep.at, fmt.aprintf("dependency `%s` needs exactly one of `path` and `git`", dep.name), FORM)
+	switch {
+	case dep.path != "" && dep.git != "", dep.path == "" && dep.git == "" && !has_version:
+		complain(inout out, r, dep.at, fmt.aprintf("dependency `%s` needs exactly one of `version`, `path` and `git`", dep.name), FORM)
+	case dep.path == "" && dep.git == "":
+		dep.value = version_at
+		read_requirement(inout dep, r, version, version_at, inout out)
+		if dep.rev != "" { complain(inout out, r, dep.at, String("`rev` is only for a `git` dependency"), FORM) }
+	case dep.registry != "", dep.package_name != dep.name:
+		complain(inout out, r, dep.at, String("`registry` and `package` are only for a dependency with nothing but a `version`"), FORM)
 	}
 	if !at_line_end(inout r) { complain(inout out, r, {r.pos, r.end}, String("unexpected text after the dependency")) }
 }
@@ -277,10 +324,32 @@ quote :: proc(s: string) -> String {
 	return strings.finish(sink b)
 }
 
+@(private)
+read_requirement :: proc(inout dep: Dependency, r: Reader, value: string, at: Range, inout out: [dynamic]Problem) {
+	dep.req = value
+	if !semver.is_requirement(value) {
+		complain(inout out, r, at, fmt.aprintf("`%s` is not a requirement on a version", value), "such as `1.2.3`, `~1.2`, `=1.2.3` or `>=1.2, <3`")
+	} else if !is_registry_name(dep.package_name) {
+		complain(inout out, r, dep.at, fmt.aprintf("`%s` cannot be the name of a package in a registry", dep.package_name), "use lowercase letters, digits and `_`, or name the package with `package = \"...\"`")
+	}
+}
+
 // Edits work on the text, so comments and formatting survive.
 with_dependency :: proc(m: Manifest, dep: Dependency) -> String {
 	line: String
 	switch {
+	case dep.req != "":
+		b := strings.builder_make()
+		fmt.sbprintf(inout b, "%s = ", dep.name)
+		if dep.registry == "" && dep.package_name == dep.name {
+			fmt.sbprintf(inout b, "%s\n", quote(dep.req))
+		} else {
+			fmt.sbprintf(inout b, "{{ version = %s", quote(dep.req))
+			if dep.package_name != dep.name { fmt.sbprintf(inout b, ", package = %s", quote(dep.package_name)) }
+			if dep.registry != "" { fmt.sbprintf(inout b, ", registry = %s", quote(dep.registry)) }
+			strings.write_string(inout b, " }\n")
+		}
+		line = strings.finish(sink b)
 	case dep.path != "": line = strings.concatenate({dep.name, " = { path = ", quote(dep.path), " }\n"})
 	case dep.rev != "":  line = strings.concatenate({dep.name, " = { git = ", quote(dep.git), ", rev = ", quote(dep.rev), " }\n"})
 	case: line = strings.concatenate({dep.name, " = { git = ", quote(dep.git), " }\n"})

@@ -15,13 +15,17 @@ Usage: odin <command> [options]
 Commands:
   new <name>            create a package in a new directory
   init                  create a package in the current directory
-  add <pkg[@rev]>       add a dependency: owner/repo, a git URL, or ./dir   [--name <name>]
+  search <words>        list the packages in a registry that are about them [--registry <url>]
+  add <pkg[@rev]>       add a dependency: a name in a registry, owner/repo, a git URL,
+                        or ./dir                         [--name <name>] [--registry <url>]
   remove <name>         remove a dependency
-  update [name]         move dependencies to the newest commit of their revision
+  update [name]         move dependencies to the newest version or commit that is asked for
   check [dir]           resolve, type-check and borrow-check, without generating code
   build [dir]           compile to a native executable                     [-o <file>]
   run [dir] [-- args]   build and run
   test [dir]            build and run every @(test) procedure in the tree
+  publish               check this package and send it to a registry
+                                                          [--dry-run] [--registry <url>]
   fmt [path...]         write files the canonical way, in place             [--check]
   cache clean           delete compiler outputs from the cache
 
@@ -29,6 +33,8 @@ Options:
   --release             optimized build without debug instrumentation
   --backend=<name>      compile the generated C23 with ftlc (the default on x86-64 Linux), or
                         with cc ($CC or the system's), clang or gcc (elsewhere)
+  --registry <url>      the registry, instead of $ODIN_REGISTRY or [registry] in odin.toml
+  --dry-run             publish: do everything but send it
   --check               fmt: only list the files that are not formatted, and fail if there are any
   --dump-mir            check: print the verified, drop-elaborated MIR
   --dump-symbols        check: print the mangled name of every procedure
@@ -39,10 +45,11 @@ Options:
 `
 
 Options :: struct {
-	release, dump_mir, dump_symbols, tree_only, no_cache, verbose, test, check: bool,
+	release, dump_mir, dump_symbols, tree_only, no_cache, verbose, test, check, dry_run: bool,
 	out:         string,
 	backend:     string,
 	name:        string,
+	registry:    string,
 	collections: map[string]string,
 	args:        [dynamic]string,
 	program:     []string, // after `--`
@@ -86,8 +93,11 @@ run :: proc(argv: []string) -> int {
 		case a == "--check":              opt.check = true
 		case a == "--no-cache":           opt.no_cache = true
 		case a == "-v", a == "--verbose": opt.verbose = true
-		case a == "-o":     if opt.out = value(argv, inout i); opt.out == "" { return fail("`-o` needs a file name") }
-		case a == "--name": if opt.name = value(argv, inout i); opt.name == "" { return fail("`--name` needs a name") }
+		case a == "-o":         if opt.out = value(argv, inout i); opt.out == "" { return fail("`-o` needs a file name") }
+		case a == "--name":     if opt.name = value(argv, inout i); opt.name == "" { return fail("`--name` needs a name") }
+		case a == "--dry-run":  opt.dry_run = true
+		case a == "--registry": if opt.registry = value(argv, inout i); opt.registry == "" { return fail("`--registry` needs a URL") }
+		case strings.has_prefix(a, "--registry="): opt.registry = a[len("--registry="):]
 		case strings.has_prefix(a, "--backend="):
 			opt.backend = a[len("--backend="):]
 			if _, ok := backend.find_backend(opt.backend); !ok || opt.backend == "" { return fail(fmt.aprintf("unknown backend `%s`; expected %s", opt.backend, backend.BACKENDS)) }
@@ -123,8 +133,14 @@ run :: proc(argv: []string) -> int {
 		cwd, _ := strings.replace_all(here, "\\", "/")
 		return scaffold(".", opt.name if opt.name != "" else cwd[strings.last_index_byte(cwd, '/')+1:])
 	case "add":
-		if !want(opt, 1, 1) { return fail("usage: odin add <pkg[@rev]> [--name <name>]") }
-		return run_add(".", opt.args[0], opt.name)
+		if !want(opt, 1, 1) { return fail("usage: odin add <pkg[@rev]> [--name <name>] [--registry <url>]") }
+		return run_add(".", opt.args[0], opt.name, opt.registry)
+	case "search":
+		if len(opt.args) == 0 { return fail("usage: odin search <words> [--registry <url>]") }
+		return run_search(".", strings.join(opt.args[:], " "), opt.registry)
+	case "publish":
+		if !want(opt, 0, 0) { return fail("usage: odin publish [--dry-run] [--registry <url>]") }
+		return run_publish(".", opt)
 	case "remove":
 		if !want(opt, 1, 1) { return fail("usage: odin remove <name>") }
 		return run_remove(".", opt.args[0])

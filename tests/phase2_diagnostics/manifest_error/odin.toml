@@ -2,7 +2,8 @@
 name = "9lives"
 
 [dependencies]
-json = "1.0"
+json = 1
+yaml = "latest"
 xml = { path = "../xml" }
 
 [tools]

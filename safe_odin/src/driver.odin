@@ -27,7 +27,7 @@ finish :: proc(sink: backend.Sink) -> int {
 
 compile :: proc(command, dir: string, opt: Options) -> int {
 	sink := make_sink()
-	packages, opened := open_packages(inout sink, dir, dir)
+	packages, opened := open_packages(inout sink, dir, dir, opt.registry)
 	if !opened { return max(finish(sink), 1) }
 	tree, loaded := load_tree(inout sink, inout packages, dir, opt)
 	if !loaded { return max(finish(sink), 1) }

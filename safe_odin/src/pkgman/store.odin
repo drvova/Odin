@@ -9,7 +9,8 @@ import "std:strings"
 // `~/.odin/cache` layout:
 //   git/<sha256 of url>.git   bare clones
 //   pkg/<sha256 of tree>/     immutable, content-addressed package sources
-//   origin/<sha256>           for a url and commit: the tree it was found to contain
+//   origin/<sha256>           for a url and commit, or for the checksum of an archive: the tree it was found to contain
+//   registry/                 what was read from registries, see registry.odin
 //   build/<key>.*             compiler outputs, owned by the `cache` package
 cache_root :: proc() -> String {
 	dir, given := os.get_env("ODIN_CACHE_DIR")
@@ -61,8 +62,8 @@ git :: proc(args: []string) -> (out: String, err: String) {
 	// Programs are run with the environment of this process, so they have to go from there.
 	for name in ([]string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_OBJECT_DIRECTORY",
 		"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE", "GIT_IMPLICIT_WORK_TREE"}) {
-			os.unset_env(name)
-		}
+		os.unset_env(name)
+	}
 	command: [dynamic]string
 	append(inout command, "git", "-c", "core.autocrlf=false", "-c", "advice.detachedHead=false")
 	for a in args { append(inout command, a) }
@@ -172,14 +173,26 @@ remember_origin :: proc(url, commit, sum: string) -> bool {
 
 @(private)
 known_origin :: proc(e: Locked) -> bool {
-	sum, err := fs.read_text(origin_path(e.git, e.commit))
+	sum, err := fs.read_text(origin_path(e.git, e.commit) if e.git != "" else origin_path(ARCHIVE, e.checksum))
 	return err == .None && sum == e.sha256
+}
+
+// Finds out what fits, and fetches it. `refresh`: also look for something newer where the clone has an answer.
+fetch :: proc(want: Locked, refresh: bool) -> (locked: Locked, err: String) {
+	if want.git != "" { return fetch_git(want.git, want.rev, refresh) }
+	return fetch_registry(want)
 }
 
 // The store directory for a locked package, fetched again if missing and always verified.
 materialize :: proc(e: Locked) -> (dir: String, err: String) {
 	store := fmt.aprintf("%s/pkg/%s", cache_root(), e.sha256)
-	if !fs.exists(store) || !known_origin(e) {
+	if e.git == "" {
+		if !fs.exists(store) || !known_origin(e) {
+			got, failed := unpack(e)
+			if failed != "" { return String{}, failed }
+			if got != e.sha256 { return String{}, fmt.aprintf("checksum mismatch for `%s` %s: odin.lock has %s for its files, the archive contains %s", e.name, e.version, e.sha256, got) }
+		}
+	} else if !fs.exists(store) || !known_origin(e) {
 		got, failed := fetch_git(e.git, e.commit, false)
 		if failed != "" { return String{}, failed }
 		if got.sha256 != e.sha256 {

@@ -100,6 +100,14 @@ main::proc(){
 	r := cast(int)x+int(y)+transmute(int)z
 	t := x.(int)or_else 3
 	u, u_ok := x.?
+	for name in ([]string{"a","b",
+	"c"}){
+	fmt.println(name)
+	}
+	if x>1&&
+	y>1{
+	x=2
+	}
 	n := 1. + .5+1e3 /* inside */+ f(/* only */)+f( x /* after */ ,y)
 	s := "tab\t  // no comment" // a comment  	
 	o := x \

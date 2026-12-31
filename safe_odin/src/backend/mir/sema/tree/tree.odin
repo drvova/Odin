@@ -18,12 +18,12 @@ is_bottom_layer :: proc(collection: string) -> bool { return collection == "base
 // What the resolver needs to know about a manifest. The package manager lives in another branch of
 // the compiler's own tree, so the root converts between the two.
 Dependency :: struct {
-	name:      string,
-	path:      string, // set for `{ path = "..." }`
-	name_span: Span,
-	path_span: Span,
-	is_git:    bool,
-	index:     int, // position in the package manager's list
+	name:       string,
+	path:       string, // set for `{ path = "..." }`
+	name_span:  Span,
+	path_span:  Span,
+	is_fetched: bool,
+	index:      int, // position in the package manager's list
 }
 
 Manifest :: struct {
@@ -474,7 +474,7 @@ violation :: proc(inout sink: Sink, span: Span, sink message: String, sink label
 check_manifest :: proc(inout sink: Sink, t: Tree, p: Package_Id) -> bool {
 	ok := true
 	for dep in t.packages[p].manifest.dependencies {
-		if dep.is_git { continue }
+		if dep.is_fetched { continue }
 		if _, dep_ok := path_dependency(inout sink, t, p, dep); !dep_ok { ok = false }
 	}
 	return ok
@@ -607,7 +607,7 @@ resolve_import :: proc(inout sink: Sink, inout host: $H, inout l: Loader(H), ino
 		dep := t.packages[p].manifest.dependencies[i]
 		if dep.name != name { continue }
 		dir := String{}
-		if dep.is_git {
+		if dep.is_fetched {
 			stored, fetched := l.hooks.fetch(inout host, inout sink, t.packages[p].manifest.index, dep, strings.leak(mount_path(t, p, name)))
 			if !fetched { return Import{}, false }
 			found, exists := canonical(stored)
@@ -623,7 +623,7 @@ resolve_import :: proc(inout sink: Sink, inout host: $H, inout l: Loader(H), ino
 				dep.name_span, "dependency declared here")
 			return Import{}, false
 		}
-		if dep.is_git {
+		if dep.is_fetched {
 			stored := strings.leak(sink dir)
 			return mount(inout sink, inout host, inout l, inout t, p, name, stored, stored, below(rel, name), span)
 		}

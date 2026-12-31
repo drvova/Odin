@@ -4,6 +4,7 @@ import "backend"
 import "pkgman"
 import "std:fmt"
 import "std:fs"
+import "std:os"
 import "std:strings"
 
 // The package manager and the tree resolver are separate branches of the compiler's own tree and
@@ -15,6 +16,7 @@ Packages :: struct {
 	used:      [dynamic]pkgman.Locked,
 	refresh:   bool,   // `odin update`: ignore existing pins
 	only:      string, // `odin update <pkg>`: refresh just this dependency
+	registry:  string, // `--registry`, or else `$ODIN_REGISTRY`
 }
 
 report_problems :: proc(inout sink: backend.Sink, problems: []pkgman.Problem, text: string) {
@@ -25,13 +27,35 @@ report_problems :: proc(inout sink: backend.Sink, problems: []pkgman.Problem, te
 	}
 }
 
-open_packages :: proc(inout sink: backend.Sink, root, display: string) -> (packages: Packages, ok: bool) {
+open_packages :: proc(inout sink: backend.Sink, root, display, registry: string) -> (packages: Packages, ok: bool) {
 	lock, problems := pkgman.load_lock(root, strings.leak(fmt.aprintf("%s/%s", display, pkgman.LOCKFILE)))
 	if len(problems) > 0 {
 		text, _ := fs.read_text(fmt.aprintf("%s/%s", root, pkgman.LOCKFILE))
 		report_problems(inout sink, problems[:], strings.leak(sink text))
 	}
-	return Packages{root = strings.leak(String(root)), lock = lock}, len(problems) == 0
+	chosen, err := registry_choice(registry)
+	if err != "" { fail(err) }
+	return Packages{root = strings.leak(String(root)), lock = lock, registry = chosen}, len(problems) == 0 && err == ""
+}
+
+// The registry that was named for this one command, "" if none was.
+registry_choice :: proc(option: string) -> (url: string, err: String) {
+	if option != "" { return pkgman.registry_url(strings.leak(String(option))) }
+	given, _ := os.get_env(pkgman.REGISTRY_VARIABLE)
+	if given == "" { return "", "" }
+	return pkgman.registry_url(strings.leak(sink given))
+}
+
+// The registry of a dependency that names none: that of its manifest, else the one that the package around it came from,
+// else that of the project. What a package from one registry asks for is never looked up in another.
+registry_for :: proc(p: Packages, manifest: int, mount: string) -> string {
+	if p.manifests[manifest].registry != "" { return p.manifests[manifest].registry }
+	around := pkgman.Locked{}
+	for e in p.used {
+		if len(e.mount) > len(around.mount) && strings.has_prefix(mount, e.mount) && len(mount) > len(e.mount) && mount[len(e.mount)] == '.' { around = e }
+	}
+	if around.mount != "" { return around.registry }
+	return p.manifests[0].registry if p.manifests[0].registry != "" else p.registry
 }
 
 adapt_manifest :: proc(inout p: Packages, inout sink: backend.Sink, dir, display: string) -> (manifest: backend.Manifest, ok: bool) {
@@ -41,7 +65,7 @@ adapt_manifest :: proc(inout p: Packages, inout sink: backend.Sink, dir, display
 	out := backend.Manifest{found = m.found, name = m.name, index = len(p.manifests)}
 	for d, i in m.dependencies {
 		append(inout out.dependencies, backend.Dependency{
-			name = d.name, path = d.path, is_git = d.git != "", index = i,
+			name = d.name, path = d.path, is_fetched = d.path == "", index = i,
 			name_span = {m.display, d.at.start, d.at.end},
 			path_span = {m.display, d.value.start, d.value.end},
 		})
@@ -54,18 +78,22 @@ adapt_fetch :: proc(inout p: Packages, inout sink: backend.Sink, manifest: int, 
 	fail :: proc(inout to: backend.Sink, dep: backend.Dependency, sink why: String) {
 		backend.error(inout to, "E0463", dep.path_span, fmt.aprintf("cannot fetch package `%s`: %s", dep.name, why), "required here")
 	}
-	want := p.manifests[manifest].dependencies[dep.index]
+	want := pkgman.wanted(p.manifests[manifest].dependencies[dep.index], registry_for(p, manifest, mount))
+	if pkgman.source_of(want) == "" {
+		fail(inout sink, dep, fmt.aprintf("no registry is known; add `[registry]` with a `url` to %s", dep.name_span.file))
+		return "", false
+	}
 	entry: pkgman.Locked
 	pinned := false
-	refresh := p.refresh && (p.only == "" || p.only == want.name)
+	refresh := p.refresh && (p.only == "" || p.only == dep.name)
 	if !refresh {
 		for e in p.lock {
-			if e.mount == mount && e.git == want.git && e.rev == want.rev { entry, pinned = e, true }
+			if e.mount == mount && pkgman.answers(e, want) { entry, pinned = e, true }
 		}
 	}
 	if !pinned {
-		status("Fetching", fmt.aprintf("%s (%s)", want.name, want.git))
-		got, err := pkgman.fetch_git(want.git, want.rev, refresh)
+		status("Fetching", fmt.aprintf("%s (%s)", dep.name, pkgman.source_of(want)))
+		got, err := pkgman.fetch(want, refresh)
 		if err != "" {
 			fail(inout sink, dep, sink err)
 			return "", false
@@ -101,11 +129,11 @@ locked_after :: proc(p: Packages, tree: backend.Tree) -> [dynamic]pkgman.Locked 
 			mount := backend.mount_path(tree, id, d.name)
 			refreshed := p.refresh && (p.only == "" || p.only == d.name)
 			if mount in loaded || refreshed { continue }
-			want := p.manifests[manifest].dependencies[d.index]
-			if d.is_git && !has(p.used[:], mount) {
+			want := pkgman.wanted(p.manifests[manifest].dependencies[d.index], registry_for(p, manifest, mount))
+			if d.is_fetched && !has(p.used[:], mount) {
 				declared := false
 				for e in p.lock {
-					if e.mount != mount || e.git != want.git || e.rev != want.rev { continue }
+					if e.mount != mount || !pkgman.answers(e, want) { continue }
 					append(inout out, e)
 					declared = true
 				}
@@ -118,7 +146,7 @@ locked_after :: proc(p: Packages, tree: backend.Tree) -> [dynamic]pkgman.Locked 
 	return out
 }
 
-run_add :: proc(root, spec, name: string) -> int {
+run_add :: proc(root, spec, name, registry: string) -> int {
 	dep, err := pkgman.parse_spec(spec)
 	if name != "" && (err == "" || dep.name != name) {
 		if !pkgman.is_valid_name(name) { return fail(fmt.aprintf("`%s` is not a valid dependency name", name)) }
@@ -128,7 +156,30 @@ run_add :: proc(root, spec, name: string) -> int {
 	if err != "" { return fail(err) }
 	m, ok := open_manifest(root)
 	if !ok { return 1 }
+	if dep.git == "" && dep.path == "" {
+		url, failed := registry_or_fail(m, registry)
+		if failed { return 1 }
+		if dep.req == "" {
+			version, unknown := pkgman.newest_version(url, dep.package_name)
+			if unknown != "" { return fail(unknown) }
+			dep.req = version
+		}
+		// The manifest has to say it: another time, or for somebody else, the option and the variable are not there.
+		if url != m.registry { dep.registry = url }
+	} else if registry != "" { return fail("`--registry` is only for packages that are given by their name") }
 	return replace_manifest(root, m, pkgman.with_dependency(m, dep), "Adding", dep.name)
+}
+
+// The registry that a command works with.
+registry_or_fail :: proc(m: pkgman.Manifest, option: string) -> (url: string, failed: bool) {
+	chosen, err := registry_choice(option)
+	if err != "" {
+		fail(err)
+		return "", true
+	}
+	if chosen == "" { chosen = m.registry }
+	if chosen == "" { fail(fmt.aprintf("no registry is known; use `--registry <url>`, $%s, or `[registry]` with a `url` in %s", pkgman.REGISTRY_VARIABLE, pkgman.MANIFEST)) }
+	return chosen, chosen == ""
 }
 
 run_remove :: proc(root, name: string) -> int {
@@ -169,7 +220,7 @@ replace_manifest :: proc(root: string, old: pkgman.Manifest, text, verb, name: s
 // Resolves every dependency of every package in the tree, imported or not, and rewrites odin.lock.
 resolve_and_lock :: proc(root: string, refresh: bool, only: string) -> int {
 	sink := make_sink()
-	packages, opened := open_packages(inout sink, root, root)
+	packages, opened := open_packages(inout sink, root, root, "")
 	if !opened { return finish(sink) }
 	packages.refresh, packages.only = refresh, only
 	tree, _ := load_tree(inout sink, inout packages, root, Options{})
@@ -178,7 +229,7 @@ resolve_and_lock :: proc(root: string, refresh: bool, only: string) -> int {
 		manifest := tree.packages[id].manifest.index
 		for d in tree.packages[id].manifest.dependencies {
 			seen ||= d.name == only
-			if !d.is_git { continue }
+			if !d.is_fetched { continue }
 			mount := strings.leak(backend.mount_path(tree, id, d.name))
 			done := false
 			for u in packages.used { done ||= u.mount == mount }

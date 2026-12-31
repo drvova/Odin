@@ -40,7 +40,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bin" && ln -s "$(command -v gcc-14)" "$RUNNER_TEMP/bin/gcc"
       - name: Build the host compiler
         run: ./build_odin.sh release
-      # The compiler builds itself, then phases 1 to 8: the fixtures, FTLC against Clang and GCC under sanitizers, and the smoke fuzz.
+      # The compiler builds itself, then phases 1 to 10: the fixtures, the formatter, the registry, FTLC against Clang and GCC under sanitizers, and the smoke fuzz.
       - name: Gates
         run: tools/check.sh
 

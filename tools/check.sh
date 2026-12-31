@@ -23,7 +23,7 @@ EXTENDED_FUZZ="" ARGS=""
 for arg in "$@"; do case $arg in
 	--extended-fuzz)   EXTENDED_FUZZ=15000;;
 	--extended-fuzz=*) EXTENDED_FUZZ=${arg#*=};;
-	[1-9])             ARGS="$ARGS $arg";;
+	[1-9]|10)          ARGS="$ARGS $arg";;
 	*) echo "check.sh: unknown argument \`$arg\`"; exit 2;;
 esac; done
 
@@ -65,7 +65,7 @@ run_phase() {
 [ -n "$HOST_ODIN" ] || { echo "check.sh: no host odin; run ./build_odin.sh release first"; exit 2; }
 [ -n "$FTLC" ] || { echo "check.sh: no ftlc; tools/check_native.sh does without"; exit 2; }
 build_compiler
-PHASES=${ARGS:-1 2 3 4 5 6 7 9 8}
+PHASES=${ARGS:-1 2 3 4 5 6 7 9 10 8}
 for phase in $PHASES; do
 	[ "$phase" != 8 ] || wait # the fuzzer keeps all processors busy, and to a time limit
 	( trap - EXIT; SECONDS=0; run_phase "$phase" ) >"$WORK/p$phase.log" 2>&1 &

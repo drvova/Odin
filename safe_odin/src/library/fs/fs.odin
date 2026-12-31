@@ -98,12 +98,22 @@ read_entire_file :: proc(path: string) -> (data: [dynamic]u8, err: Error) {
 append_all :: proc(inout to: [dynamic]u8, from: []u8) { for x in from { append(inout to, x) } }
 
 // Creates the file, or replaces what is in it.
-write_entire_file :: proc(path: string, data: []u8) -> Error {
+write_entire_file :: proc(path: string, data: []u8) -> Error { return write(path, data, 1) }
+
+// Creates a file that only this user can read. It is an error if there is something of that name.
+write_private :: proc(path, text: string) -> Error {
+	data := make([dynamic]u8, 0, len(text))
+	for i in 0..<len(text) { append(inout data, text[i]) }
+	return write(path, data[:], 2)
+}
+
+@(private)
+write :: proc(path: string, data: []u8, mode: c.int) -> Error {
 	text, ok := c_path(path)
 	if !ok { return .Invalid_Path }
 	code: c.int
 	unsafe {
-		file := fs_open(cstring(raw_data(text)), 1, &code)
+		file := fs_open(cstring(raw_data(text)), mode, &code)
 		if code == 0 {
 			if len(data) > 0 { code = fs_write(file, raw_data(data), i64(len(data))) }
 			closed := fs_close(file)

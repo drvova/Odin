@@ -130,18 +130,22 @@ int fs_kind(const char *path, int follow) {
 #endif
 }
 
-// Not for programs that another thread starts meanwhile.
+// Not for programs that another thread starts meanwhile. If `writing` is 2, the file must not be there yet, and is for this user only.
 void *fs_open(const char *path, int writing, int *error) {
 #if defined(_WIN32)
 	wchar_t *w = wide(path);
 	if (w == NULL) { *error = INVALID_PATH; return NULL; }
 	errno = 0;
-	FILE *f = _wfopen(w, writing ? L"wbN" : L"rbN");
+	FILE *f = _wfopen(w, writing == 2 ? L"wbxN" : writing ? L"wbN" : L"rbN");
 	*error = f != NULL ? NONE : errno == EACCES && wide_kind(w, 1) == DIRECTORY ? IS_A_DIRECTORY : errno != 0 ? code_of(errno) : OTHER;
 	free(w);
 #else
 	errno = 0;
-	FILE *f = fopen(path, writing ? "wbe" : "rbe");
+	FILE *f;
+	if (writing == 2) {
+		int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+		f = fd < 0 ? NULL : fdopen(fd, "wb");
+	} else f = fopen(path, writing ? "wbe" : "rbe");
 	*error = f != NULL ? NONE : errno != 0 ? code_of(errno) : OTHER;
 #endif
 	return f;

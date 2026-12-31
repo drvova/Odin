@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The gates for a machine without FTLC: lets the Safe Odin compiler build itself and runs the fixtures with
-# `--backend=cc`. Needs nothing beyond bash 3.2 and a C compiler, so it works on macOS and in Git Bash.
+# `--backend=cc`. Needs nothing beyond bash 3.2, a C compiler, curl and Python 3, so it works on macOS and in Git Bash.
 #
 #   tools/check_native.sh            CC names the C compiler, HOST_ODIN the host compiler, and
 #                                    STAGE0_CC the one for the C parts of stage 0 if that has to be another
@@ -47,6 +47,8 @@ BACKEND=cc
 . tools/check_shared.sh
 echo "odin fmt"
 phase9
+echo "Registry"
+phase10
 
 echo "Programs"
 cp -R tests/phase5_codegen "$WORK/programs"

@@ -1,5 +1,6 @@
 package pkgman
 
+import "semver"
 import "std:fmt"
 import "std:fs"
 import "std:strings"
@@ -24,11 +25,21 @@ scaffold :: proc(dir, name: string) -> String {
 	return String{}
 }
 
-// Splits `odin add`'s argument into a dependency: `./dir`, `owner/repo`, `host/owner/repo` or a URL,
-// optionally followed by `@rev`.
+// Splits `odin add`'s argument into a dependency: `name` in a registry, `./dir`, `owner/repo`, `host/owner/repo` or a URL,
+// optionally followed by `@rev`, or by `@` and a requirement on the version.
 parse_spec :: proc(spec: string) -> (dep: Dependency, err: String) {
 	out: Dependency
 	source := keep(spec)
+	if sign := strings.index_byte(source, '@'); is_valid_name(source[:sign] if sign >= 0 else source) {
+		out.name = source[:sign] if sign >= 0 else source
+		out.package_name = out.name
+		if sign >= 0 {
+			out.req = source[sign+1:]
+			if !semver.is_requirement(out.req) { return out, fmt.aprintf("`%s` is not a requirement on a version, such as `1.2.3`, `~1.2` or `=1.2.3`", out.req) }
+		}
+		if !is_registry_name(out.name) { return out, fmt.aprintf("`%s` cannot be the name of a package in a registry: use lowercase letters, digits and `_`", out.name) }
+		return out, ""
+	}
 	at := strings.last_index_byte(source, '@')
 	if at > strings.last_index_byte(source, '/') {
 		out.rev = source[at+1:]
@@ -49,7 +60,7 @@ parse_spec :: proc(spec: string) -> (dep: Dependency, err: String) {
 	case strings.count(source, "/") >= 2:
 		out.git = strings.leak(fmt.aprintf("https://%s", source))
 	case:
-		return out, fmt.aprintf("`%s` is not a package source; use `owner/repo`, a git URL or `./dir`", spec)
+		return out, fmt.aprintf("`%s` is not a package source; use `name` for one in a registry, `owner/repo`, a git URL or `./dir`", spec)
 	}
 	// Last, since a name that is given makes up for it.
 	if !is_valid_name(out.name) { return out, fmt.aprintf("cannot derive a package name from `%s`; pass `--name <name>`", spec) }

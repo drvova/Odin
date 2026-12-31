@@ -8,7 +8,7 @@ external linker, and with the system's Clang or GCC everywhere else.
 ./build_odin.sh release                                    # host compiler, once
 tools/bootstrap.sh                                         # Safe Odin, into safe_odin/build/odin
 safe_odin/build/odin new hello && safe_odin/build/odin run hello
-tools/check.sh                                             # all nine gates
+tools/check.sh                                             # all ten gates
 ```
 
 `ftlc` must be on `PATH` or named by `$FTLC`; `--backend=cc|clang|gcc` does without it, also as an argument of `tools/bootstrap.sh`. `odin --help` lists the commands.
@@ -79,6 +79,44 @@ With `--check` it changes nothing, lists the files that are not formatted, and e
   their permissions. A file with a syntax error, or with `matrix`, `bit_field` or `asm` in it, is reported and left alone.
 - Links are not followed out of the project, the outermost directory with an `odin.toml`: that is an error. Hidden directories and a package's `build/` are skipped.
 
+## Packages from a registry
+
+A registry is a set of files below one URL, laid out as Cargo's sparse registries are. There is no default one. Which is used says, in this order,
+`--registry <url>`, `$ODIN_REGISTRY`, or `[registry]` with a `url` in `odin.toml`.
+
+| | |
+|---|---|
+| `odin search <words>` | names, newest versions that were not yanked, descriptions |
+| `odin add <name>[@<requirement>]` | adds the newest version that will do, or `^` of the newest there is; `--name` mounts it under another name |
+| `odin publish [--dry-run]` | checks the package, packs it, checks what it packed, and sends it; `build/package/` gets the archive and a list of SHA-256 sums |
+
+```toml
+[registry]
+url = "https://packages.example.com/index"
+
+[dependencies]
+mathx = "1.2"                                            # Cargo's requirements: 1.2.3, ~1.2, =1.2.3, >=1.2, <3, 1.*
+old   = { version = "=1.0.0", package = "mathx" }        # also `registry = "url"`
+```
+
+- **Private mounts.** A package is mounted below the one that declares it, and only that one sees it. There is no unification of versions: siblings with
+  different ones each have their own, and `odin.lock` has a pin for every mount.
+- **`odin.lock`** has the version, the checksum of the archive and that of the files in it. A pin stays, also when its version is yanked, until `odin update`;
+  everything else skips yanked versions. With the lockfile and a warm cache, no registry is asked.
+- **Checksums** are compared before an archive is opened. The index is believed because it came over TLS, so `http` is accepted for this machine only.
+- **Archives** are plain `ustar` with nothing in them but files below `<name>-<version>/`. All names are looked at before the first file is written: `..`, absolute paths,
+  links, devices, hidden files, names that Windows cannot have or that differ only in upper and lower case refuse the whole archive. Its `odin.toml` has to
+  have the name and the version that the index gave.
+- **Which registry.** A dependency without a `registry` in a downloaded package is looked up where that package came from, never in yours.
+- **Publishing** needs `name` (lowercase), `version`, `description` and `license`, and no dependency on git. Hidden files, `build/` and `odin.lock` stay at home;
+  links are an error. The tree rule is checked for every package in there, imported or not. The same sources make the same bytes everywhere.
+- **`$ODIN_REGISTRY_TOKEN`** is sent as `Authorization`, only by `publish`, and only to a registry named by the option or the variable, since anybody can write a manifest.
+
+The protocol: `config.json` has `dl`, a template with `{name}`, `{version}`, `{prefix}`, `{lowerprefix}` and `{sha256-checksum}` (or a URL to which `/<name>/<version>/download` is added),
+and `api`. `1/<name>`, `2/<name>`, `3/<n>/<name>` and `<na>/<me>/<name>` have a line of JSON for each version: `name`, `vers`, `deps`, `cksum`, `yanked`.
+`GET <api>/api/v1/packages?q=&per_page=` answers `{"packages": [{"name", "max_version", "description"}], "meta": {"total"}}`; `PUT <api>/api/v1/packages/new` takes the metadata and the
+archive, each after its length in four bytes. Requests are made by `curl` (7.68 or newer), without its `.curlrc`. `tools/registry.py` is a small registry for tests.
+
 ## Standard library
 
 `std:thread` and `std:c`, and the printing procedures of `std:fmt`, are built into the compiler. The rest is Safe Odin source in `src/library/`:
@@ -109,7 +147,8 @@ The compiler's own source obeys the tree rule, so its directories nest the way i
 
 ```
 src/                    commands; wires the three subtrees below
-  pkgman/               odin.toml, odin.lock (commit + SHA-256), git and path dependencies
+  pkgman/               odin.toml, odin.lock (commit or version, SHA-256), path, git and registry dependencies, publishing
+    json/ semver/ tar/  what registries speak
   cache/                content-addressed store
   library/              the sources of std:, embedded
   backend/              Codegen_Backend interface, C23 emitter, FTLC and Clang/GCC drivers, runtime.h
@@ -154,8 +193,9 @@ src/                    commands; wires the three subtrees below
 | 7 | The programs of 5 with Clang and GCC under ASan and UBSan, compared with FTLC; the compiler built by both, checking itself |
 | 8 | 500 seeded mutants of all fixtures: no compiler crash, and every accepted mutant runs clean under ASan and UBSan. `--extended-fuzz` makes it 15,000 |
 | 9 | `odin fmt`: idempotent on every fixture, same MIR and C23 afterwards, links, and the compiler's own source is formatted |
+| 10 | The registry, against `tools/registry.py` on this machine: publish, search, add, run; yanked versions; forged archives, index files, lockfiles and caches |
 
-981 checks in all. `tools/check_native.sh` is for machines without FTLC: it bootstraps with `--backend=cc` and runs the fixtures of 3 and 4, the programs of 5, and 9.
+1027 checks in all. `tools/check_native.sh` is for machines without FTLC: it bootstraps with `--backend=cc` and runs the fixtures of 3 and 4, the programs of 5, 9 and 10.
 `tools/check_windows.sh` cross-compiles for Windows with MinGW and runs the results under Wine, the compiler included. `.github/workflows/safe-odin.yml` runs the first
 on x86-64 Linux, and the second on arm64 Linux, macOS and Windows.
 
