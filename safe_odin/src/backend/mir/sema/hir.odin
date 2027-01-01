@@ -153,9 +153,9 @@ Proc_Inst :: struct {
 	is_foreign: bool,
 	link_name:  string,
 	vendored:   bool,
-	c_source:   int, // of a vendored procedure: index of the file defining it, or -1
-	generic:    bool,
-	depth:      int, // of nested generic instantiations that led here
+	c_source:   int,  // of a vendored procedure: index of the file defining it, or -1
+	generic:    bool, // or declared in one that is
+	depth:      int,  // of nested generic instantiations that led here
 	checked:    bool,
 	defaults:   Defaults,         // the parameters' default values
 	deps:       [dynamic]Inst_Id, // generic instances the body uses

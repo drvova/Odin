@@ -103,6 +103,9 @@ ENDLESS = {
     "procedures": (PAIR + "f :: proc(x: $T) -> int { y: P(T, int); z: P(int, T); return f(y) + f(z) }\n", "_ = f(1)"),
     "long procedures": (PAIR + "f :: proc(x: $T) -> int {\n\tn := 0\n" + "".join(f"\tif n > {i} {{ s := [dynamic]int{{n, {i}}}; n += len(s) * n + {i} }}\n" for i in range(200)) + "\ty: P(T, int); z: P(int, T)\n\treturn n + f(y) + f(z)\n}\n", "_ = f(1)"),
     "wide procedures": (PAIR + "f :: proc(x: $T) -> int {\n\tn := 0\n" + "".join(f"\t{{ y: P(T, [{i + 1}]int); n += f(y) }}\n" for i in range(50)) + "\treturn n\n}\n", "_ = f(1)"),
+    "nested procedures": (PAIR + "f :: proc(x: $T) -> int {\n\tg :: proc(k: int) -> int {\n\t\tn := k\n" + "".join(f"\t\tif n > {i} {{ s := [dynamic]int{{n, {i}}}; n += len(s) * n + {i} }}\n" for i in range(200)) + "\t\treturn n\n\t}\n\ty: P(T, int); z: P(int, T)\n\treturn g(1) + f(y) + f(z)\n}\n", "_ = f(1)"),
+    "wide types": ("".join(f"S{i} :: struct($A: typeid) {{ a: [dynamic]S{i + 1}([dynamic]A), b: [dynamic]S{i + 1}([]A){''.join(f', f{k}: [{k + 1}]A' for k in range(100))} }}\n" for i in range(40)) + "S40 :: struct($A: typeid) { a: int }\n", "x: S0(int); _ = x"),
+    "chains": ("f :: proc(x: $T) -> int {\n\tg :: proc(k: T) -> int { y: [1]T; return f(y) }\n\treturn g(x)\n}\n", "_ = f(1)"),
 }
 
 

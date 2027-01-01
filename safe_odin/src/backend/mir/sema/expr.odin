@@ -43,6 +43,7 @@ check_operand_value :: proc(inout c: Checker, n: Node_Id, hint: Type_Id) -> Expr
 	case tree.Ident:         return check_ident(inout c, n, x)
 	case tree.Selector_Expr: return check_selector(inout c, n, x)
 	case tree.Implicit_Selector_Expr:
+		if hint == T_INVALID { return bad(c, n) } // what is wrong with the type was reported
 		if hint == 0 || kind_of(c, hint) != .Enum {
 			err(inout c, n, "E0282", fmt.aprintf("cannot tell which enum `.%s` belongs to", name_of(c, x.field)), "write the enum's name")
 			return bad(c, n)

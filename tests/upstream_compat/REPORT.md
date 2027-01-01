@@ -11,7 +11,7 @@ Safe Odin is a subset, so rejecting nearly all of upstream is the expected resul
 | `vendor/` | 95 | 10 | 85 | 0 |
 | all | 402 | 21 | 381 | 0 |
 
-## Top 15 unsupported features (`E0658`), 19811 in all, 81 kinds
+## Top 15 unsupported features (`E0658`), 19812 in all, 81 kinds
 
 | | Feature | Occurrences | Files | Most of them in |
 |---:|---|---:|---:|---|
@@ -34,20 +34,20 @@ Safe Odin is a subset, so rejecting nearly all of upstream is the expected resul
 A place that several packages reach counts once. 165 packages (64 of them in `vendor/`) stop before their types are checked,
 because of syntax or of the package tree, so what else they use is not in these numbers.
 
-## All errors by code, 80309 in all
+## All errors by code, 79319 in all
 
 | Code | Occurrences | `base/` | `core/` | `vendor/` | The most frequent one |
 |---|---:|---:|---:|---:|---|
-| E0133 | 32898 | 31 | 29196 | 3671 | field access through a raw pointer requires an `unsafe` block |
-| E0658 | 19811 | 75 | 18509 | 1227 | attribute `require_results` here: not supported by Safe Odin yet |
-| E0412 | 6008 | 0 | 5850 | 158 | expected a type |
-| E0425 | 5315 | 2 | 5006 | 307 | undeclared name `copy` |
-| E0282 | 4821 | 0 | 4764 | 57 | cannot infer the type of this literal |
-| E0308 | 3001 | 0 | 2997 | 4 | expected 1 return value, found 2 |
+| E0133 | 33026 | 31 | 29324 | 3671 | field access through a raw pointer requires an `unsafe` block |
+| E0658 | 19812 | 75 | 18510 | 1227 | attribute `require_results` here: not supported by Safe Odin yet |
+| E0412 | 6017 | 0 | 5859 | 158 | expected a type |
+| E0425 | 5343 | 2 | 5034 | 307 | undeclared name `copy` |
+| E0282 | 5179 | 0 | 5122 | 57 | cannot infer the type of this literal |
 | E0277 | 1846 | 0 | 736 | 1110 | a global cannot own or borrow memory: `Message_Pattern` |
 | E0432 | 1776 | 0 | 1738 | 38 | `base:runtime` is not part of the safe standard library |
-| E0608 | 1699 | 0 | 1699 | 0 | cannot index into `^<invalid>` |
-| E0061 | 780 | 0 | 780 | 0 | wrong number of arguments to `delete` |
+| E0608 | 1701 | 0 | 1701 | 0 | cannot index into `^<invalid>` |
+| E0308 | 1482 | 0 | 1478 | 4 | mismatched types: expected `int`, found `untyped integer` |
+| E0061 | 782 | 0 | 782 | 0 | wrong number of arguments to `delete` |
 | E0594 | 637 | 0 | 628 | 9 | cannot assign to `buf[..]`: a slice is a shared borrow of its elements |
 | E0381 | 463 | 0 | 463 | 0 | uninitialized values are not allowed |
 | E0435 | 302 | 0 | 301 | 1 | a global's initial value must be a compile-time constant |
@@ -59,7 +59,7 @@ because of syntax or of the package tree, so what else they use is not in these 
 | E0599 | 42 | 0 | 42 | 0 | enum `Odin_OS_Type` has no member `UEFI` |
 | E0596 | 18 | 0 | 18 | 0 | cannot iterate over a shared slice by `inout` |
 | E0001 | 16 | 6 | 10 | 0 | expected a type |
-| E0605 | 12 | 0 | 12 | 0 | cannot convert `Filter_Strategy` to `Row_Filter` |
+| E0605 | 13 | 0 | 13 | 0 | cannot convert `Filter_Strategy` to `Row_Filter` |
 | E0004 | 7 | 0 | 7 | 0 | reading variant `[2]u8` of `Alpha_Key` without handling the others |
 | E0603 | 3 | 0 | 3 | 0 | `sqrt` is private to package `std:math` |
 | E0560 | 1 | 0 | 1 | 0 | struct `Operation` has no such field |

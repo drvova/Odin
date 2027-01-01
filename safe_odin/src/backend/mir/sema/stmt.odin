@@ -801,6 +801,10 @@ check_results :: proc(inout c: Checker, n: Node_Id, given: List, inout s: Stmt) 
 		s.x = keep(inout c, e)
 		return
 	}
+	if kind == .Invalid && given.count > 1 { // how many there should be is not known
+		for i in 0..<int(given.count) { _ = check_expr(inout c, node(c, given, i), T_INVALID) }
+		return
+	}
 	if int(given.count) != count {
 		err(inout c, n, "E0308", fmt.aprintf("expected %d return value%s, found %d", count, "" if count == 1 else "s", int(given.count)), fmt.aprintf("procedure returns `%s`", type_name(c, want)))
 		return

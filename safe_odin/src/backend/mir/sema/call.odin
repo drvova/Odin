@@ -470,12 +470,14 @@ instantiate_proc :: proc(inout c: Checker, n: Node_Id, e: Entity_Id, slots: []Sl
 		return 0
 	}
 	kept := keep_bindings(inout c, env[:])
-	before := error_count(c.sink)
+	before := len(c.sink.items) // what is wrong for every `T` does not keep the bodies of the others from being checked
 	c.ctx = home
 	c.ctx.env = kept
+	first := start_counting(inout c)
 	t := resolve_signature(inout c, callee.lit.type, signature(c, callee.lit))
+	if first { stop_counting(inout c) }
 	c.ctx = here
-	if error_count(c.sink) > before { return 0 }
+	if len(c.sink.items) > before { return 0 }
 	name := shown(fmt.aprintf("%s(%s)", callee.name, strings.join(names[:], ", ")))
 	inst := add_inst(inout c, Proc_Inst{entity = e, pkg = callee.pkg, name = name, cname = cname, type = t, env = kept, lit = callee.lit, outer = home, span = callee.span, generic = true, depth = depth})
 	c.instances[cname] = inst
@@ -567,9 +569,9 @@ infer :: proc(inout c: Checker, inout env: [dynamic]Binding, inout order: [dynam
 too_many :: proc(inout c: Checker, n: Node_Id, generic: Entity) -> bool {
 	if c.endless { return true }
 	c.generics += 1
-	if c.generics <= MAX_INSTANCES && c.generated <= MAX_GENERATED { return false }
+	if c.generics <= MAX_INSTANCES && c.generated+(amount(c)-c.counted if c.counted >= 0 else 0) <= MAX_GENERATED { return false }
 	c.endless = true
-	what := fmt.aprintf("more than %d instantiations of generic procedures and types", MAX_INSTANCES) if c.generics > MAX_INSTANCES else fmt.aprintf("instantiations of generic procedures with more than %d expressions", MAX_GENERATED)
+	what := fmt.aprintf("more than %d instantiations of generic procedures and types", MAX_INSTANCES) if c.generics > MAX_INSTANCES else fmt.aprintf("more than %d expressions, types, fields and parameters in instantiations of generic procedures and types", MAX_GENERATED)
 	label(err(inout c, n, "E0275", fmt.aprintf("%s in one package", what), "this one is too many"), inout c.sink, generic.span, fmt.aprintf("while instantiating `%s`", generic.name))
 	return true
 }
@@ -622,7 +624,9 @@ instantiate_struct :: proc(inout c: Checker, n: Node_Id, given: List, alias: Ent
 	c.structs += 1
 	c.ctx = home
 	c.ctx.env = keep_bindings(inout c, env[:])
+	first := start_counting(inout c)
 	resolve_named_type(inout c, holder, generic.expr, name, cname, kept)
+	if first { stop_counting(inout c) }
 	c.ctx = here
 	c.structs -= 1
 	if c.structs == 0 { c.too_deep = false }

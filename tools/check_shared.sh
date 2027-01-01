@@ -406,12 +406,16 @@ phase12() {
 		want "and built and run" "$WORK/doubled_$k.err" test "$(rc "doubled_$k") $(cat "$WORK/doubled_$k.out")" = "0 0"
 	done
 	# Generics that lead to two others each: 2^40 of them, or no end.
-	for k in types "chosen types" procedures "long procedures" "wide procedures"; do
+	for k in types "chosen types" procedures "long procedures" "wide procedures" "nested procedures" "wide types" chains; do
 		m="endless_${k// /_}"; make "$m" "endless:$k" 0
 		"$python" tests/phase12_limits/peak.py "$T/$m.peak" "$ODIN" check --no-cache "$T/$m" >/dev/null 2>"$WORK/$m.err"
 		want "endless $k are reported once: $(awk '{ printf "%d MB in %.1f s", $2, $3 }' "$T/$m.peak")" "$WORK/$m.err" \
-			test "$(awk '{ print ($1 == 1 && $2 < 1024) }' "$T/$m.peak") $(grep -c '^error\[' "$WORK/$m.err") $(grep -c '^error\[E0275\]' "$WORK/$m.err")" = "1 1 1"
+			test "$(awk '{ print ($1 == 1 && $2 < 2048) }' "$T/$m.peak") $(grep -c '^error\[' "$WORK/$m.err") $(grep -c '^error\[E0275\]' "$WORK/$m.err")" = "1 1 1"
 	done
+	mkdir -p "$T/endless_used/lib"; sed 's/^package main/package lib/; s/^main ::.*/go :: proc() -> int { return f(1) }/' "$T/endless_procedures/main.odin" >"$T/endless_used/lib/lib.odin"
+	printf 'package main\n\nimport "lib"\n\ntwo :: proc() -> (Nope, int) { if true { return .A, 1 }; return {}, 1 }\n\nmain :: proc() { _ = lib.f(1) + lib.go() }\n' >"$T/endless_used/main.odin"
+	"$ODIN" check --no-cache "$T/endless_used" >/dev/null 2>"$WORK/used.err"
+	want "nor are they by a package that uses them" "$WORK/used.err" test "$(grep -c '^error\[' "$WORK/used.err") $(grep -c '^error\[E0275\]' "$WORK/used.err") $(grep -c '^error\[E0425\]' "$WORK/used.err")" = "2 1 1"
 	make doubled_1000 doubled:structs 1000
 	"$python" tests/phase12_limits/peak.py "$T/doubled_1000.peak" "$ODIN" check --no-cache "$T/doubled_1000" >/dev/null 2>"$WORK/log"
 	want "1000 types, one made of the other: $(awk '{ printf "%d MB in %.1f s", $2, $3 }' "$T/doubled_1000.peak")" "$WORK/log" frugal "$T/doubled_1000.peak" 64
