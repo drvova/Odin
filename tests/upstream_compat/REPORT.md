@@ -34,7 +34,7 @@ Safe Odin is a subset, so rejecting nearly all of upstream is the expected resul
 A place that several packages reach counts once. 165 packages (64 of them in `vendor/`) stop before their types are checked,
 because of syntax or of the package tree, so what else they use is not in these numbers.
 
-## All errors by code, 79319 in all
+## All errors by code, 76624 in all
 
 | Code | Occurrences | `base/` | `core/` | `vendor/` | The most frequent one |
 |---|---:|---:|---:|---:|---|
@@ -42,7 +42,7 @@ because of syntax or of the package tree, so what else they use is not in these 
 | E0658 | 19812 | 75 | 18510 | 1227 | attribute `require_results` here: not supported by Safe Odin yet |
 | E0412 | 6017 | 0 | 5859 | 158 | expected a type |
 | E0425 | 5343 | 2 | 5034 | 307 | undeclared name `copy` |
-| E0282 | 5179 | 0 | 5122 | 57 | cannot infer the type of this literal |
+| E0282 | 2484 | 0 | 2439 | 45 | cannot infer the type of this literal |
 | E0277 | 1846 | 0 | 736 | 1110 | a global cannot own or borrow memory: `Message_Pattern` |
 | E0432 | 1776 | 0 | 1738 | 38 | `base:runtime` is not part of the safe standard library |
 | E0608 | 1701 | 0 | 1701 | 0 | cannot index into `^<invalid>` |
