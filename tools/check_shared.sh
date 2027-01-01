@@ -405,6 +405,16 @@ phase12() {
 		run "doubled_$k" run --no-cache ${BACKEND:+--backend=$BACKEND} "$T/doubled_$k"
 		want "and built and run" "$WORK/doubled_$k.err" test "$(rc "doubled_$k") $(cat "$WORK/doubled_$k.out")" = "0 0"
 	done
+	# Generics that lead to two others each: 2^40 of them, or no end.
+	for k in types "chosen types" procedures "long procedures" "wide procedures"; do
+		m="endless_${k// /_}"; make "$m" "endless:$k" 0
+		"$python" tests/phase12_limits/peak.py "$T/$m.peak" "$ODIN" check --no-cache "$T/$m" >/dev/null 2>"$WORK/$m.err"
+		want "endless $k are reported once: $(awk '{ printf "%d MB in %.1f s", $2, $3 }' "$T/$m.peak")" "$WORK/$m.err" \
+			test "$(awk '{ print ($1 == 1 && $2 < 1024) }' "$T/$m.peak") $(grep -c '^error\[' "$WORK/$m.err") $(grep -c '^error\[E0275\]' "$WORK/$m.err")" = "1 1 1"
+	done
+	make doubled_1000 doubled:structs 1000
+	"$python" tests/phase12_limits/peak.py "$T/doubled_1000.peak" "$ODIN" check --no-cache "$T/doubled_1000" >/dev/null 2>"$WORK/log"
+	want "1000 types, one made of the other: $(awk '{ printf "%d MB in %.1f s", $2, $3 }' "$T/doubled_1000.peak")" "$WORK/log" frugal "$T/doubled_1000.peak" 64
 	# C compilers need half a minute for the pairs, and GCC 7 GB, so these are for FTLC.
 	RUNS=; for k in or_return return or_return_kept defer; do for b in ${BACKEND:-ftlc clang gcc}; do RUNS="$RUNS $k.$b"; done; done
 	[ -n "${BACKEND:-}" ] || RUNS="$RUNS or_return_pairs.ftlc return_pairs.ftlc return_kept.ftlc or_return_moved.ftlc defer_or_return.ftlc defer_moved.ftlc defer_lent.ftlc defer_taken.ftlc"

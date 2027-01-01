@@ -96,6 +96,22 @@ def doubled(kind, n):
     return f'package main\n\nimport "std:fmt"\n\n{head}A0 :: int\n{types}\nmain :: proc() {{\n\tx: A{n}\n\tfmt.println({value})\n}}\n'
 
 
+PAIR = "P :: struct($A, $B: typeid) { a: [dynamic]A, b: [dynamic]B }\n"
+ENDLESS = {
+    "types": ("Q :: struct($A: typeid) { a: [dynamic]Q([dynamic]A), b: [dynamic]Q([]A) }\n", "x: Q(int); _ = x"),
+    "chosen types": ("".join(f"S{i} :: struct($A: typeid) {{ a: [dynamic]S{i + 1}([dynamic]A), b: [dynamic]S{i + 1}([]A) }}\n" for i in range(40)) + "S40 :: struct($A: typeid) { a: int }\n", "x: S0(int); _ = x"),
+    "procedures": (PAIR + "f :: proc(x: $T) -> int { y: P(T, int); z: P(int, T); return f(y) + f(z) }\n", "_ = f(1)"),
+    "long procedures": (PAIR + "f :: proc(x: $T) -> int {\n\tn := 0\n" + "".join(f"\tif n > {i} {{ s := [dynamic]int{{n, {i}}}; n += len(s) * n + {i} }}\n" for i in range(200)) + "\ty: P(T, int); z: P(int, T)\n\treturn n + f(y) + f(z)\n}\n", "_ = f(1)"),
+    "wide procedures": (PAIR + "f :: proc(x: $T) -> int {\n\tn := 0\n" + "".join(f"\t{{ y: P(T, [{i + 1}]int); n += f(y) }}\n" for i in range(50)) + "\treturn n\n}\n", "_ = f(1)"),
+}
+
+
+def endless(kind):
+    """Generics that need two or more others each, so there are far too many before any of them is deep."""
+    head, use = ENDLESS[kind]
+    return f"package main\n\n{head}\nmain :: proc() {{ {use} }}\n"
+
+
 def expected(n):
     """What the program of `long` prints: the digits up to `at`, and whether it came to the end."""
     return "".join(f"{at} {sum(len(str(k)) for k in range(at))} {str(at == n).lower()}\n" for at in [0, 1, n // 2, n - 1, n])
@@ -104,4 +120,4 @@ def expected(n):
 if __name__ == "__main__":
     what, n = sys.argv[1], int(sys.argv[2])
     sys.stdout.reconfigure(newline="\n")
-    sys.stdout.write(expected(n) if what == "expected" else DEEP[what[5:]](n) if what.startswith("deep:") else doubled(what[8:], n) if what.startswith("doubled:") else wrong_way(n) if what == "wrong_way" else long(what, n))
+    sys.stdout.write(expected(n) if what == "expected" else DEEP[what[5:]](n) if what.startswith("deep:") else endless(what[8:]) if what.startswith("endless:") else doubled(what[8:], n) if what.startswith("doubled:") else wrong_way(n) if what == "wrong_way" else long(what, n))

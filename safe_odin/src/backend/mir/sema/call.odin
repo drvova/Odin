@@ -463,6 +463,7 @@ instantiate_proc :: proc(inout c: Checker, n: Node_Id, e: Entity_Id, slots: []Sl
 		use_inst(inout c, inst)
 		return inst
 	}
+	if too_many(inout c, n, callee) { return 0 }
 	depth := c.insts[here.inst].depth+1 if here.inst != 0 else 1
 	if depth > MAX_GENERIC {
 		label(err(inout c, n, "E0275", fmt.aprintf("more than %d instantiations of generic procedures lead to one another", MAX_GENERIC), "each needs yet another one"), inout c.sink, callee.span, fmt.aprintf("while instantiating `%s`", callee.name))
@@ -560,6 +561,19 @@ infer :: proc(inout c: Checker, inout env: [dynamic]Binding, inout order: [dynam
 	return true
 }
 
+// Counts one more instantiation, unless there are so many already that there is no end to them, or none worth waiting
+// for: with two that lead to two each, and so on, none of them is very deep.
+@(private="file")
+too_many :: proc(inout c: Checker, n: Node_Id, generic: Entity) -> bool {
+	if c.endless { return true }
+	c.generics += 1
+	if c.generics <= MAX_INSTANCES && c.generated <= MAX_GENERATED { return false }
+	c.endless = true
+	what := fmt.aprintf("more than %d instantiations of generic procedures and types", MAX_INSTANCES) if c.generics > MAX_INSTANCES else fmt.aprintf("instantiations of generic procedures with more than %d expressions", MAX_GENERATED)
+	label(err(inout c, n, "E0275", fmt.aprintf("%s in one package", what), "this one is too many"), inout c.sink, generic.span, fmt.aprintf("while instantiating `%s`", generic.name))
+	return true
+}
+
 @(private)
 origin :: proc(c: Checker, e: Entity_Id) -> Entity_Id {
 	at := e
@@ -593,7 +607,9 @@ instantiate_struct :: proc(inout c: Checker, n: Node_Id, given: List, alias: Ent
 	}
 	cname := bracket(c, generic.cname, args[:])
 	if t, ok := c.types.by_cname[cname]; ok { return t }
+	if c.too_deep || too_many(inout c, n, generic) { return T_INVALID }
 	if c.structs >= MAX_GENERIC {
+		c.too_deep = true
 		label(err(inout c, n, "E0275", fmt.aprintf("more than %d instantiations of parametric types lead to one another", MAX_GENERIC), "each needs yet another one"), inout c.sink, generic.span, fmt.aprintf("while instantiating `%s`", generic.name))
 		return T_INVALID
 	}
@@ -609,6 +625,7 @@ instantiate_struct :: proc(inout c: Checker, n: Node_Id, given: List, alias: Ent
 	resolve_named_type(inout c, holder, generic.expr, name, cname, kept)
 	c.ctx = here
 	c.structs -= 1
+	if c.structs == 0 { c.too_deep = false }
 	return c.entities[holder].type
 }
 

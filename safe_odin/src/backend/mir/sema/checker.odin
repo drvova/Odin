@@ -86,6 +86,8 @@ Defaulting :: struct {
 // Limits on what one program may ask of the compiler's own stack and memory.
 MAX_DEPTH     :: 400       // nested expressions, types and blocks; `main` has a stack for many times as many
 MAX_GENERIC   :: 100       // generic instantiations leading to one another
+MAX_INSTANCES :: 50_000    // generic instantiations made for one package
+MAX_GENERATED :: 2_000_000 // expressions in the bodies of those
 MAX_DEFAULTS  :: 4096      // default arguments that one call leads to
 MAX_MAP_VALUE :: 1 << 24   // the program holds one zero value for lookups that find nothing
 MAX_SIZE      :: 1<<32 - 1 // of one value, the C backend's limit
@@ -130,9 +132,13 @@ Checker :: struct {
 	instances:  map[string]Inst_Id,
 	loops:      [dynamic]Loop,
 	defaulting: [dynamic]Defaulting,
-	defaults:   int, // default arguments filled in so far, for the outermost call
-	depth:      int, // of nested expressions, types and blocks being checked
-	structs:    int, // of nested parametric types being resolved
+	defaults:   int,  // default arguments filled in so far, for the outermost call
+	depth:      int,  // of nested expressions, types and blocks being checked
+	structs:    int,  // of nested parametric types being resolved
+	too_deep:   bool, // that was reported for the outermost of them
+	generics:   int,  // instantiations made for the package being checked
+	generated:  int,  // expressions in the bodies of those
+	endless:    bool, // there were too many, and that was reported
 	unsized:    [dynamic]Unsized,
 }
 
@@ -831,6 +837,7 @@ is_static :: proc(c: Checker, e: Expr) -> bool {
 
 // Checks every body of a package and collects what its object code needs.
 check_package :: proc(inout c: Checker, p: Package_Id) {
+	c.generics, c.generated, c.endless = 0, 0, false
 	declare(inout c, p)
 	for i in 0..<len(c.infos[p].order) {
 		id := c.infos[p].order[i]
@@ -849,7 +856,12 @@ check_package :: proc(inout c: Checker, p: Package_Id) {
 	for i in 0..<len(c.unsized) { settle_parts(inout c, c.unsized[i].type) }
 	for i := 0; i < len(c.infos[p].insts); i += 1 {
 		inst := c.infos[p].insts[i]
-		if !c.insts[inst].checked { check_body(inout c, inst) }
+		if c.endless && c.insts[inst].generic { continue }
+		if !c.insts[inst].checked {
+			before := len(c.exprs)
+			check_body(inout c, inst)
+			if c.insts[inst].generic { c.generated += len(c.exprs) - before }
+		}
 		for k in 0..<len(c.insts[inst].deps) { require_inst(inout c, p, c.insts[inst].deps[k]) }
 	}
 	for i in 0..<len(c.unsized) {

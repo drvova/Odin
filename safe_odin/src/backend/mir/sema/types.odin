@@ -157,11 +157,15 @@ make_types :: proc() -> Types {
 // Whether a type is owned or borrowed is asked for all the time, so it is noted once it is certain.
 @(private)
 settle :: proc(inout t: Types, id: Type_Id) {
-	if t.all[id].drop_known && t.all[id].borrow_known || contains(t, id, .Pending) { return }
+	if is_settled(t.all[id]) || contains(t, id, .Pending) { return }
 	drops, borrows := contains(t, id, .Owned), contains(t, id, .Borrow)
 	t.all[id].drop_known, t.all[id].drop_result = true, drops
 	t.all[id].borrow_known, t.all[id].borrow_result = true, borrows
 }
+
+// Whether nothing that it consists of is pending, nor ever will be again.
+@(private="file")
+is_settled :: proc(t: Type) -> bool { return t.drop_known && t.borrow_known }
 
 @(private)
 intern :: proc(inout c: Checker, t: Type) -> Type_Id {
@@ -339,6 +343,13 @@ contains :: proc(types: Types, t: Type_Id, trait: Trait) -> bool {
 any_component :: proc(types: Types, id: Type_Id, trait: Trait, inout visited: [dynamic]Type_Id) -> bool {
 	t := types.all[id]
 	if has_trait(t, trait) { return true }
+	if is_settled(t) {
+		#partial switch trait {
+		case .Pending: return false
+		case .Owned:   return t.drop_result
+		case .Borrow:  return t.borrow_result
+		}
+	}
 	for v in visited { if v == id { return false } }
 	append(inout visited, id)
 	#partial switch t.kind {
@@ -433,13 +444,14 @@ fits_key :: proc(c: Checker, id: Type_Id, inout fitting: [dynamic]Type_Id) -> bo
 	return false
 }
 
-// Whether `t` contains `target` by value, which would give it infinite size.
+// Whether `t` contains `target`, which is not settled yet, by value, which would give it infinite size.
 @(private)
 contains_by_value :: proc(c: Checker, id, target: Type_Id, inout visited: [dynamic]Type_Id) -> bool {
 	inner :: proc(c: Checker, t, target: Type_Id, inout visited: [dynamic]Type_Id) -> bool { return t == target || contains_by_value(c, t, target, inout visited) }
 	for v in visited { if v == id { return false } }
 	append(inout visited, id)
 	t := c.types.all[id]
+	if is_settled(t) { return false }
 	#partial switch t.kind {
 	case .Array: return inner(c, t.elem, target, inout visited)
 	case .Struct, .Tuple:
