@@ -87,7 +87,7 @@ Defaulting :: struct {
 MAX_DEPTH     :: 400       // nested expressions, types and blocks; `main` has a stack for many times as many
 MAX_GENERIC   :: 100       // generic instantiations leading to one another
 MAX_INSTANCES :: 50_000    // generic instantiations made for one package
-MAX_GENERATED :: 2_000_000 // expressions, types, fields and parameters that come with those
+MAX_GENERATED :: 3_000_000 // what comes with those, in expressions: see `amount`
 MAX_DEFAULTS  :: 4096      // default arguments that one call leads to
 MAX_MAP_VALUE :: 1 << 24   // the program holds one zero value for lookups that find nothing
 MAX_SIZE      :: 1<<32 - 1 // of one value, the C backend's limit
@@ -840,7 +840,8 @@ is_static :: proc(c: Checker, e: Expr) -> bool {
 }
 
 // Checks every body of a package and collects what its object code needs.
-check_package :: proc(inout c: Checker, p: Package_Id) {
+// `broken` says whether a package that `p` uses has errors.
+check_package :: proc(inout c: Checker, p: Package_Id, broken: bool) {
 	c.generics, c.generated, c.counted, c.endless = 0, 0, -1, false
 	declare(inout c, p)
 	for i in 0..<len(c.infos[p].order) {
@@ -860,9 +861,9 @@ check_package :: proc(inout c: Checker, p: Package_Id) {
 	for i in 0..<len(c.unsized) { settle_parts(inout c, c.unsized[i].type) }
 	for i := 0; i < len(c.infos[p].insts); i += 1 {
 		inst := c.infos[p].insts[i]
-		// What is left out for good is not reported by the packages that use it either.
-		if c.endless && c.insts[inst].generic { c.insts[inst].checked = true }
-		if !c.insts[inst].checked {
+		if c.endless && c.insts[inst].generic && !c.insts[inst].checked { c.insts[inst].left_out = true }
+		// A package that uses the one with too many would only report the same. Any other may well need this one.
+		if !c.insts[inst].checked && !(c.insts[inst].left_out && (c.endless || broken)) {
 			first := c.insts[inst].generic && start_counting(inout c)
 			check_body(inout c, inst)
 			if first { stop_counting(inout c) }
@@ -878,7 +879,11 @@ check_package :: proc(inout c: Checker, p: Package_Id) {
 
 // How much there is of everything that instantiations can make much of.
 @(private)
-amount :: proc(c: Checker) -> int { return len(c.exprs) + len(c.types.all) + len(c.types.fields) + len(c.types.params) }
+amount :: proc(c: Checker) -> int {
+	large := len(c.types.all) + len(c.entities) + len(c.insts) // these take about as much memory as four of the others
+	parts := len(c.types.fields) + len(c.types.params) + len(c.types.lists)
+	return 4*large + parts + len(c.exprs) + len(c.stmts) + len(c.scopes) + len(c.locals)
+}
 
 // Counts what is made from here on, unless this is a part of something for which that is done already.
 @(private)

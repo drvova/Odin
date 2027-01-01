@@ -68,7 +68,7 @@ compile :: proc(command, dir: string, opt: Options) -> int {
 		}
 		status("Checking" if command == "check" else "Compiling", path)
 		errors := backend.error_count(c.sink)
-		backend.check_package(inout c, p)
+		backend.check_package(inout c, p, broken[p])
 		if opt.dump_symbols {
 			for inst in c.infos[p].insts { fmt.println(c.insts[inst].link_name if c.insts[inst].is_foreign else c.insts[inst].cname) }
 		}

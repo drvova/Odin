@@ -571,8 +571,9 @@ too_many :: proc(inout c: Checker, n: Node_Id, generic: Entity) -> bool {
 	c.generics += 1
 	if c.generics <= MAX_INSTANCES && c.generated+(amount(c)-c.counted if c.counted >= 0 else 0) <= MAX_GENERATED { return false }
 	c.endless = true
-	what := fmt.aprintf("more than %d instantiations of generic procedures and types", MAX_INSTANCES) if c.generics > MAX_INSTANCES else fmt.aprintf("more than %d expressions, types, fields and parameters in instantiations of generic procedures and types", MAX_GENERATED)
-	label(err(inout c, n, "E0275", fmt.aprintf("%s in one package", what), "this one is too many"), inout c.sink, generic.span, fmt.aprintf("while instantiating `%s`", generic.name))
+	what := fmt.aprintf("more than %d instantiations of generic procedures and types in one package", MAX_INSTANCES)
+	if c.generics <= MAX_INSTANCES { what = fmt.aprintf("the instantiations of generic procedures and types in one package amount to more than %d expressions", MAX_GENERATED) }
+	label(err(inout c, n, "E0275", sink what, "this one is too many"), inout c.sink, generic.span, fmt.aprintf("while instantiating `%s`", generic.name))
 	return true
 }
 

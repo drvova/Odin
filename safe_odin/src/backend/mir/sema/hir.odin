@@ -157,6 +157,7 @@ Proc_Inst :: struct {
 	generic:    bool, // or declared in one that is
 	depth:      int,  // of nested generic instantiations that led here
 	checked:    bool,
+	left_out:   bool,             // not checked, as a package that needs it has too many
 	defaults:   Defaults,         // the parameters' default values
 	deps:       [dynamic]Inst_Id, // generic instances the body uses
 }
