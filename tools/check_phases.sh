@@ -441,6 +441,15 @@ phase6() {
 	want "with both copies working" "$WORK/twin.out" test "$(cat "$WORK/twin.out")" = "1 2"
 	want "under distinct symbols" "$T/twin/build/debug/$R.c" test "$(grep -c '^static int64_t odin__e01_tree__[ab]__lib__plain(void);$' "$T/twin/build/debug/$R.c")" = 2
 
+	# So do names that are too long to be written out, wherever the package is mounted, and however long the way there is.
+	cp -R tests/phase6_cache/long_twin "$T/long_twin"
+	mkdir "$T/long_twin/b_with_a_name_of_its_own"; cp -R "$T/long_twin/a/lib" "$T/long_twin/b_with_a_name_of_its_own/"
+	sed 's/^package a$/package b_with_a_name_of_its_own/' "$T/long_twin/a/a.odin" > "$T/long_twin/b_with_a_name_of_its_own/b.odin"
+	step long_twin "a package with long names is compiled once, too" "built:long_twin.a.lib built:long_twin.a fresh:long_twin.b_with_a_name_of_its_own.lib built:long_twin.b_with_a_name_of_its_own built:long_twin" run "$T/long_twin"
+	want "with both copies working" "$WORK/long_twin.out" test "$(cat "$WORK/long_twin.out")" = "2101 3102"
+	cp "$T/long_twin/build/debug/long_twin.c" "$WORK/long_twin.c"; run long_fresh run --no-cache "$T/long_twin"
+	want "and as they are without the cache" "$WORK/long_fresh.err" cmp -s "$WORK/long_twin.c" "$T/long_twin/build/debug/long_twin.c"
+
 	# Errors are never cached.
 	cp -R tests/phase4_safety/fail/M01_use_after_move "$T/bad"
 	run bad1 check "$T/bad"; run bad2 check "$T/bad"

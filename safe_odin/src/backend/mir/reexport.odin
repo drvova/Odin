@@ -56,6 +56,7 @@ needs_drop     :: sema.needs_drop
 is_scalar      :: sema.is_scalar
 int_range      :: sema.int_range
 path_cname     :: sema.path_cname
+is_shortened   :: sema.is_shortened
 tests_of       :: sema.tests_of
 find_main      :: sema.find_main
 has_borrow     :: sema.has_borrow

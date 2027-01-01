@@ -181,27 +181,27 @@ compose :: proc(inout c: Checker, t: Type) -> Type_Id {
 }
 
 pointer_to :: proc(inout c: Checker, elem: Type_Id) -> Type_Id {
-	return compose(inout c, Type{kind = .Pointer, name = strings.leak(fmt.aprintf("^%s", c.types.all[elem].name)), cname = bracket(c, "odin_ptr", {elem}), elem = elem})
+	return compose(inout c, Type{kind = .Pointer, name = shown(fmt.aprintf("^%s", c.types.all[elem].name)), cname = bracket(c, "odin_ptr", {elem}), elem = elem})
 }
 multi_pointer_to :: proc(inout c: Checker, elem: Type_Id) -> Type_Id {
-	return compose(inout c, Type{kind = .Multi_Pointer, name = strings.leak(fmt.aprintf("[^]%s", c.types.all[elem].name)), cname = bracket(c, "odin_mptr", {elem}), elem = elem})
+	return compose(inout c, Type{kind = .Multi_Pointer, name = shown(fmt.aprintf("[^]%s", c.types.all[elem].name)), cname = bracket(c, "odin_mptr", {elem}), elem = elem})
 }
 slice_of :: proc(inout c: Checker, elem: Type_Id) -> Type_Id {
-	return compose(inout c, Type{kind = .Slice, name = strings.leak(fmt.aprintf("[]%s", c.types.all[elem].name)), cname = bracket(c, "odin_slice", {elem}), elem = elem})
+	return compose(inout c, Type{kind = .Slice, name = shown(fmt.aprintf("[]%s", c.types.all[elem].name)), cname = bracket(c, "odin_slice", {elem}), elem = elem})
 }
 dynamic_of :: proc(inout c: Checker, elem: Type_Id) -> Type_Id {
-	return compose(inout c, Type{kind = .Dynamic, name = strings.leak(fmt.aprintf("[dynamic]%s", c.types.all[elem].name)), cname = bracket(c, "odin_dyn", {elem}), elem = elem})
+	return compose(inout c, Type{kind = .Dynamic, name = shown(fmt.aprintf("[dynamic]%s", c.types.all[elem].name)), cname = bracket(c, "odin_dyn", {elem}), elem = elem})
 }
 map_of :: proc(inout c: Checker, key, elem: Type_Id) -> Type_Id {
-	return compose(inout c, Type{kind = .Map, name = strings.leak(fmt.aprintf("map[%s]%s", c.types.all[key].name, c.types.all[elem].name)), cname = bracket(c, "odin_map", {key, elem}), key = key, elem = elem})
+	return compose(inout c, Type{kind = .Map, name = shown(fmt.aprintf("map[%s]%s", c.types.all[key].name, c.types.all[elem].name)), cname = bracket(c, "odin_map", {key, elem}), key = key, elem = elem})
 }
 array_of :: proc(inout c: Checker, elem: Type_Id, count: int) -> Type_Id {
 	head := strings.leak(fmt.aprintf("odin_arr%d", count))
 	cname := bracket(c, head, {elem})
-	return compose(inout c, Type{kind = .Array, name = strings.leak(fmt.aprintf("[%d]%s", count, c.types.all[elem].name)), cname = cname, elem = elem, count = count})
+	return compose(inout c, Type{kind = .Array, name = shown(fmt.aprintf("[%d]%s", count, c.types.all[elem].name)), cname = cname, elem = elem, count = count})
 }
 ref_to :: proc(inout c: Checker, elem: Type_Id, mut: bool) -> Type_Id {
-	return compose(inout c, Type{kind = .Ref, name = strings.leak(fmt.aprintf("%s %s", "inout" if mut else "in", c.types.all[elem].name)), cname = bracket(c, "odin_mut" if mut else "odin_ref", {elem}), elem = elem, mut = mut})
+	return compose(inout c, Type{kind = .Ref, name = shown(fmt.aprintf("%s %s", "inout" if mut else "in", c.types.all[elem].name)), cname = bracket(c, "odin_mut" if mut else "odin_ref", {elem}), elem = elem, mut = mut})
 }
 tuple_of :: proc(inout c: Checker, types: []Type_Id) -> Type_Id {
 	cname := bracket(c, "odin_tuple", types)
@@ -212,7 +212,7 @@ tuple_of :: proc(inout c: Checker, types: []Type_Id) -> Type_Id {
 		append(inout c.types.fields, Field{name = strings.leak(fmt.aprintf("%d", i)), type = t})
 		append(inout parts, c.types.all[t].name)
 	}
-	return compose(inout c, Type{kind = .Tuple, name = strings.leak(fmt.aprintf("(%s)", strings.join(parts[:], ", "))), cname = cname, fields = List{first, u32(len(types))}})
+	return compose(inout c, Type{kind = .Tuple, name = shown(fmt.aprintf("(%s)", strings.join(parts[:], ", "))), cname = cname, fields = List{first, u32(len(types))}})
 }
 proc_type :: proc(inout c: Checker, params: []Param, result: Type_Id) -> Type_Id {
 	b, cname: strings.Builder
@@ -231,11 +231,11 @@ proc_type :: proc(inout c: Checker, params: []Param, result: Type_Id) -> Type_Id
 	strings.write_string(inout b, ")")
 	if result != T_VOID { fmt.sbprintf(inout b, " -> %s", c.types.all[result].name) }
 	fmt.sbprintf(inout cname, "__ret__%s__end", c.types.all[result].cname)
-	symbol := strings.leak(strings.finish(sink cname))
+	symbol := shorten(strings.finish(sink cname))
 	if old, ok := c.types.by_cname[symbol]; ok { return old }
 	first := u32(len(c.types.params))
 	for p in params { append(inout c.types.params, p) }
-	return compose(inout c, Type{kind = .Proc, name = strings.leak(strings.finish(sink b)), cname = symbol, params = List{first, u32(len(params))}, result = result})
+	return compose(inout c, Type{kind = .Proc, name = shown(strings.finish(sink b)), cname = symbol, params = List{first, u32(len(params))}, result = result})
 }
 
 is_integer :: proc(c: Checker, t: Type_Id) -> bool { return kind_of(c, t) == .Int || t == T_UNTYPED_INT }
@@ -411,14 +411,23 @@ is_send :: proc(c: Checker, t: Type_Id) -> bool { return !contains(c.types, t, .
 is_unfit_for_global :: proc(c: Checker, t: Type_Id) -> bool { return needs_drop(c, t) || contains(c.types, t, .Slice_Or_Ref) }
 
 // Whether equal values of `t` can be told by looking at them, as a key of a `map` needs it.
-is_key :: proc(c: Checker, id: Type_Id) -> bool {
+is_key :: proc(c: Checker, t: Type_Id) -> bool {
+	fitting: [dynamic]Type_Id
+	return fits_key(c, t, inout fitting)
+}
+
+// `fitting` has the types that were met before: one that holds two of the next, and so on, is a tree of them.
+@(private="file")
+fits_key :: proc(c: Checker, id: Type_Id, inout fitting: [dynamic]Type_Id) -> bool {
+	for f in fitting { if f == id { return true } }
 	t := c.types.all[id]
 	#partial switch t.kind {
 	case .Bool, .Int, .Rune, .Enum, .String, .Pointer, .Multi_Pointer, .Rawptr: return true
 	case .Dynamic: return t.text
-	case .Array:   return is_key(c, t.elem)
+	case .Array:   return fits_key(c, t.elem, inout fitting)
 	case .Struct:
-		for i in 0..<int(t.fields.count) { if !is_key(c, field_of(c.types, id, i).type) { return false } }
+		for i in 0..<int(t.fields.count) { if !fits_key(c, field_of(c.types, id, i).type, inout fitting) { return false } }
+		append(inout fitting, id)
 		return true
 	}
 	return false

@@ -397,6 +397,14 @@ phase12() {
 	done
 	make wrong_way wrong_way 1100; run wrong_way check --no-cache "$T/wrong_way"
 	want "of 1101 ways out, the error is reported at the one that is wrong" "$WORK/wrong_way.err" test "$(rc wrong_way)" = 1 -a "$(grep -c '^error\[' "$WORK/wrong_way.err")" = 1 -a "$(grep -A1 '^error\[E0382\]' "$WORK/wrong_way.err" | grep -c 'main.odin:1106:')" = 1
+	# 300 types, each made of two of the one before: 2^300 parts, if their names or their types in C were written out.
+	for k in structs maps unions procs instances; do
+		make "doubled_$k" "doubled:$k" 300
+		"$python" tests/phase12_limits/peak.py "$T/doubled_$k.peak" "$ODIN" check --no-cache "$T/doubled_$k" >/dev/null 2>"$WORK/log"
+		want "300 $k of two of the one before: checked with $(awk '{ printf "%d MB in %.1f s", $2, $3 }' "$T/doubled_$k.peak")" "$WORK/log" frugal "$T/doubled_$k.peak" 64
+		run "doubled_$k" run --no-cache ${BACKEND:+--backend=$BACKEND} "$T/doubled_$k"
+		want "and built and run" "$WORK/doubled_$k.err" test "$(rc "doubled_$k") $(cat "$WORK/doubled_$k.out")" = "0 0"
+	done
 	# C compilers need half a minute for the pairs, and GCC 7 GB, so these are for FTLC.
 	RUNS=; for k in or_return return or_return_kept defer; do for b in ${BACKEND:-ftlc clang gcc}; do RUNS="$RUNS $k.$b"; done; done
 	[ -n "${BACKEND:-}" ] || RUNS="$RUNS or_return_pairs.ftlc return_pairs.ftlc return_kept.ftlc or_return_moved.ftlc defer_or_return.ftlc defer_moved.ftlc defer_lent.ftlc defer_taken.ftlc"

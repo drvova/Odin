@@ -190,7 +190,8 @@ src/                    commands; wires the three subtrees below
 - Deferred code is lowered once for all ways out of a scope that go to the same place. Ways that do not own the same when they get there are kept apart (`mir/share.odin`),
   so nothing is ever destroyed before the deferred code that would have run first, and the checks find the same as with a copy for each way.
 - **C23.** One file per program, assembled from per-package fragments; locals are zeroed, signed arithmetic goes through unsigned, reinterpretation uses `memcpy`.
-  Symbols are `odin__<tree path>__<name>`. Vendored C in a package is compiled along; if two packages vendor the same symbol, each keeps its own.
+  Symbols are `odin__<tree path>__<name>`. One of more than 500 characters, such as that of a generic type made of others, is a digest instead: `odin__<tree path>__long_h<digest>`.
+  Likewise, the name of such a type in an error message, or in what `fmt.println` shows of it, has the middle left out. Vendored C in a package is compiled along; if two packages vendor the same symbol, each keeps its own.
 - **Debug builds** use `ftlc -std=c23 -O0 -fsanitize=undefined -g` and panic at exit if an allocation is still live.
   **Release builds** use `ftlc -std=c23`. Generated C stays in `build/`.
 - **Backends.** All of them compile the same C23 and share its cache entries. Clang and GCC build debug programs with
@@ -217,7 +218,7 @@ src/                    commands; wires the three subtrees below
 | 11 | Upstream's `math`, `math/bits`, `hash`, `crypto/sha2`, `encoding/base64` and `encoding/json` as Safe Odin: the same output, to the byte, as the originals built with stock Odin; see `tests/upstream_compat` |
 | 12 | Limits: code nested 130, 400 and 1,000 levels deep, on a stack of 1 MB; 1,000 statements that own memory with a `return`, `or_return` or `defer` in each, checked with less than 192 MB and run without a leak; written order against stock Odin |
 
-1316 checks in all, one of them for root only. `tools/check_native.sh` is for machines without FTLC: it bootstraps with `--backend=cc` and runs the fixtures of 3 and 4, the programs of 5, and 9 to 12.
+1333 checks in all, one of them for root only. `tools/check_native.sh` is for machines without FTLC: it bootstraps with `--backend=cc` and runs the fixtures of 3 and 4, the programs of 5, and 9 to 12.
 `tools/check_upstream.sh` runs the compiler over all of `base/`, `core/` and `vendor/`, where nothing may make it crash or hang, and counts what they use that Safe Odin
 does not have: `tests/upstream_compat/REPORT.md`.
 `tools/check_windows.sh` cross-compiles for Windows with MinGW and runs the results under Wine, the compiler included. `.github/workflows/safe-odin.yml` runs the first

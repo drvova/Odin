@@ -136,14 +136,8 @@ need :: proc(c: Checker, inout e: Emitter, id: Type_Id) {
 	case .Proc:
 		if !is_first(inout e, fmt.aprintf("proc %s", t.cname)) { return }
 		mention(c, inout e, t.result)
-		fmt.sbprintf(inout b, "typedef %s (*%s)(", ctype(c, t.result), t.cname)
-		for i in 0..<int(t.params.count) {
-			p := param_of(c.types, id, i)
-			mention(c, inout e, p.type)
-			fmt.sbprintf(inout b, "%s%s", ", " if i > 0 else "", param_ctype(c, p))
-		}
-		strings.write_string(inout b, "void);\n" if t.params.count == 0 else ");\n")
-		add(inout e, .Fwd, t.cname, strings.finish(sink b))
+		for i in 0..<int(t.params.count) { mention(c, inout e, param_of(c.types, id, i).type) }
+		add(inout e, .Fwd, t.cname, fmt.aprintf("typedef void (*%s)(void);\n", t.cname) if is_opaque(c, id) else fmt.aprintf("typedef %s;\n", pointer_to_proc(c, id, t.cname)))
 		return
 	case .Array, .Slice, .Dynamic, .Map, .Struct, .Tuple, .Union:
 		if t.text { return } // the runtime defines it
@@ -268,6 +262,27 @@ emit_foreign :: proc(c: Checker, inout e: Emitter, id: Inst_Id) {
 
 // Procedures.
 
+// Some C compilers write a type out in full, which takes forever if it has two of the next, and so on. So a long one
+// is known as a pointer to some procedure only, and gets its real type where it is called.
+@(private)
+is_opaque :: proc(c: Checker, t: Type_Id) -> bool { return kind_of(c, t) == .Proc && is_shortened(c.types.all[t].cname) }
+
+// Declares `name` as a pointer to a procedure of type `id`.
+@(private)
+pointer_to_proc :: proc(c: Checker, id: Type_Id, name: string) -> String {
+	t := c.types.all[id]
+	b: strings.Builder
+	fmt.sbprintf(inout b, "%s (*%s)(", ctype(c, t.result), name)
+	for i in 0..<int(t.params.count) { fmt.sbprintf(inout b, "%s%s", ", " if i > 0 else "", param_ctype(c, param_of(c.types, id, i))) }
+	strings.write_string(inout b, "void)" if t.params.count == 0 else ")")
+	return strings.finish(sink b)
+}
+
+@(private)
+callable :: proc(c: Checker, t: Type_Id, value: string) -> String {
+	return fmt.aprintf("((%s)%s)", pointer_to_proc(c, t, ""), value) if is_opaque(c, t) else String(value)
+}
+
 @(private)
 signature :: proc(c: Checker, body: Body, name: string) -> String {
 	b: strings.Builder
@@ -376,7 +391,7 @@ operand :: proc(c: Checker, body: Body, inout e: Emitter, o: Operand) -> String 
 	switch o.kind {
 	case .Copy, .Move: return place(c, body, o.place)
 	case .Proc:
-		if c.insts[o.inst].is_foreign { return fmt.aprintf("(%s)%s", ctype(c, o.type), c.insts[o.inst].cname) }
+		if c.insts[o.inst].is_foreign || is_opaque(c, o.type) { return fmt.aprintf("(%s)%s", ctype(c, o.type), c.insts[o.inst].cname) }
 		return String(c.insts[o.inst].cname)
 	case .Const:
 		v := c.exprs[o.value]
@@ -491,7 +506,7 @@ emit_stmt :: proc(c: Checker, body: Body, inout e: Emitter, inout b: strings.Bui
 		foreign_call := s.callee.kind == .Proc && c.insts[s.callee.inst].is_foreign
 		if s.callee.kind == .Proc { fmt.sbprintf(inout b, "%s(", c.insts[s.callee.inst].cname) } else {
 			callee := operand(c, body, inout e, s.callee)
-			fmt.sbprintf(inout b, "(odin_nil_check(%s != nullptr, %s), %s)(", callee, location(c, body, e, s.span), callee)
+			fmt.sbprintf(inout b, "(odin_nil_check(%s != nullptr, %s), %s)(", callee, location(c, body, e, s.span), callable(c, s.callee.type, callee))
 		}
 		for i in 0..<int(s.args.count) {
 			o := operand_at(body, s.args, i)
@@ -819,7 +834,7 @@ emit_spawn :: proc(c: Checker, body: Body, inout e: Emitter, inout b: strings.Bu
 	}
 	fmt.sbprintf(inout box, " }} %s_box;\n", name)
 	add(inout e, .Proto, name, fmt.aprintf("%sstatic void %s(void *arg);\n", strings.finish(sink box), name))
-	add(inout e, .Func, name, fmt.aprintf("static void %s(void *arg) {{\n\t%s_box box = *(%s_box *)arg;\n\todin_free(arg);\n\tbox.entry(%s);\n}}\n", name, name, name, strings.finish(sink load)))
+	add(inout e, .Func, name, fmt.aprintf("static void %s(void *arg) {{\n\t%s_box box = *(%s_box *)arg;\n\todin_free(arg);\n\t%s(%s);\n}}\n", name, name, name, callable(c, entry.type, "box.entry"), strings.finish(sink load)))
 	fmt.sbprintf(inout b, "\todin_nil_check(%s != nullptr, %s);\n", operand(c, body, inout e, entry), at)
 	fmt.sbprintf(inout b, "\t{{ %s_box *box = odin_alloc(1, sizeof *box, %s); *box = (%s_box){{", name, at, name)
 	for i in 0..<int(s.args.count) { fmt.sbprintf(inout b, "%s%s", ", " if i > 0 else "", operand(c, body, inout e, operand_at(body, s.args, i))) }

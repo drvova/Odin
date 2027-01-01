@@ -475,7 +475,7 @@ instantiate_proc :: proc(inout c: Checker, n: Node_Id, e: Entity_Id, slots: []Sl
 	t := resolve_signature(inout c, callee.lit.type, signature(c, callee.lit))
 	c.ctx = here
 	if error_count(c.sink) > before { return 0 }
-	name := strings.leak(fmt.aprintf("%s(%s)", callee.name, strings.join(names[:], ", ")))
+	name := shown(fmt.aprintf("%s(%s)", callee.name, strings.join(names[:], ", ")))
 	inst := add_inst(inout c, Proc_Inst{entity = e, pkg = callee.pkg, name = name, cname = cname, type = t, env = kept, lit = callee.lit, outer = home, span = callee.span, generic = true, depth = depth})
 	c.instances[cname] = inst
 	use_inst(inout c, inst)
@@ -583,13 +583,13 @@ instantiate_struct :: proc(inout c: Checker, n: Node_Id, given: List, alias: Ent
 	}
 	env: [dynamic]Binding
 	args: [dynamic]Type_Id
-	shown: [dynamic]string
+	names_given: [dynamic]string
 	for i in 0..<len(names) {
 		t := resolve_type(inout c, node(c, given, i))
 		if kind_of(c, t) == .Invalid { return T_INVALID }
 		bind_type(inout env, names[i], t)
 		append(inout args, t)
-		append(inout shown, type_name(c, t))
+		append(inout names_given, type_name(c, t))
 	}
 	cname := bracket(c, generic.cname, args[:])
 	if t, ok := c.types.by_cname[cname]; ok { return t }
@@ -602,7 +602,7 @@ instantiate_struct :: proc(inout c: Checker, n: Node_Id, given: List, alias: Ent
 	holder := add_entity(inout c, generic)
 	kept := List{u32(len(c.types.lists)), u32(len(args))}
 	for t in args { append(inout c.types.lists, t) }
-	name := strings.leak(fmt.aprintf("%s(%s)", generic.name, strings.join(shown[:], ", ")))
+	name := shown(fmt.aprintf("%s(%s)", generic.name, strings.join(names_given[:], ", ")))
 	c.structs += 1
 	c.ctx = home
 	c.ctx.env = keep_bindings(inout c, env[:])

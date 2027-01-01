@@ -80,6 +80,22 @@ def wrong_way(n):
     return f'package main\n\nimport "std:fmt"\n\np :: proc(at: int) -> (s: String, ok: bool) {{\n{lines}\tif at < 0 {{ _ = sink s; return }}\n\treturn\n}}\n\nmain :: proc() {{ _, _ = p(0) }}\n'
 
 
+DOUBLED = {
+    "structs": ("P :: struct($A, $B: typeid) { a: [dynamic]A, b: [dynamic]B }\n", "P(A{0}, A{0})", "len(x.a)"),
+    "maps": ("P :: struct($A, $B: typeid) { a: map[int]A, b: map[int]B }\n", "P(A{0}, A{0})", "len(x.a)"),
+    "unions": ("P :: struct($A, $B: typeid) { u: union { [dynamic]A, [dynamic][dynamic]B } }\n", "P(A{0}, A{0})", "0 if x.u == nil else 1"),
+    "procs": ("", "proc(a: A{0}, b: A{0}) -> A{0}", "0 if x == nil else 1"),
+    "instances": ("P :: struct($A, $B: typeid) { a: [dynamic]A, b: [dynamic]B }\nsize :: proc(x: $T) -> int { y: T; return len(y.a) }\n", "P(A{0}, A{0})", "size(x)"),
+}
+
+
+def doubled(kind, n):
+    """Each of n types is made of two of the one before, so that written out in full the last one has 2^n parts."""
+    head, made_of, value = DOUBLED[kind]
+    types = "".join(f"A{i} :: {made_of.format(i - 1)}\n" for i in range(1, n + 1))
+    return f'package main\n\nimport "std:fmt"\n\n{head}A0 :: int\n{types}\nmain :: proc() {{\n\tx: A{n}\n\tfmt.println({value})\n}}\n'
+
+
 def expected(n):
     """What the program of `long` prints: the digits up to `at`, and whether it came to the end."""
     return "".join(f"{at} {sum(len(str(k)) for k in range(at))} {str(at == n).lower()}\n" for at in [0, 1, n // 2, n - 1, n])
@@ -88,4 +104,4 @@ def expected(n):
 if __name__ == "__main__":
     what, n = sys.argv[1], int(sys.argv[2])
     sys.stdout.reconfigure(newline="\n")
-    sys.stdout.write(expected(n) if what == "expected" else DEEP[what[5:]](n) if what.startswith("deep:") else wrong_way(n) if what == "wrong_way" else long(what, n))
+    sys.stdout.write(expected(n) if what == "expected" else DEEP[what[5:]](n) if what.startswith("deep:") else doubled(what[8:], n) if what.startswith("doubled:") else wrong_way(n) if what == "wrong_way" else long(what, n))

@@ -64,6 +64,7 @@ needs_drop       :: mir.needs_drop
 is_scalar        :: mir.is_scalar
 int_range        :: mir.int_range
 path_cname       :: mir.path_cname
+is_shortened     :: mir.is_shortened
 component        :: mir.component
 op_text          :: mir.op_text
 find_main        :: mir.find_main
