@@ -1,0 +1,54 @@
+1 problem: no 1 1
+3 problem: no 3 3
+4 problem: no 4 4
+5 problem: no 5 5
+5 fine
+1 problem: no 5 5
+4 fine
+problem: no 0 0
+problem: no 1 1
+problem: no 2 2
+fine
+code: Bad
+problem: given 1
+start problem: no a 1
+start problem: no b 1
+start problem: no c 1
+a-b-c problem: no d 1
+a-b-c+d problem: no dropped 7
+a-b-c+d fine
+ [] [] problem: no x 1
+ [] [] problem: no y 1
+ [] ["x", "y"] problem: no z 1
+ [] ["x", "y", "z"] problem: no name 4
+ [] ["x", "y", "z"] problem: no 2 2
+name [1, 2] ["x", "y", "z"] problem: no p 1
+name [1, 2] ["x", "y", "z"] problem: no q 1
+name [1, 2] ["x", "y", "z", "q"] problem: no k 1
+name [1, 2] ["x", "y", "z", "q"] problem: no v 1
+name [1, 2] ["x", "y", "z", "q"] problem: no k2 2
+name [1, 2] ["x", "y", "z", "q"] problem: no v2 2
+name [1, 2] ["x", "y", "z", "q"] problem: no 0 0
+name [1, 2] ["x", "y", "z", "q"] problem: no new 3
+name [1, 2] ["new", "y", "z", "q", "k=v", "k2=v2"] problem: no one 3
+name [1, 2] ["new", "y", "z", "q", "k=v", "k2=v2", "one"] fine
+name [1, 2] ["new", "y", "z", "q", "k=v", "k2=v2"] problem: no w 1
+name [1, 2] ["new", "y", "z", "q", "k=v", "k2=v2", "one"] fine
+0 problem: no owned 5
+8 problem: no first 5
+8 problem: no second 6
+18 fine
+8 problem: no third 5
+left 0 . kept . problem: no here 0 6
+here 0 . left 0 . left 1 . kept . problem: no here 1 6
+here 0 . left 0 . here 1 . left 1 . left 2 . kept . problem: no here 2 6
+here 0 . left 0 . here 1 . left 1 . here 2 . left 2 . kept . problem: no l2 2
+here 0 . left 0 . here 1 . left 1 . here 2 . left 2 . l1 . l2 . kept . fine
+s rest true
+false
+problem: no lent 4
+problem: no 0 0
+fine
+lent [0]
+lent [0, 7] true
+0 0 false

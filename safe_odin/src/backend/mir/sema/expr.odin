@@ -109,6 +109,7 @@ check_operand_value :: proc(inout c: Checker, n: Node_Id, hint: Type_Id) -> Expr
 		if b.kind == .Invalid { return b }
 		value, other := keep(inout c, a), keep(inout c, b)
 		return Expr{kind = .Or_Else, type = t, span = span, a = value, b = other}
+	case tree.Or_Return_Expr: return check_or_return(inout c, n, x)
 	case tree.Type_Assertion: return check_assertion(inout c, n, x, false)
 	case tree.Proc_Lit:
 		if is_generic(c, signature(c, x)) { unsupported(inout c, n, "generic procedure literals"); return bad(c, n) }
@@ -356,6 +357,7 @@ default_type :: proc(c: Checker, t: Type_Id) -> Type_Id {
 mismatch :: proc(inout c: Checker, e: Expr, want: Type_Id) -> Expr {
 	w, have := c.types.all[want], c.types.all[e.type]
 	d := error(inout c.sink, "E0308", e.span, fmt.aprintf("mismatched types: expected `%s`, found `%s`", w.name, have.name), fmt.aprintf("expected `%s`", w.name))
+	if e.kind == .Or_Return && e.type == T_VOID { note(d, inout c.sink, "`or_return` took the only value") }
 	if want == T_OWNED && have.kind == .String { help(d, inout c.sink, "make an owned copy with `clone(...)`") }
 	if w.kind == .Slice && (have.kind == .Dynamic || have.kind == .Array) && have.elem == w.elem { help(d, inout c.sink, "take a slice of it with `[:]`") }
 	if is_numeric(c, want) && is_numeric(c, e.type) { help(d, inout c.sink, fmt.aprintf("convert it explicitly with `%s(...)`", w.name)) }
@@ -406,8 +408,7 @@ convert :: proc(inout c: Checker, e: Expr, t: Type_Id) -> Expr {
 	#partial switch have {
 	case .Untyped_Zero: return Expr{kind = .Zero, type = t, span = e.span}
 	case .Untyped_Nil:
-		nilable := is_raw(c, t) || want.kind == .Dynamic || want.kind == .Map || want.kind == .Slice || want.kind == .Proc || (want.kind == .Union && !want.no_nil)
-		if nilable { return Expr{kind = .Zero, type = t, span = e.span} }
+		if has_nil(c, t) { return Expr{kind = .Zero, type = t, span = e.span} }
 		return mismatch(inout c, e, t)
 	case .Untyped_Int, .Untyped_Rune, .Untyped_Float:
 		if want.kind != .Union { return convert_constant(inout c, e, t) }
@@ -436,6 +437,16 @@ convert :: proc(inout c: Checker, e: Expr, t: Type_Id) -> Expr {
 		return Expr{kind = .Cast, type = t, span = e.span, a = keep(inout c, e)}
 	}
 	return mismatch(inout c, e, t)
+}
+
+// Whether a `t` can be `nil`.
+@(private)
+has_nil :: proc(c: Checker, t: Type_Id) -> bool {
+	#partial switch kind_of(c, t) {
+	case .Dynamic, .Map, .Slice, .Proc: return true
+	case .Union: return !c.types.all[t].no_nil
+	}
+	return is_raw(c, t)
 }
 
 // An untyped number as a `t`, which is no union.
@@ -1120,16 +1131,21 @@ check_assertion :: proc(inout c: Checker, n: Node_Id, x: tree.Type_Assertion, pa
 	return bad(c, n)
 }
 
-// An expression used where a (value, bool) pair is wanted.
+// What may come with an `ok` flag: a type assertion and an element of a map do here.
 @(private)
-check_pair :: proc(inout c: Checker, n: Node_Id) -> Expr {
+check_optional :: proc(inout c: Checker, n: Node_Id) -> Expr {
 	inner := unparen(c, n)
 	if ta, ok := data(c, inner).(tree.Type_Assertion); ok { return check_assertion(inout c, inner, ta, true) }
 	e := check_expr(inout c, n)
+	if e.kind != .Index || kind_of(c, c.exprs[e.a].type) != .Map { return e }
+	return Expr{kind = .Lookup, type = tuple_of(inout c, {e.type, T_BOOL}), span = e.span, a = e.a, b = e.b}
+}
+
+// An expression used where a (value, bool) pair is wanted.
+@(private)
+check_pair :: proc(inout c: Checker, n: Node_Id) -> Expr {
+	e := check_optional(inout c, n)
 	if e.kind == .Invalid { return e }
-	if e.kind == .Index && kind_of(c, c.exprs[e.a].type) == .Map {
-		return Expr{kind = .Lookup, type = tuple_of(inout c, {e.type, T_BOOL}), span = e.span, a = e.a, b = e.b}
-	}
 	if kind_of(c, e.type) != .Tuple || c.types.all[e.type].fields.count != 2 || field_of(c.types, e.type, 1).type != T_BOOL {
 		err(inout c, n, "E0308", fmt.aprintf("expected a value with an `ok` flag, found `%s`", type_name(c, e.type)), "expected `(T, bool)`")
 		return bad(c, n)

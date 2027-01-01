@@ -234,6 +234,7 @@ read_node :: proc(inout f: Formatter, t: syntax.Tree, node: syntax.Node, at: int
 	case syntax.Paren_Expr:     shapes[x.expr].depth = max(depth-1, 1)
 	case syntax.Selector_Expr:  shapes[x.expr].depth = depth
 	case syntax.Type_Assertion: shapes[x.expr].depth = depth
+	case syntax.Or_Return_Expr: shapes[x.expr].depth = depth
 	case syntax.Type_Cast:      shapes[x.expr].depth = depth
 	case syntax.Deref_Expr:
 		shapes[x.expr].depth = depth

@@ -196,6 +196,7 @@ height_of :: proc(p: Parser, d: Data) -> u32 {
 	case syntax.Ternary_If_Expr:        return max(h[x.x], max(h[x.cond], h[x.y]))
 	case syntax.Ternary_When_Expr:      return max(h[x.x], max(h[x.cond], h[x.y]))
 	case syntax.Or_Else_Expr:           return max(h[x.x], h[x.y])
+	case syntax.Or_Return_Expr:         return h[x.expr]
 	case syntax.Type_Assertion:         return max(h[x.expr], h[x.type])
 	case syntax.Type_Cast:              return max(h[x.type], h[x.expr])
 	case syntax.Distinct_Type:          return h[x.type]
@@ -1055,6 +1056,8 @@ parse_binary :: proc(inout p: Parser, lhs: bool, least: int) -> Node_Id {
 			case:
 				right := parse_binary(inout p, false, level+1)
 				if right == 0 { fail(inout p, "expected an operand") }
+				wants_parentheses(inout p, expr, "a binary expression")
+				wants_parentheses(inout p, right, "a binary expression")
 				expr = add(inout p, from, end(p), syntax.Binary_Expr{op_of(k), expr, right})
 			}
 		}
@@ -1106,6 +1109,7 @@ parse_prefixed :: proc(inout p: Parser, lhs: bool) -> Node_Id {
 		advance(inout p)
 		if k == .Not { skip_newline(inout p) }
 		x := parse_unary(inout p, lhs)
+		wants_parentheses(inout p, x, "a unary expression")
 		return add(inout p, from, p.tree.nodes[x].end, syntax.Unary_Expr{op_of(k), x})
 	case .Increment, .Decrement:
 		fail(inout p, fmt.aprintf("unary '%s' operator is not supported", current_text(p)))
@@ -1125,6 +1129,13 @@ parse_prefixed :: proc(inout p: Parser, lhs: bool) -> Node_Id {
 		fail(inout p, "expected an operand")
 	}
 	return parse_postfix(inout p, x, lhs, from)
+}
+
+// `f() or_return + 1` could be read in two ways, so that it has to be `(f() or_return) + 1`.
+@(private="file")
+wants_parentheses :: proc(inout p: Parser, x: Node_Id, where_: string) {
+	node := p.tree.nodes[x]
+	if _, ok := node.data.(syntax.Or_Return_Expr); ok { complain(inout p, node.start, fmt.aprintf("'or_return' within %s is not wrapped in parentheses (...)", where_)) }
 }
 
 // Whether the next line starts a declaration, so that the expression before it was not finished.
@@ -1150,6 +1161,12 @@ is_literal_type :: proc(p: Parser, n: Node_Id) -> bool {
 parse_postfix :: proc(inout p: Parser, operand: Node_Id, lhs: bool, from: int) -> Node_Id {
 	x := operand
 	for first := lhs; !failed(p); first = false {
+		#partial switch kind(p) {
+		case .Open_Paren:           wants_parentheses(inout p, x, "a call")
+		case .Open_Bracket:         wants_parentheses(inout p, x, "an index expression")
+		case .Period, .Arrow_Right: wants_parentheses(inout p, x, "a selector")
+		case .Pointer: wants_parentheses(inout p, x, "a dereference")
+		}
 		#partial switch kind(p) {
 		case .Open_Paren:   x = parse_call(inout p, x, from)
 		case .Open_Bracket: x = parse_index(inout p, x, from)
@@ -1181,7 +1198,7 @@ parse_postfix :: proc(inout p: Parser, operand: Node_Id, lhs: bool, from: int) -
 			x = add(inout p, from, end(p), syntax.Deref_Expr{x})
 		case .Or_Return:
 			advance(inout p)
-			x = add(inout p, from, end(p), syntax.Unsupported{"`or_return`"})
+			x = add(inout p, from, end(p), syntax.Or_Return_Expr{x})
 		case .Or_Break, .Or_Continue:
 			advance(inout p)
 			allow(inout p, .Ident)
@@ -1375,7 +1392,11 @@ parse_directive :: proc(inout p: Parser, lhs: bool) -> Node_Id {
 	case "bounds_check", "no_bounds_check", "type_assert", "no_type_assert": return parse_expr(inout p, lhs) // checks stay on
 	case "force_inline", "force_no_inline", "must_tail":
 		x := parse_unary(inout p, lhs)
-		#partial switch _ in p.tree.nodes[x].data {
+		called := x
+		for {
+			if r, ok := p.tree.nodes[called].data.(syntax.Or_Return_Expr); ok { called = r.expr } else { break }
+		}
+		#partial switch _ in p.tree.nodes[called].data {
 		case syntax.Call_Expr, syntax.Proc_Lit, syntax.Unsupported:
 		case: complain(inout p, at, fmt.aprintf("'%s' must be followed by a procedure literal or call", name))
 		}

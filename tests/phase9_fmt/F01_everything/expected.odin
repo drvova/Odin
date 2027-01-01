@@ -93,6 +93,8 @@ main :: proc() {
 	defer { delete(b) }
 	r := cast(int)x + int(y) + transmute(int)z
 	t := x.(int) or_else 3
+	v := (f() or_return) + 1
+	f() or_return
 	u, u_ok := x.?
 	for name in ([]string{"a", "b",
 		"c"}) {

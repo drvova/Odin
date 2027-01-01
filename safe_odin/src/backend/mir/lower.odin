@@ -464,6 +464,7 @@ lower_into :: proc(inout c: Checker, inout b: Builder, dest: Place, id: Expr_Id)
 		jump(inout b, done)
 		b.at = done
 		assign(inout b, dest, move_of(c, b, place_of(t), span), span)
+	case .Or_Return: lower_or_return(inout c, inout b, dest, e)
 	case .Or_Else:
 		pair := temp(inout b, c.exprs[e.a].type, span)
 		lower_into(inout c, inout b, place_of(pair), e.a)
@@ -482,6 +483,23 @@ lower_into :: proc(inout c: Checker, inout b: Builder, dest: Place, id: Expr_Id)
 		b.at = done
 		assign(inout b, dest, move_of(c, b, place_of(t), span), span)
 	}
+}
+
+// Leaves the procedure in the middle of a statement. The temporaries made for it so far are in its scopes,
+// so that they are cleaned up like everything else; those not filled yet hold nothing to drop.
+@(private)
+lower_or_return :: proc(inout c: Checker, inout b: Builder, dest: Place, e: Expr) {
+	t := temp(inout b, c.exprs[e.a].type, e.span)
+	if !e.flag { lower_into(inout c, inout b, place_of(t), e.a) }
+	b.locals[e.local] = t
+	ok := lower_operand(inout c, inout b, e.b)
+	yes, no := new_block(inout b), new_block(inout b)
+	branch(inout b, ok, yes, no)
+	b.at = no
+	if e.flag { lower_into(inout c, inout b, place_of(t), e.a) }
+	lower_list(inout c, inout b, e.list)
+	b.at = yes
+	if e.c != 0 { lower_into(inout c, inout b, dest, e.c) }
 }
 
 // The right side of `&&` or `||`, whose left one is in `t`: it only runs if that does not decide.
@@ -788,7 +806,11 @@ lower_stmt :: proc(inout c: Checker, inout b: Builder, s: sema.Stmt) {
 		push_brief(inout b, statement_end(s))
 		x := c.exprs[s.x]
 		if kind_of(c, x.type) == .Void {
-			if x.kind == .Call { lower_call(inout c, inout b, Place{}, false, x) } else { lower_builtin(inout c, inout b, Place{}, false, s.x) }
+			#partial switch x.kind {
+			case .Call:      lower_call(inout c, inout b, Place{}, false, x)
+			case .Or_Return: lower_or_return(inout c, inout b, Place{}, x)
+			case:            lower_builtin(inout c, inout b, Place{}, false, s.x)
+			}
 		} else {
 			t := temp(inout b, x.type, x.span)
 			lower_into(inout c, inout b, place_of(t), s.x)

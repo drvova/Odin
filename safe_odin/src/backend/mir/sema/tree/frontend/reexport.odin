@@ -26,10 +26,11 @@ Bad_Expr, Ident, Undef, Basic_Lit, Load_Expr :: syntax.Bad_Expr, syntax.Ident, s
 Proc_Lit, Comp_Lit, Unary_Expr, Binary_Expr  :: syntax.Proc_Lit, syntax.Comp_Lit, syntax.Unary_Expr, syntax.Binary_Expr
 Paren_Expr, Selector_Expr :: syntax.Paren_Expr, syntax.Selector_Expr
 Implicit_Selector_Expr, Index_Expr, Deref_Expr, Slice_Expr :: syntax.Implicit_Selector_Expr, syntax.Index_Expr, syntax.Deref_Expr, syntax.Slice_Expr
-Call_Expr, Field_Value, Ternary_If_Expr :: syntax.Call_Expr, syntax.Field_Value, syntax.Ternary_If_Expr
-Ternary_When_Expr, Or_Else_Expr, Type_Assertion, Type_Cast :: syntax.Ternary_When_Expr, syntax.Or_Else_Expr, syntax.Type_Assertion, syntax.Type_Cast
-Typeid_Type, Distinct_Type, Helper_Type, Poly_Type         :: syntax.Typeid_Type, syntax.Distinct_Type, syntax.Helper_Type, syntax.Poly_Type
-Proc_Type, Pointer_Type, Multi_Pointer_Type, Array_Type    :: syntax.Proc_Type, syntax.Pointer_Type, syntax.Multi_Pointer_Type, syntax.Array_Type
+Call_Expr, Field_Value, Ternary_If_Expr         :: syntax.Call_Expr, syntax.Field_Value, syntax.Ternary_If_Expr
+Ternary_When_Expr, Or_Else_Expr, Or_Return_Expr :: syntax.Ternary_When_Expr, syntax.Or_Else_Expr, syntax.Or_Return_Expr
+Type_Assertion, Type_Cast :: syntax.Type_Assertion, syntax.Type_Cast
+Typeid_Type, Distinct_Type, Helper_Type, Poly_Type      :: syntax.Typeid_Type, syntax.Distinct_Type, syntax.Helper_Type, syntax.Poly_Type
+Proc_Type, Pointer_Type, Multi_Pointer_Type, Array_Type :: syntax.Proc_Type, syntax.Pointer_Type, syntax.Multi_Pointer_Type, syntax.Array_Type
 Map_Type :: syntax.Map_Type
 Dynamic_Array_Type, Struct_Type, Union_Type, Enum_Type :: syntax.Dynamic_Array_Type, syntax.Struct_Type, syntax.Union_Type, syntax.Enum_Type
 Field :: syntax.Field

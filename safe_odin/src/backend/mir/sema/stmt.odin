@@ -179,7 +179,12 @@ check_stmt :: proc(inout c: Checker, n: Node_Id, inout out: [dynamic]Stmt) {
 	case tree.Expr_Stmt:
 		e := check_expr(inout c, x.expr)
 		if e.kind == .Invalid { return }
-		if e.kind != .Call && e.kind != .Builtin {
+		if e.kind != .Call && e.kind != .Builtin && !(e.kind == .Or_Return && (e.type == T_VOID || called(c, e))) {
+			if e.kind == .Or_Return {
+				d := err(inout c, n, "E0308", "the value of this expression is not used", "`or_return` leaves a value here")
+				help(d, inout c.sink, "assign it to `_`")
+				return
+			}
 			err(inout c, n, "E0308", "this expression has no effect", "its value is not used")
 			return
 		}
@@ -339,7 +344,7 @@ check_local_decl :: proc(inout c: Checker, n: Node_Id, d: tree.Value_Decl, inout
 	for i in 0..<names {
 		v := convert(inout c, values[i], t if t != 0 else default_type(c, values[i].type))
 		if v.kind != .Invalid && (kind_of(c, v.type) == .Void || kind_of(c, v.type) == .Tuple) {
-			err(inout c, n, "E0308", fmt.aprintf("cannot store `%s` in one variable", type_name(c, v.type)), "expected a single value")
+			err(inout c, n, "E0308", fmt.aprintf("cannot store `%s` in one variable", type_name(c, v.type)), "`or_return` took the only value" if v.kind == .Or_Return && v.type == T_VOID else "expected a single value")
 			v = bad(c, n)
 		}
 		l := new_local(inout c, node(c, d.names, i), v.type)
@@ -807,4 +812,129 @@ check_results :: proc(inout c: Checker, n: Node_Id, given: List, inout s: Stmt) 
 		append(inout list, keep(inout c, e))
 	}
 	s.rhs = keep_links(inout c, list[:])
+}
+
+// Whether what `e` tests, an `or_return`, comes from a call, which is worth a statement of its own.
+@(private="file")
+called :: proc(c: Checker, e: Expr) -> bool {
+	at := e
+	for at.kind == .Or_Return { at = c.exprs[at.a] }
+	return at.kind == .Call || at.kind == .Builtin
+}
+
+// `x or_return`: what `x` yields without its last value. If that one is `false`, or an error that is not `nil`, the
+// procedure returns it. The return is made of the statements that could have been written for it.
+@(private)
+check_or_return :: proc(inout c: Checker, n: Node_Id, x: tree.Or_Return_Expr) -> Expr {
+	given := check_optional(inout c, x.expr)
+	if given.kind == .Invalid { return given }
+	span := span_of(c, n)
+	if c.ctx.inst == 0 || c.ctx.defaulting != 0 {
+		err(inout c, n, "E0308", "`or_return` can only be used within a procedure", "nothing to return from")
+		return bad(c, n)
+	}
+	if c.ctx.in_defer {
+		err(inout c, n, "E0308", "`or_return` cannot be used within a `defer` statement", "")
+		return bad(c, n)
+	}
+
+	l := add_local(inout c, Local{name = "", type = given.type, span = given.span, mutable = true})
+	whole := Expr{kind = .Local, type = given.type, span = given.span, local = l}
+	parts: [dynamic]Expr
+	if kind_of(c, given.type) == .Tuple {
+		base := keep(inout c, whole)
+		for i in 0..<int(c.types.all[given.type].fields.count) {
+			append(inout parts, Expr{kind = .Field, type = field_of(c.types, given.type, i).type, span = given.span, a = base, index = i})
+		}
+	} else { append(inout parts, whole) }
+	last := pop(inout parts)
+	// A variable keeps its error unless that is returned.
+	stays := is_variable(c, given)
+	test, testable := succeeds(inout c, given if stays else last)
+	if !testable {
+		err(inout c, x.expr, "E0308", fmt.aprintf("`or_return` needs a last value that is a boolean or can be `nil`, found `%s`", type_name(c, last.type)), "neither `ok` nor an error")
+		return bad(c, n)
+	}
+	if given.kind == .Lookup && needs_drop(c, parts[0].type) { return owned_in_map(inout c, x.expr, parts[0].type) }
+
+	failed := return_early(inout c, n, last)
+	if failed.count == 0 { return bad(c, n) }
+	e := Expr{kind = .Or_Return, type = T_VOID, span = span, a = keep(inout c, given), b = keep(inout c, test), local = l, list = failed, flag = stays}
+	if len(parts) == 1 {
+		e.type = parts[0].type
+		e.c = keep(inout c, parts[0])
+	} else if len(parts) > 1 {
+		types: [dynamic]Type_Id
+		values: [dynamic]Expr_Id
+		for p in parts {
+			append(inout types, p.type)
+			append(inout values, keep(inout c, p))
+		}
+		e.type = tuple_of(inout c, types[:])
+		e.c = keep(inout c, Expr{kind = .Aggregate, type = e.type, span = span, list = keep_links(inout c, values[:])})
+	}
+	return e
+}
+
+// Whether `e` is a variable or a field of one.
+@(private="file")
+is_variable :: proc(c: Checker, e: Expr) -> bool {
+	at := e
+	for at.kind == .Field { at = c.exprs[at.a] }
+	return at.kind == .Local
+}
+
+// Whether the last value `e` says that all went well.
+@(private="file")
+succeeds :: proc(inout c: Checker, e: Expr) -> (test: Expr, ok: bool) {
+	none := Expr{kind = .Zero, type = e.type, span = e.span}
+	#partial switch kind_of(c, e.type) {
+	case .Bool: return e, true
+	case .Enum: none.kind = .Const_Int // the member that is zero
+	case:       if !has_nil(c, e.type) || c.types.all[e.type].text { return Expr{}, false }
+	}
+	x, y := keep(inout c, e), keep(inout c, none)
+	return Expr{kind = .Binary, op = .Cmp_Eq, type = T_BOOL, span = e.span, a = x, b = y}, true
+}
+
+// The statements that return `e` as the last result, and the others as they are; none if that is wrong.
+@(private="file")
+return_early :: proc(inout c: Checker, n: Node_Id, e: Expr) -> List {
+	want, results := c.types.all[c.insts[c.ctx.inst].type].result, c.insts[c.ctx.inst].results
+	kind := kind_of(c, want)
+	if kind == .Invalid { return List{} }
+	if kind == .Void {
+		err(inout c, n, "E0308", "`or_return` needs a procedure that returns something", "this one returns nothing")
+		return List{}
+	}
+	if kind == .Tuple {
+		if results.count == 0 {
+			d := err(inout c, n, "E0308", "`or_return` in a procedure with several results needs names for them", fmt.aprintf("procedure returns `%s`", type_name(c, want)))
+			help(d, inout c.sink, "name the results: those before the last are returned as they are")
+			return List{}
+		}
+		want = field_of(c.types, want, int(c.types.all[want].fields.count)-1).type
+	}
+	span := span_of(c, n)
+	value := e
+	value.span.start = span.end - len("or_return")
+	value.span.end = span.end
+	before := len(c.sink.items)
+	value = convert(inout c, value, want)
+	if value.kind == .Invalid {
+		if len(c.sink.items) > before { note(Diag_Id(len(c.sink.items)), inout c.sink, fmt.aprintf("`or_return` returns the last value here, a `%s`, as the last result of the procedure", type_name(c, e.type))) }
+		return List{}
+	}
+
+	list: [dynamic]Stmt
+	s := Stmt{kind = .Return, span = span}
+	if results.count == 0 { s.rhs = keep_links(inout c, {keep(inout c, value)}) } else {
+		r := c.variables[int(results.first)+int(results.count)-1]
+		target := keep(inout c, Expr{kind = .Local, type = want, span = span, local = r})
+		stored := keep(inout c, value)
+		append(inout list, Stmt{kind = .Assign, span = span, lhs = keep_links(inout c, {target}), rhs = keep_links(inout c, {stored})})
+		check_results(inout c, n, List{}, inout s)
+	}
+	append(inout list, s)
+	return keep_stmts(inout c, list[:])
 }

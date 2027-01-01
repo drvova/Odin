@@ -30,7 +30,7 @@ Data :: union {
 
 	Bad_Expr, Ident, Undef, Basic_Lit, Load_Expr, Proc_Lit, Comp_Lit, Unary_Expr, Binary_Expr, Paren_Expr, Selector_Expr,
 	Implicit_Selector_Expr, Index_Expr, Deref_Expr, Slice_Expr, Call_Expr, Field_Value, Ternary_If_Expr,
-	Ternary_When_Expr, Or_Else_Expr, Type_Assertion, Type_Cast,
+	Ternary_When_Expr, Or_Else_Expr, Or_Return_Expr, Type_Assertion, Type_Cast,
 
 	Typeid_Type, Distinct_Type, Helper_Type, Poly_Type, Proc_Type, Pointer_Type, Multi_Pointer_Type, Array_Type,
 	Dynamic_Array_Type, Map_Type, Struct_Type, Union_Type, Enum_Type, Field,
@@ -107,6 +107,7 @@ Field_Value            :: struct { field, value: Node_Id }
 Ternary_If_Expr        :: struct { x, cond, y: Node_Id }
 Ternary_When_Expr      :: struct { x, cond, y: Node_Id }
 Or_Else_Expr           :: struct { x, y: Node_Id }
+Or_Return_Expr         :: struct { expr: Node_Id }
 Type_Assertion         :: struct { expr, type: Node_Id }
 Type_Cast              :: struct { type, expr: Node_Id, is_transmute: bool }
 

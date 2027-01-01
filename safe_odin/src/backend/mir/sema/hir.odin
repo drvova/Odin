@@ -26,6 +26,7 @@ Expr_Kind :: enum {
 	Ternary,   // b if a else c
 	Or_Else,   // a yields (T, bool)
 	Lookup,    // a[b] of a map as (V, bool)
+	Or_Return, // a goes into `local`, if `flag` only once b failed; then c if b holds, and otherwise the statements `list`, which return
 }
 
 Builtin :: enum {
@@ -60,7 +61,7 @@ Expr :: struct {
 	type:    Type_Id,
 	span:    Span,
 	a, b, c: Expr_Id,
-	list:    List, // of `Checker.links`
+	list:    List, // of `Checker.links`; Or_Return: of `Checker.stmts`
 	args:    List, // of `Checker.args`
 	op:      Op,
 	index:   int,
@@ -69,7 +70,7 @@ Expr :: struct {
 	flt_val: f64,
 	ratio:   Ratio_Id, // Const_Float without a type: its exact value; Const_Int: the same if it is a large one
 	str_val: string,
-	flag:    bool, // Const_Bool: value; Print: stderr; Slice: exclusive
+	flag:    bool, // Const_Bool: value; Print: stderr; Slice: exclusive; Or_Return: b looks at a where it is
 	spaced:  bool, // Print: separate the arguments with spaces
 	local:   Local_Id,
 	global:  Entity_Id,

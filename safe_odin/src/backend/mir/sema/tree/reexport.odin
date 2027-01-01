@@ -30,10 +30,11 @@ Bad_Expr, Ident, Undef, Basic_Lit, Load_Expr :: frontend.Bad_Expr, frontend.Iden
 Proc_Lit, Comp_Lit, Unary_Expr, Binary_Expr  :: frontend.Proc_Lit, frontend.Comp_Lit, frontend.Unary_Expr, frontend.Binary_Expr
 Paren_Expr, Selector_Expr :: frontend.Paren_Expr, frontend.Selector_Expr
 Implicit_Selector_Expr, Index_Expr, Deref_Expr, Slice_Expr :: frontend.Implicit_Selector_Expr, frontend.Index_Expr, frontend.Deref_Expr, frontend.Slice_Expr
-Call_Expr, Field_Value, Ternary_If_Expr :: frontend.Call_Expr, frontend.Field_Value, frontend.Ternary_If_Expr
-Ternary_When_Expr, Or_Else_Expr, Type_Assertion, Type_Cast :: frontend.Ternary_When_Expr, frontend.Or_Else_Expr, frontend.Type_Assertion, frontend.Type_Cast
-Typeid_Type, Distinct_Type, Helper_Type, Poly_Type         :: frontend.Typeid_Type, frontend.Distinct_Type, frontend.Helper_Type, frontend.Poly_Type
-Proc_Type, Pointer_Type, Multi_Pointer_Type, Array_Type    :: frontend.Proc_Type, frontend.Pointer_Type, frontend.Multi_Pointer_Type, frontend.Array_Type
+Call_Expr, Field_Value, Ternary_If_Expr         :: frontend.Call_Expr, frontend.Field_Value, frontend.Ternary_If_Expr
+Ternary_When_Expr, Or_Else_Expr, Or_Return_Expr :: frontend.Ternary_When_Expr, frontend.Or_Else_Expr, frontend.Or_Return_Expr
+Type_Assertion, Type_Cast :: frontend.Type_Assertion, frontend.Type_Cast
+Typeid_Type, Distinct_Type, Helper_Type, Poly_Type      :: frontend.Typeid_Type, frontend.Distinct_Type, frontend.Helper_Type, frontend.Poly_Type
+Proc_Type, Pointer_Type, Multi_Pointer_Type, Array_Type :: frontend.Proc_Type, frontend.Pointer_Type, frontend.Multi_Pointer_Type, frontend.Array_Type
 Map_Type :: frontend.Map_Type
 Dynamic_Array_Type, Struct_Type, Union_Type, Enum_Type :: frontend.Dynamic_Array_Type, frontend.Struct_Type, frontend.Union_Type, frontend.Enum_Type
 Field :: frontend.Field

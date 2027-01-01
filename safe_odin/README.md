@@ -53,6 +53,10 @@ The end of `for i in a..<b` is evaluated before every step.
 
 `#load("file", string)` is a constant with the text of a file, which has to lie inside the package's directory (E0101). It has no other form yet.
 
+`x := f() or_return` leaves the procedure when the last value of `f()` is `false`, or an error that is not `nil` (of an enum: not its zero), and returns that value as its
+own last result. With several results they need names, and the others are returned as they stand. What the statement had made up to there is dropped, and what
+it returns is checked like in any other `return`. A `defer` runs before the results are read, here and in a plain `return`, so it can still change them; stock Odin reads them first.
+
 Two rules are stricter than Odin's: names are ASCII, and two statements on one line need a `;` between them.
 
 ## C inside `unsafe`
@@ -202,7 +206,7 @@ src/                    commands; wires the three subtrees below
 | 10 | The registry, against `tools/registry.py` on this machine: publish, search, add, run; yanked versions; forged archives, index files, lockfiles and caches |
 | 11 | Upstream's `math`, `math/bits`, `hash`, `crypto/sha2`, `encoding/base64` and `encoding/json` as Safe Odin: the same output, to the byte, as the originals built with stock Odin; see `tests/upstream_compat` |
 
-1171 checks in all, one of them for root only. `tools/check_native.sh` is for machines without FTLC: it bootstraps with `--backend=cc` and runs the fixtures of 3 and 4, the programs of 5, 9, 10 and 11.
+1194 checks in all, one of them for root only. `tools/check_native.sh` is for machines without FTLC: it bootstraps with `--backend=cc` and runs the fixtures of 3 and 4, the programs of 5, 9, 10 and 11.
 `tools/check_upstream.sh` runs the compiler over all of `base/`, `core/` and `vendor/`, where nothing may make it crash or hang, and counts what they use that Safe Odin
 does not have: `tests/upstream_compat/REPORT.md`.
 `tools/check_windows.sh` cross-compiles for Windows with MinGW and runs the results under Wine, the compiler included. `.github/workflows/safe-odin.yml` runs the first
@@ -210,7 +214,7 @@ on x86-64 Linux, and the second on arm64 Linux, macOS and Windows.
 
 ## Limits
 
-Unsupported Odin is rejected with E0658, never ignored: `bit_set`, `matrix`, `using`, `or_return`/`or_break`/`or_continue`, `in` tests on anything but a map,
+Unsupported Odin is rejected with E0658, never ignored: `bit_set`, `matrix`, `using`, `or_break`/`or_continue`, `in` tests on anything but a map,
 variadic parameters, spreading, procedure groups, `context`, default values of results, compile-time value parameters, `where` clauses, explicit struct layout, iterating over runes, `distinct` types that are
 not numbers. Structs cannot declare lifetimes; a struct that holds a slice is checked as borrowing what the slice borrows.
 

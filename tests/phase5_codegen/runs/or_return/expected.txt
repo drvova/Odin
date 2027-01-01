@@ -1,0 +1,113 @@
+0 false
+5 false
+6 true
+1 404
+8 Bad
+10 Worse
+1 404
+1 404
+1 404
+110 nil
+Bad
+<two>Bad
+<two>Bad
+<two><two>Bad
+<two><two>3 4 text Worse
+<two>1 first Bad
+<two>3 second Bad
+<two>4 text 404
+<two>9 end nil
+<two><two>Bad Worse
+loop 0 25 false inner 5 loop 1 20 false loop 2 35 false outer 35 true
+35 true
+loop 0 25 false inner 25 loop 1 25 false outer 25 false
+25 false
+loop 0 25 false inner 5 loop 1 20 false loop 2 35 false outer 35 true
+35 true
+loop 0 25 false inner 5 loop 1 20 false loop 2 35 false outer 35 true
+35 true
+loop 0 25 false inner 5 loop 1 20 false loop 2 35 false outer 35 true
+35 true
+loop 0 25 false inner 5 loop 1 20 false loop 2 35 false outer 35 true
+35 true
+loop 0 25 false inner 5 loop 1 20 false loop 2 35 false outer 35 true
+35 true
+loop 0 25 false inner 5 loop 1 20 false loop 2 35 false outer 35 true
+35 true
+loop 0 25 false inner 5 loop 1 20 false loop 2 35 false outer 35 true
+35 true
+loop 0 25 false inner 5 loop 1 20 false loop 2 35 false outer 35 true
+35 true
+loop 0 10 false outer 10 false
+10 false
+loop 0 25 false inner 5 loop 1 5 false outer 5 false
+5 false
+loop 0 25 false inner 5 loop 1 20 false loop 2 20 false outer 20 false
+20 false
+loop 0 25 false inner 5 loop 1 20 false loop 2 35 false outer 35 true
+35 true
+loop 0 25 false inner 5 loop 1 20 false loop 2 35 false outer 35 true
+35 true
+loop 0 25 false inner 5 loop 1 20 false loop 2 35 false outer 35 true
+35 true
+loop 0 25 false inner 5 loop 1 20 false loop 2 35 false outer 35 true
+35 true
+loop 0 25 false inner 5 loop 1 20 false loop 2 35 false outer 35 true
+35 true
+loop 0 25 false inner 5 loop 1 20 false loop 2 35 false outer 35 true
+35 true
+loop 0 25 false inner 5 loop 1 20 false loop 2 35 false outer 35 true
+35 true
+loop 0 10 false outer 10 false
+10 false
+loop 0 25 false inner 5 loop 1 5 false outer 5 false
+5 false
+loop 0 25 false inner 5 loop 1 20 false loop 2 20 false outer 20 false
+20 false
+loop 0 25 false inner 5 loop 1 20 false loop 2 35 false outer 35 true
+35 true
+0 false
+49 true
+false
+false
+<sum>515 false
+<sum>515 or 5 6 7 five [5, 16, 5] 5 5 10 10 true
+<sum>515 same false
+<sum>515 same false
+<sum>515 same or false
+<sum>515 same or false
+<sum>515 same or false
+<sum>515 same or false
+<sum>515 same or false
+<sum>515 same or false
+<sum>515 same or 5 6 7 five [5, 16, 5] 1 2 10 10 true
+<sum>515 same or false
+<sum>515 same or false
+<sum>515 same or false
+<sum>515 same or 5 false
+<sum>515 same or 5 6 false
+<sum>515 same or 5 6 7 false
+<sum>515 same or 5 6 7 five [5, 16, 5] 5 5 10 10 true
+<sum>515 same or 5 6 7 false
+<sum>515 same or 5 6 7 false
+<sum>515 same or 5 6 7 false
+<sum>515 same or 5 6 7 five false
+<sum>515 same or 5 6 7 five false
+<sum>515 same or 5 6 7 five false
+<sum>515 same or 5 6 7 five false
+<sum>515 same or 5 6 7 five [5, 16, 5] 5 5 10 10 false
+<sum>515 same or 5 6 7 five [5, 16, 5] 5 5 10 10 true
+<sum>515 same or 5 6 7 five [5, 16, 5] 5 5 10 10 true
+0  Bad
+8 text Bad
+12 text Worse
+12 text None
+true a procedure
+18 true
+15 false
+0 false
+0.75 true
+0.75 false
+[0, 0] false
+[5, 1] false
+[5, 5] true
