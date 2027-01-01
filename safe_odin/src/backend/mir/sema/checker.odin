@@ -1046,9 +1046,9 @@ resolve_type_name :: proc(inout c: Checker, n: Node_Id) -> Type_Id {
 @(private)
 resolve_anonymous :: proc(inout c: Checker, n: Node_Id, name: string) -> Type_Id {
 	span := span_of(c, n)
-	cname := strings.leak(fmt.aprintf("%s__%s__anon%d", c.infos[c.ctx.pkg].cname, component(c.tree.files[c.ctx.file].name), span.start))
+	// Another one for every instance of the procedure that it is written in, and for every `T` of a generic struct there.
+	cname := strings.leak(local_cname(c, fmt.aprintf("anon%d_%s", span.start, c.tree.files[c.ctx.file].name)))
 	if c.ctx.env.count > 0 {
-		// Another one for every `T` of the generic struct or procedure that it is written in.
 		given: [dynamic]Type_Id
 		for i in 0..<int(c.ctx.env.count) { append(inout given, c.bindings[int(c.ctx.env.first)+i].type) }
 		cname = bracket(c, cname, given[:])

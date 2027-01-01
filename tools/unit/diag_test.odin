@@ -74,5 +74,6 @@ identical_errors_are_reported_once :: proc(t: ^testing.T) {
 	error(&s, "E0382", span("x"), "m")
 	error(&s, "E0382", span("x"), "m")
 	error(&s, "E0499", span("x"), "m")
-	testing.expect_value(t, error_count(s), 2)
+	testing.expect_value(t, len(s.items), 2)
+	testing.expect_value(t, error_count(s), 3) // or what has only the second would pass for right
 }

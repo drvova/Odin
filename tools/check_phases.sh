@@ -477,6 +477,18 @@ phase6() {
 	run bad1 check "$T/bad"; run bad2 check "$T/bad"
 	want "a rejected package is rejected again" "$WORK/bad2.err" rejects bad2 E0382
 
+	cp -R tests/phase6_cache/twice "$T/twice"
+	run twice1 check "$T/twice"; run twice2 check "$T/twice"; run twice3 run "$T/twice"
+	want "nor is one that is mounted twice, whose errors are only shown once" "$WORK/twice2.err" rejects twice2 E0382
+	want "so it cannot be run" "$WORK/twice3.err" rejects twice3 E0382
+	sed 's/b := a/b := nope/' "$T/twice/v/q/q.odin" > "$WORK/q.odin"; cp "$WORK/q.odin" "$T/twice/v/q/q.odin"; run twice4 check --no-cache "$T/twice"
+	want "and no worse than that with an undeclared name" "$WORK/twice4.err" rejects twice4 E0425
+
+	# Packages further down may be called as the way to this one is.
+	cp -R tests/phase6_cache/own_name "$T/own_name"
+	run own1 run "$T/own_name/v/app"; run own2 run "$T/own_name"
+	want "a package that has its own place in the name of another is cached" "$WORK/own2.err" test "$(rc own1) $(rc own2) $(cat "$WORK/own2.out") $(grep -c 'Fresh big.app$' "$WORK/own2.err")" = "0 0 12 1 1"
+
 	# From cached fragments, every program comes out byte for byte the same.
 	for d in tests/phase5_codegen/E*/; do
 		n=$(basename "$d"); cp -R "$d" "$T/$n"

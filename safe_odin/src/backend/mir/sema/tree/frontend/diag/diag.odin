@@ -41,6 +41,7 @@ Sink :: struct {
 	sources: map[string]Source,
 	items:   [dynamic]Diagnostic,
 	seen:    map[string]bool,
+	count:   int, // of errors, with those that were not recorded for being the same as another
 	color:   bool,
 	all:     bool, // however many there are
 }
@@ -58,6 +59,7 @@ add_source :: proc(inout s: Sink, path, display, text: string) {
 // earlier one (same code, place and message, as happens when a generic body is checked once per
 // instance) is not recorded twice.
 error :: proc(inout s: Sink, code: string, span: Span, sink message: String, sink label_text: String = "") -> Diag_Id {
+	s.count += 1
 	key := fmt.aprintf("%s|%s|%d|%s", code, span.file, span.start, message)
 	if key in s.seen { return 0 }
 	s.seen[strings.leak(sink key)] = true
@@ -85,6 +87,7 @@ note :: proc(d: Diag_Id, inout s: Sink, sink text: String) -> Diag_Id {
 
 // Takes over what was reported to another sink about the same sources.
 absorb :: proc(inout s: Sink, sink more: Sink) {
+	s.count += more.count
 	for d in more.items {
 		key := fmt.aprintf("%s|%s|%d|%s", d.code, d.labels[0].span.file, d.labels[0].span.start, d.message)
 		if key in s.seen { continue }
@@ -93,7 +96,8 @@ absorb :: proc(inout s: Sink, sink more: Sink) {
 	}
 }
 
-error_count :: proc(s: Sink) -> int { return len(s.items) }
+// How often there was an error, be it the same: what was checked between two counts is right only if they are equal.
+error_count :: proc(s: Sink) -> int { return s.count }
 
 Location :: struct {
 	line:   int, // 1-based

@@ -117,6 +117,17 @@ home_prefix :: proc(t: Tree, p: Package_Id) -> String {
 	return strings.concatenate({rel, "/"})
 }
 
+// Whether a symbol starts at `i`, either by itself or as a part of a composite one. Anywhere else, the same letters
+// are the names of packages further down.
+@(private="file")
+starts_symbol :: proc(text: string, i: int) -> bool {
+	if i == 0 { return true }
+	x := text[i-1]
+	if !(x == '_' || x >= 'a' && x <= 'z' || x >= 'A' && x <= 'Z' || x >= '0' && x <= '9') { return true }
+	for word in ([]string{"__of__", "__and__", "__ret__", "__inout__", "__sink__"}) { if strings.has_suffix(text[:i], word) { return true } }
+	return false
+}
+
 // Replaces every mention of the package's own place in the tree by placeholders. Child packages live
 // below it, so their symbols move along; it cannot mention anything else.
 unplace_text :: proc(t: Tree, p: Package_Id, text: string) -> String {
@@ -130,7 +141,7 @@ unplace_text :: proc(t: Tree, p: Package_Id, text: string) -> String {
 			// What a string literal says is not a mention.
 			for i += 1; i < len(text) && text[i] != '"'; i += 1 { if text[i] == '\\' { i += 1 } }
 			i += 1
-		case strings.has_prefix(text[i:], self):
+		case strings.has_prefix(text[i:], self) && starts_symbol(text, i):
 			strings.write_string(inout b, text[at:i])
 			strings.write_string(inout b, SELF)
 			strings.write_string(inout b, "__")
@@ -146,6 +157,6 @@ unplace_text :: proc(t: Tree, p: Package_Id, text: string) -> String {
 // The inverse, for wherever the package is mounted now.
 place_text :: proc(t: Tree, p: Package_Id, text: string) -> String {
 	named, _ := strings.replace_all(text, SELF, path_cname(t, p))
-	placed, _ := strings.replace_all(named, DIR, home_prefix(t, p))
+	placed, _ := strings.replace_all(named, DIR, quoted(home_prefix(t, p))) // these are all in string literals
 	return placed
 }

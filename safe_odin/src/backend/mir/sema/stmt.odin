@@ -16,7 +16,7 @@ check_body :: proc(inout c: Checker, inst: Inst_Id) {
 	outer := c.insts[inst].outer
 	c.ctx = outer
 	if c.insts[inst].env.count > 0 { c.ctx.env = c.insts[inst].env }
-	c.ctx.inst = inst
+	c.ctx.inst, c.ctx.owner = inst, ""
 	c.ctx.unsafe, c.ctx.loops, c.ctx.in_defer, c.ctx.foreign_sig = 0, len(c.loops), false, false
 	scope := add_scope(inout c, Scope{parent = outer.scope, boundary = true})
 	c.ctx.scope = scope

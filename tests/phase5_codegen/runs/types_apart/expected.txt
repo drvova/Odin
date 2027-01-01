@@ -1,0 +1,5 @@
+1 X{a = 1, b = 7}
+true X{a = true, b = 7}
+1 S(bool){a = {y = Y{v = 1}, u = false}}
+abc S(bool){a = {y = Y{v = "abc"}, u = false}}
+7007 1 1

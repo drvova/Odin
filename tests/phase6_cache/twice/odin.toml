@@ -1,0 +1,7 @@
+[package]
+name = "twice"
+version = "0.1.0"
+
+[dependencies]
+q = { path = "v/q" }
+r = { path = "v/q" }

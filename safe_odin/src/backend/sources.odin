@@ -106,7 +106,7 @@ write_foreign :: proc(c: Checker, p: Program, inout files: [dynamic]String) -> (
 		}
 		cname := path_cname(c.tree, u.pkg)
 		renames: strings.Builder
-		for name in c_shared(c.tree, u.pkg) { fmt.sbprintf(inout renames, "#define %s %s__c__%s\n", name, cname, name) }
+		for name in c_shared(c.tree, u.pkg) { fmt.sbprintf(inout renames, "#define %s odin_c__of__%s__and__%s__end\n", name, cname, component(name)) }
 		names := strings.finish(sink renames)
 		of_libraries := thunks(c, u, 0)
 		if of_libraries != "" {
