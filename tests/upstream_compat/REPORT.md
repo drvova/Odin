@@ -34,16 +34,16 @@ Safe Odin is a subset, so rejecting nearly all of upstream is the expected resul
 A place that several packages reach counts once. 165 packages (64 of them in `vendor/`) stop before their types are checked,
 because of syntax or of the package tree, so what else they use is not in these numbers.
 
-## All errors by code, 84537 in all
+## All errors by code, 82651 in all
 
 | Code | Occurrences | `base/` | `core/` | `vendor/` | The most frequent one |
 |---|---:|---:|---:|---:|---|
 | E0133 | 31975 | 31 | 28273 | 3671 | field access through a raw pointer requires an `unsafe` block |
 | E0658 | 23656 | 75 | 22348 | 1233 | `or_return`: not supported by Safe Odin yet |
-| E0412 | 7876 | 0 | 7271 | 605 | expected a type |
+| E0412 | 5996 | 0 | 5838 | 158 | expected a type |
 | E0425 | 5051 | 2 | 4744 | 305 | undeclared name `copy` |
 | E0282 | 4794 | 0 | 4737 | 57 | cannot infer the type of this literal |
-| E0308 | 2833 | 0 | 2829 | 4 | expected 1 return value, found 2 |
+| E0308 | 2827 | 0 | 2823 | 4 | expected 1 return value, found 2 |
 | E0277 | 1844 | 0 | 734 | 1110 | a global cannot own or borrow memory: `Message_Pattern` |
 | E0432 | 1776 | 0 | 1738 | 38 | `base:runtime` is not part of the safe standard library |
 | E0608 | 1695 | 0 | 1695 | 0 | cannot index into `^<invalid>` |
