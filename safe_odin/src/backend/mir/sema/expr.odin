@@ -143,10 +143,13 @@ check_operand_value :: proc(inout c: Checker, n: Node_Id, hint: Type_Id) -> Expr
 @(private)
 check_condition :: proc(inout c: Checker, n: Node_Id) -> Expr { return check_as(inout c, n, T_BOOL) }
 
+// The symbol of what is declared in a procedure, or of a literal outside of any. A subpackage may have the name of the
+// procedure, so what is in there is told from what the procedure has by a word that is no name of anything.
 @(private)
 local_cname :: proc(c: Checker, name: string) -> String {
-	owner := c.ctx.owner if c.ctx.owner != "" else c.insts[c.ctx.inst].cname if c.ctx.inst != 0 else c.infos[c.ctx.pkg].cname
-	return fmt.aprintf("%s__%s", owner, component(name))
+	owner := c.ctx.owner if c.ctx.owner != "" else c.insts[c.ctx.inst].cname if c.ctx.inst != 0 else ""
+	if owner != "" { return fmt.aprintf("%s__in__%s", owner, component(name)) }
+	return fmt.aprintf("%s__%s", c.infos[c.ctx.pkg].cname, component(name))
 }
 
 @(private)

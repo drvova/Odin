@@ -6,7 +6,8 @@ import "std:strings"
 
 // Every emitted symbol is `odin__<tree path>__<name>`. Components never contain `__`, so joining
 // them with `__` is reversible and two places in the tree can never produce the same symbol.
-// Composite names nest as `head__of__..__and__..__end`, with those words reserved. One that gets too long is a
+// Composite names nest as `head__of__..__and__..__end`, with those words reserved,
+// and what is declared in a procedure is `<procedure>__in__<name>`. One that gets too long is a
 // digest in the innermost place that has all it mentions: `odin__<tree path>__long_h<digest>`.
 path_cname :: proc(t: Tree, id: Package_Id) -> String {
 	// Nothing in a program's own tree starts like this, whatever it is called.

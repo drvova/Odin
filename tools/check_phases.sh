@@ -450,6 +450,28 @@ phase6() {
 	cp "$T/long_twin/build/debug/long_twin.c" "$WORK/long_twin.c"; run long_fresh run --no-cache "$T/long_twin"
 	want "and as they are without the cache" "$WORK/long_fresh.err" cmp -s "$WORK/long_twin.c" "$T/long_twin/build/debug/long_twin.c"
 
+	# A dependency by path is the same wherever the package that has it is, so either can be compiled first.
+	for n in flat src; do
+		x=; [ $n = flat ] || x=src/
+		d="$T/path_$n"; mkdir -p "$d/v/p/$x" "$d/v/p/v/q/$x" "$d/$x"
+		printf '[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\np = { path = "v/p" }\n' > "$d/odin.toml"
+		printf '[package]\nname = "p"\nversion = "0.1.0"\n\n[dependencies]\nq = { path = "v/q" }\n' > "$d/v/p/odin.toml"
+		printf '[package]\nname = "q"\nversion = "0.1.0"\n' > "$d/v/p/v/q/odin.toml"
+		printf 'package q\n\nat :: proc(x: []$T, i: int) -> T { return x[i] }\n\nfirst :: proc() -> int { return at([]int{1, 2}, 0) }\n' > "$d/v/p/v/q/${x}q.odin"
+		printf 'package main\n\nimport "q"\n\nsum :: proc() -> int { return q.first() + q.at([]int{3, 4}, 1) }\n\nmain :: proc() { _ = q.at([]int{sum()}, 1) }\n' > "$d/v/p/${x}p.odin"
+		printf 'package main\n\nimport "std:fmt"\nimport "p"\n\nmain :: proc() { fmt.println(p.sum()) }\n' > "$d/${x}main.odin"
+		for m in p_first app_first; do
+			if [ $m = p_first ]; then set -- "$d/v/p" "$d"; else set -- "$d" "$d/v/p"; fi
+			ODIN_CACHE_DIR="$WORK/cache_path_${n}_$m" run path1 run "$1"
+			ODIN_CACHE_DIR="$WORK/cache_path_${n}_$m" run path2 run "$2"
+			cat "$d"/build/debug/*.c "$d"/v/p/build/debug/*.c > "$WORK/path_cached.c"; cat "$WORK/path1.out" "$WORK/path2.out" > "$WORK/path_cached.out"
+			run path3 run --no-cache "$d"; run path4 run --no-cache "$d/v/p"
+			cat "$d"/build/debug/*.c "$d"/v/p/build/debug/*.c > "$WORK/path_fresh.c"
+			want "a dependency by path, $n, $m: as without the cache" "$WORK/path2.err" cmp -s "$WORK/path_cached.c" "$WORK/path_fresh.c"
+			want "and it runs" "$WORK/path3.err" test "$(cat "$WORK/path_cached.out") $(grep -c "index 1, length 1 at v/q/${x}q.odin\|index 1, length 1 at ${x}p.odin" "$WORK/path4.err")" = "5 1"
+		done
+	done
+
 	# Errors are never cached.
 	cp -R tests/phase4_safety/fail/M01_use_after_move "$T/bad"
 	run bad1 check "$T/bad"; run bad2 check "$T/bad"

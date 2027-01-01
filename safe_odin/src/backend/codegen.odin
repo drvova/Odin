@@ -110,7 +110,6 @@ read_fragment :: proc(text: string) -> (f: Fragment, ok: bool) {
 }
 
 // The package's home directory as it appears in panic locations: relative to the root, "" or "a/b/".
-@(private)
 home_prefix :: proc(t: Tree, p: Package_Id) -> String {
 	rel := t.packages[p].rel
 	if t.packages[p].dir != t.packages[p].home { rel = strings.trim_suffix(strings.trim_suffix(rel, "src"), "/") }

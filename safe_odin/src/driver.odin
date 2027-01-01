@@ -186,10 +186,10 @@ open_cache :: proc(language: string, opt: Options, packages: int) -> Entries {
 // Children come first in the bottom-up order, so their keys are known.
 cache_key :: proc(inout e: Entries, t: backend.Tree, p: backend.Package_Id) -> string {
 	if !e.enabled { return "" }
-	rel := t.packages[p].rel
+	home := backend.home_prefix(t, p)
 	names: [dynamic]String
-	// Panic locations inside a child's generic procedures name its directory.
-	for c in t.packages[p].children { append(inout names, fmt.aprintf("%s %s", c.name, strings.trim_prefix(t.packages[c.pkg].rel, rel))) }
+	// Panic locations inside a child's generic procedures name its directory, as seen from this package's own.
+	for c in t.packages[p].children { append(inout names, fmt.aprintf("%s %s", c.name, strings.trim_prefix(t.packages[c.pkg].rel, home))) }
 	all: [dynamic]cache.Child
 	for c, i in t.packages[p].children { append(inout all, cache.Child{names[i], e.keys[c.pkg]}) }
 	// The packages of `std:` are no children, but what they say matters just as much.

@@ -636,7 +636,7 @@ resolve_import :: proc(inout sink: Sink, inout host: $H, inout l: Loader(H), ino
 			return mount(inout sink, inout host, inout l, inout t, p, name, stored, stored, below(rel, name), span)
 		}
 		display := strings.leak(join(shown if own == home else parent_dir_rel(shown), dep.path))
-		place := strings.leak(join(rel if own == home else parent_dir_rel(rel), dep.path))
+		place := strings.leak(join((rel if rel != "" else ".") if own == home else parent_dir_rel(rel), dep.path))
 		return mount(inout sink, inout host, inout l, inout t, p, name, strings.leak(sink dir), display, place, span)
 	}
 	if !is_local {
