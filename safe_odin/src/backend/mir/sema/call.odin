@@ -567,12 +567,12 @@ infer :: proc(inout c: Checker, inout env: [dynamic]Binding, inout order: [dynam
 // for: with two that lead to two each, and so on, none of them is very deep.
 @(private="file")
 too_many :: proc(inout c: Checker, n: Node_Id, generic: Entity) -> bool {
-	if c.endless { return true }
-	c.generics += 1
-	if c.generics <= MAX_INSTANCES && c.generated+(amount(c)-c.counted if c.counted >= 0 else 0) <= MAX_GENERATED { return false }
-	c.endless = true
+	if c.made.endless { return true }
+	c.made.generics += 1
+	if c.made.generics <= MAX_INSTANCES && c.made.generated+(amount(c)-c.made.counted if c.made.counted >= 0 else 0) <= MAX_GENERATED { return false }
+	c.made.endless = true
 	what := fmt.aprintf("more than %d instantiations of generic procedures and types in one package", MAX_INSTANCES)
-	if c.generics <= MAX_INSTANCES { what = fmt.aprintf("the instantiations of generic procedures and types in one package amount to more than %d expressions", MAX_GENERATED) }
+	if c.made.generics <= MAX_INSTANCES { what = fmt.aprintf("the instantiations of generic procedures and types in one package amount to more than %d expressions", MAX_GENERATED) }
 	label(err(inout c, n, "E0275", sink what, "this one is too many"), inout c.sink, generic.span, fmt.aprintf("while instantiating `%s`", generic.name))
 	return true
 }
@@ -610,9 +610,9 @@ instantiate_struct :: proc(inout c: Checker, n: Node_Id, given: List, alias: Ent
 	}
 	cname := bracket(c, generic.cname, args[:])
 	if t, ok := c.types.by_cname[cname]; ok { return t }
-	if c.too_deep || too_many(inout c, n, generic) { return T_INVALID }
-	if c.structs >= MAX_GENERIC {
-		c.too_deep = true
+	if c.made.too_deep || too_many(inout c, n, generic) { return T_INVALID }
+	if c.made.structs >= MAX_GENERIC {
+		c.made.too_deep = true
 		label(err(inout c, n, "E0275", fmt.aprintf("more than %d instantiations of parametric types lead to one another", MAX_GENERIC), "each needs yet another one"), inout c.sink, generic.span, fmt.aprintf("while instantiating `%s`", generic.name))
 		return T_INVALID
 	}
@@ -622,15 +622,15 @@ instantiate_struct :: proc(inout c: Checker, n: Node_Id, given: List, alias: Ent
 	kept := List{u32(len(c.types.lists)), u32(len(args))}
 	for t in args { append(inout c.types.lists, t) }
 	name := shown(fmt.aprintf("%s(%s)", generic.name, strings.join(names_given[:], ", ")))
-	c.structs += 1
+	c.made.structs += 1
 	c.ctx = home
 	c.ctx.env = keep_bindings(inout c, env[:])
 	first := start_counting(inout c)
 	resolve_named_type(inout c, holder, generic.expr, name, cname, kept)
 	if first { stop_counting(inout c) }
 	c.ctx = here
-	c.structs -= 1
-	if c.structs == 0 { c.too_deep = false }
+	c.made.structs -= 1
+	if c.made.structs == 0 { c.made.too_deep = false }
 	return c.entities[holder].type
 }
 

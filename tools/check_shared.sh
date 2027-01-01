@@ -423,6 +423,14 @@ phase12() {
 	printf 'package main\n\nimport "b"\nimport "c"\n\nmain :: proc() { _ = b.go() + c.go() }\n' >"$T/endless_beside/main.odin"
 	"$ODIN" check --no-cache "$T/endless_beside" >/dev/null 2>"$WORK/beside.err"
 	want "and a package beside it is checked as ever" "$WORK/beside.err" test "$(grep -c '^error\[' "$WORK/beside.err") $(grep -c '^error\[E0275\]' "$WORK/beside.err")" = "1 1"
+	# 30,000 in each of two packages, and one of them is from the cache the second time.
+	mkdir -p "$T/many_cached/lib"
+	awk 'BEGIN { print "package lib\n\nS :: struct($A: typeid) { a: A }\nMany :: struct {"; for (i = 1; i <= 30000; i++) print "\tx" i ": [dynamic]S([" i "]u8),"; print "}\n\nmake_many :: proc() -> Many { return {} }" }' >"$T/many_cached/lib/lib.odin"
+	{ printf 'package main\n\nimport "lib"\n'; sed '1d; s/u8/u16/; s/^make_many.*/main :: proc() { a, b := lib.make_many(), Many{}; _ = a; _ = b }/' "$T/many_cached/lib/lib.odin"; } >"$T/many_cached/main.odin"
+	ODIN_CACHE_DIR="$T/many_cache" "$ODIN" check "$T/many_cached" >/dev/null 2>"$WORK/many1"; echo "$?" >"$WORK/many"
+	echo "// changed" >>"$T/many_cached/main.odin"
+	ODIN_CACHE_DIR="$T/many_cache" "$ODIN" check "$T/many_cached" >/dev/null 2>"$WORK/many2"; echo "$?" >>"$WORK/many"
+	want "the limit of a package does not depend on what is cached" "$WORK/many2" test "$(tr '\n' ' ' <"$WORK/many")$(grep -c 'Fresh.*lib' "$WORK/many2")" = "0 0 1"
 	make doubled_1000 doubled:structs 1000
 	"$python" tests/phase12_limits/peak.py "$T/doubled_1000.peak" "$ODIN" check --no-cache "$T/doubled_1000" >/dev/null 2>"$WORK/log"
 	want "1000 types, one made of the other: $(awk '{ printf "%d MB in %.1f s", $2, $3 }' "$T/doubled_1000.peak")" "$WORK/log" frugal "$T/doubled_1000.peak" 64

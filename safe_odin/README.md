@@ -218,7 +218,7 @@ src/                    commands; wires the three subtrees below
 | 11 | Upstream's `math`, `math/bits`, `hash`, `crypto/sha2`, `encoding/base64` and `encoding/json` as Safe Odin: the same output, to the byte, as the originals built with stock Odin; see `tests/upstream_compat` |
 | 12 | Limits: code nested 130, 400 and 1,000 levels deep, on a stack of 1 MB; 1,000 statements that own memory with a `return`, `or_return` or `defer` in each, checked with less than 192 MB and run without a leak; written order against stock Odin |
 
-1368 checks in all, one of them for root only. `tools/check_native.sh` is for machines without FTLC: it bootstraps with `--backend=cc` and runs the fixtures of 3 and 4, the programs of 5, and 9 to 12.
+1369 checks in all, one of them for root only. `tools/check_native.sh` is for machines without FTLC: it bootstraps with `--backend=cc` and runs the fixtures of 3 and 4, the programs of 5, and 9 to 12.
 `tools/check_upstream.sh` runs the compiler over all of `base/`, `core/` and `vendor/`, where nothing may make it crash or hang, and counts what they use that Safe Odin
 does not have: `tests/upstream_compat/REPORT.md`.
 `tools/check_windows.sh` cross-compiles for Windows with MinGW and runs the results under Wine, the compiler included. `.github/workflows/safe-odin.yml` runs the first
@@ -240,7 +240,7 @@ not numbers. Structs cannot declare lifetimes; a struct that holds a slice is ch
 - Deferred code that has to be copied for different ways out may take up to 524,288 basic blocks in a procedure, beyond that it is an E0658. With `defer` inside of
   `defer` every level can double it, if `break` and `continue` both pass there, say: 15 levels of that are accepted. Without, it takes hundreds of ways out that each
   give something else away, times hundreds of branches in deferred code.
-- Generic procedures and types may lead to one another 100 times. One package may have 50,000 instantiations of them, and what comes with them may amount to 3,000,000 expressions, where a type or a declaration counts as four. Beyond that it is an E0275.
+- Generic procedures and types may lead to one another 100 times. One package may have 50,000 instantiations of them, and what comes with them may amount to 3,000,000 expressions, where a type or a declaration counts as three. Beyond that it is an E0275.
 - Code nests at most 400 levels deep, where a call in an argument, an operator, a block and one name for another are a level each, and 1,000 before types are looked at. The compiler reserves a stack
   of its own for that, 256 MB of addresses, so what the system gives to a program does not matter.
 - One value takes at most 4 GiB, one in a map at most 16 MiB. Packages nest at most 256 deep, and one tree has at most 2,000, where one that is mounted twice counts twice.

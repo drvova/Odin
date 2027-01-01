@@ -132,15 +132,22 @@ Checker :: struct {
 	instances:  map[string]Inst_Id,
 	loops:      [dynamic]Loop,
 	defaulting: [dynamic]Defaulting,
-	defaults:   int,  // default arguments filled in so far, for the outermost call
-	depth:      int,  // of nested expressions, types and blocks being checked
-	structs:    int,  // of nested parametric types being resolved
-	too_deep:   bool, // that was reported for the outermost of them
-	generics:   int,  // instantiations made for the package being checked
-	generated:  int,  // what came with those: see `amount`
-	counted:    int,  // the amount when the instantiation being made began, or -1
-	endless:    bool, // there were too many, and that was reported
+	defaults:   int, // default arguments filled in so far, for the outermost call
+	depth:      int, // of nested expressions, types and blocks being checked
+	made:       Made,
 	unsized:    [dynamic]Unsized,
+}
+
+// What was instantiated for a package, which has a limit.
+@(private)
+Made :: struct {
+	pkg:       Package_Id,
+	structs:   int,  // nested parametric types being resolved
+	too_deep:  bool, // that was reported for the outermost of them
+	generics:  int,  // instantiations
+	generated: int,  // what came with those: see `amount`
+	counted:   int,  // the amount when the instantiation being made began, or -1
+	endless:   bool, // there were too many, and that was reported
 }
 
 // A type that was used before all of its parts were known.
@@ -710,12 +717,21 @@ resolve :: proc(inout c: Checker, e: Entity_Id) {
 	c.entities[e].state, c.entities[e].seen = .Resolving, c.published
 	saved := c.ctx
 	c.ctx = c.entities[e].ctx
+	// What a package from the cache declares is resolved only now. It had a limit of its own when it was checked, and
+	// whether it is in the cache makes no difference to this one.
+	made, before := c.made, amount(c)
+	apart := c.ctx.pkg != made.pkg && c.ctx.inst == 0
+	if apart { c.made = Made{pkg = c.ctx.pkg, counted = -1} }
 	switch c.entities[e].kind {
 	case .None, .Import, .Bottom, .Builtin, .Local:
 	case .Type:   if !c.entities[e].generic { resolve_named_type(inout c, e, c.entities[e].expr, c.entities[e].name, c.entities[e].cname, List{}) }
 	case .Proc:   if !c.entities[e].generic { resolve_proc(inout c, e) }
 	case .Const:  resolve_const(inout c, e)
 	case .Global: resolve_global(inout c, e)
+	}
+	if apart {
+		if made.counted >= 0 { made.counted += amount(c) - before }
+		c.made = made
 	}
 	c.ctx = saved
 	c.entities[e].state = .Resolved
@@ -842,7 +858,7 @@ is_static :: proc(c: Checker, e: Expr) -> bool {
 // Checks every body of a package and collects what its object code needs.
 // `broken` says whether a package that `p` uses has errors.
 check_package :: proc(inout c: Checker, p: Package_Id, broken: bool) {
-	c.generics, c.generated, c.counted, c.endless = 0, 0, -1, false
+	c.made = Made{pkg = p, counted = -1}
 	declare(inout c, p)
 	for i in 0..<len(c.infos[p].order) {
 		id := c.infos[p].order[i]
@@ -861,9 +877,9 @@ check_package :: proc(inout c: Checker, p: Package_Id, broken: bool) {
 	for i in 0..<len(c.unsized) { settle_parts(inout c, c.unsized[i].type) }
 	for i := 0; i < len(c.infos[p].insts); i += 1 {
 		inst := c.infos[p].insts[i]
-		if c.endless && c.insts[inst].generic && !c.insts[inst].checked { c.insts[inst].left_out = true }
+		if c.made.endless && c.insts[inst].generic && !c.insts[inst].checked { c.insts[inst].left_out = true }
 		// A package that uses the one with too many would only report the same. Any other may well need this one.
-		if !c.insts[inst].checked && !(c.insts[inst].left_out && (c.endless || broken)) {
+		if !c.insts[inst].checked && !(c.insts[inst].left_out && (c.made.endless || broken)) {
 			first := c.insts[inst].generic && start_counting(inout c)
 			check_body(inout c, inst)
 			if first { stop_counting(inout c) }
@@ -880,23 +896,23 @@ check_package :: proc(inout c: Checker, p: Package_Id, broken: bool) {
 // How much there is of everything that instantiations can make much of.
 @(private)
 amount :: proc(c: Checker) -> int {
-	large := len(c.types.all) + len(c.entities) + len(c.insts) // these take about as much memory as four of the others
+	large := len(c.types.all) + len(c.entities) + len(c.insts) // these take about as much memory as three of the others
 	parts := len(c.types.fields) + len(c.types.params) + len(c.types.lists)
-	return 4*large + parts + len(c.exprs) + len(c.stmts) + len(c.scopes) + len(c.locals)
+	return 3*large + parts + len(c.exprs) + len(c.stmts) + len(c.scopes) + len(c.locals)
 }
 
 // Counts what is made from here on, unless this is a part of something for which that is done already.
 @(private)
 start_counting :: proc(inout c: Checker) -> bool {
-	if c.counted >= 0 { return false }
-	c.counted = amount(c)
+	if c.made.counted >= 0 { return false }
+	c.made.counted = amount(c)
 	return true
 }
 
 @(private)
 stop_counting :: proc(inout c: Checker) {
-	c.generated += amount(c) - c.counted
-	c.counted = -1
+	c.made.generated += amount(c) - c.made.counted
+	c.made.counted = -1
 }
 
 @(private)
