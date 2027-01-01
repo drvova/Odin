@@ -395,6 +395,8 @@ phase12() {
 		cat "$T/$k.peak" >>"$WORK/log"
 		want "1000 statements that own memory, $k: $(awk '{ printf "%s%d MB in %.1f s", (NR > 1 ? ", and to C23 " : "checked with "), $2, $3 }' "$T/$k.peak")" "$WORK/log" frugal "$T/$k.peak" 192
 	done
+	make wrong_way wrong_way 1100; run wrong_way check --no-cache "$T/wrong_way"
+	want "of 1101 ways out, the error is reported at the one that is wrong" "$WORK/wrong_way.err" test "$(rc wrong_way)" = 1 -a "$(grep -c '^error\[' "$WORK/wrong_way.err")" = 1 -a "$(grep -A1 '^error\[E0382\]' "$WORK/wrong_way.err" | grep -c 'main.odin:1106:')" = 1
 	# C compilers need half a minute for the pairs, and GCC 7 GB, so these are for FTLC.
 	RUNS=; for k in or_return return or_return_kept defer; do for b in ${BACKEND:-ftlc clang gcc}; do RUNS="$RUNS $k.$b"; done; done
 	[ -n "${BACKEND:-}" ] || RUNS="$RUNS or_return_pairs.ftlc return_pairs.ftlc return_kept.ftlc or_return_moved.ftlc defer_or_return.ftlc defer_moved.ftlc defer_lent.ftlc defer_taken.ftlc"

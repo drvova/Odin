@@ -258,7 +258,7 @@ check_borrows :: proc(c: Checker, inout found: Sink, body: Body) {
 	b.reported = make([dynamic]bool, len(b.loans))
 	b.lent = make_bits(b.slots)
 	for list, i in b.loans_of { if len(list) > 0 { set_all(inout b.lent, b.of[i]) } }
-	b.order = forward_order(body)
+	b.order = forward_order(body, 0, Block_Id(len(body.blocks)))
 	compute_liveness(c, inout b, body)
 
 	// What is held at the start of each block. What is held by a slot that nobody looks at any more is

@@ -74,6 +74,12 @@ def long(kind, n):
     )
 
 
+def wrong_way(n):
+    """One of n+1 ways out has moved the result, and there are too many to look at each of them alone: the error is in line n+6."""
+    lines = "".join(f"\tdefer {{ fmt.print({k}) }}; if at == {k} {{ return }}\n" for k in range(n))
+    return f'package main\n\nimport "std:fmt"\n\np :: proc(at: int) -> (s: String, ok: bool) {{\n{lines}\tif at < 0 {{ _ = sink s; return }}\n\treturn\n}}\n\nmain :: proc() {{ _, _ = p(0) }}\n'
+
+
 def expected(n):
     """What the program of `long` prints: the digits up to `at`, and whether it came to the end."""
     return "".join(f"{at} {sum(len(str(k)) for k in range(at))} {str(at == n).lower()}\n" for at in [0, 1, n // 2, n - 1, n])
@@ -82,4 +88,4 @@ def expected(n):
 if __name__ == "__main__":
     what, n = sys.argv[1], int(sys.argv[2])
     sys.stdout.reconfigure(newline="\n")
-    sys.stdout.write(expected(n) if what == "expected" else DEEP[what[5:]](n) if what.startswith("deep:") else long(what, n))
+    sys.stdout.write(expected(n) if what == "expected" else DEEP[what[5:]](n) if what.startswith("deep:") else wrong_way(n) if what == "wrong_way" else long(what, n))

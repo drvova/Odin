@@ -1,13 +1,14 @@
 package mir
 
-// The reachable blocks, each one before those it leads to, except where a loop comes around.
+// The blocks that can be reached from `first` without leaving those before `end`, each one before those it leads to,
+// except where a loop comes around.
 @(private)
-forward_order :: proc(body: Body) -> [dynamic]Block_Id {
+forward_order :: proc(body: Body, first, end: Block_Id) -> [dynamic]Block_Id {
 	Visit :: struct { block: Block_Id, next: int }
-	seen := make([dynamic]bool, len(body.blocks))
+	seen := make([dynamic]bool, int(end-first))
 	done: [dynamic]Block_Id
 	work: [dynamic]Visit
-	append(inout work, Visit{})
+	append(inout work, Visit{first, 0})
 	seen[0] = true
 	for len(work) > 0 {
 		at := len(work) - 1
@@ -20,7 +21,8 @@ forward_order :: proc(body: Body) -> [dynamic]Block_Id {
 		}
 		work[at].next += 1
 		t := target_at(body, term, v.next)
-		if !seen[t] { seen[t] = true; append(inout work, Visit{t, 0}) }
+		if t < first || t >= end { continue }
+		if !seen[t-first] { seen[t-first] = true; append(inout work, Visit{t, 0}) }
 	}
 	for i in 0..<len(done)/2 {
 		b := done[i]

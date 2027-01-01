@@ -113,7 +113,7 @@ find_leaves :: proc(c: Checker, body: Body) -> Moves {
 	}
 	m.reachable = reachable_blocks(body)
 	m.preds = predecessors(body, m.reachable[:])
-	m.order = forward_order(body)
+	m.order = forward_order(body, 0, Block_Id(len(body.blocks)))
 	return m
 }
 
@@ -158,6 +158,7 @@ check_moves :: proc(c: Checker, inout found: Sink, inout body: Body) -> bool {
 	f := flow_moves(m, body)
 	if split_ways(inout m, inout body, inout f) {
 		if body.copies > MAX_COPIES { return false }
+		m, f = Moves{}, Flow{} // they are the largest there is, so never have them twice
 		m = find_leaves(c, body)
 		f = flow_moves(m, body)
 	}

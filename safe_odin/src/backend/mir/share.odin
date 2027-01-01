@@ -10,13 +10,14 @@ package mir
 Region :: struct {
 	number:      int,      // of the `defer`, or 0 for the return of the results. The way goes from higher to lower ones
 	depth:       int,      // in how many others it lies
+	inner:       int,      // how many lie in it. They follow it in the list
 	first, end:  Block_Id, // entered at the first one only
 	local, last: Local_Id, // what is declared in there, from `local` up to but not including `last`
 }
 
 // Deferred code may be copied into as many blocks in one procedure.
 @(private)
-MAX_COPIES :: 1 << 18
+MAX_COPIES :: 1 << 19
 
 // Returns whether there are new blocks now, so that what `m` and `f` say has to be found out anew.
 @(private)
@@ -73,20 +74,45 @@ split_region :: proc(inout m: Moves, inout body: Body, inout f: Flow, owned: Bit
 		append(inout ways, Way{owns = sink owns, hash = hash})
 		append(inout ways[len(ways)-1].from, p)
 	}
-	if len(ways) < 2 { return }
+	if len(ways) == 0 { return }
+	span := body.blocks[ways[0].from[0]].term.span
+	stamp_region(inout body, r.first, r.end, r.number == 0, span)
+	if len(ways) == 1 { return }
 	for i in 1..<len(ways) {
 		body.copies += int(r.end - r.first)
 		if body.copies > MAX_COPIES { return }
-		start := copy_region(inout m, inout body, inout f, r)
+		start := copy_region(inout m, inout body, inout f, index)
 		m.preds[start] = clone(ways[i].from)
 		for p in ways[i].from {
 			t := body.blocks[p].term.targets
 			for j in int(t.first)..<int(t.first+t.count) { if body.targets[j] == r.first { body.targets[j] = start } }
 		}
+		span = body.blocks[ways[i].from[0]].term.span
+		stamp_region(inout body, start, start+(r.end-r.first), r.number == 0, span)
 		flow_region(m, body, inout f, start, start+(r.end-r.first))
 	}
 	m.preds[r.first] = clone(ways[0].from)
 	flow_region(m, body, inout f, r.first, r.end)
+}
+
+// Errors in what is returned are reported at a `return` that leads there. Those that share a way are all right or all wrong.
+@(private="file")
+stamp_region :: proc(inout body: Body, first, end: Block_Id, returns: bool, span: Span) {
+	if span.file == "" { return }
+	if !returns {
+		for i in first..<end {
+			t := body.blocks[i].term
+			if t.kind == .Goto && (target_at(body, t, 0) < first || target_at(body, t, 0) >= end) { body.blocks[i].term.span = span }
+		}
+		return
+	}
+	body.blocks[first].term.span = span
+	for i in 0..<len(body.blocks[first].stmts) {
+		s := body.blocks[first].stmts[i]
+		if s.kind != .Assign { continue }
+		body.blocks[first].stmts[i].span, body.blocks[first].stmts[i].value.a.span = span, span
+		for j in int(s.value.ops.first)..<int(s.value.ops.first+s.value.ops.count) { body.operands[j].span = span }
+	}
 }
 
 // What is owned within a region, now that fewer ways lead there.
@@ -95,10 +121,10 @@ flow_region :: proc(m: Moves, body: Body, inout f: Flow, first, end: Block_Id) {
 	for i in first..<end {
 		for j in 0..<len(f.entry[i]) { f.entry[i][j], f.exit[i][j] = max(u64), max(u64) }
 	}
+	order := forward_order(body, first, end)
 	for changed := true; changed; {
 		changed = false
-		for i in first..<end {
-			if !m.reachable[i] { continue }
+		for i in order {
 			for p in m.preds[i] { if intersect(inout f.entry[i], f.exit[p]) { changed = true } }
 			state := clone(f.entry[i])
 			flow_block(m, body, f.source[i], inout state)
@@ -109,7 +135,8 @@ flow_region :: proc(m: Moves, body: Body, inout f: Flow, first, end: Block_Id) {
 
 // Appends a copy of the region and of all that lie in it, and returns where it starts.
 @(private="file")
-copy_region :: proc(inout m: Moves, inout body: Body, inout f: Flow, r: Region) -> Block_Id {
+copy_region :: proc(inout m: Moves, inout body: Body, inout f: Flow, index: int) -> Block_Id {
+	r := body.regions[index]
 	start := Block_Id(len(body.blocks))
 	k := Copier{r.local, r.last, len(body.locals)-int(r.local)}
 	shift := start - r.first
@@ -145,10 +172,9 @@ copy_region :: proc(inout m: Moves, inout body: Body, inout f: Flow, r: Region) 
 		append(inout f.entry, sink entry)
 		append(inout f.exit, sink exit)
 	}
-	for i in 0..<len(body.regions) {
+	for i in index+1..=index+r.inner {
 		x := body.regions[i]
-		if x.depth <= r.depth || x.first < r.first || x.first >= r.end { continue }
-		append(inout body.regions, Region{x.number, x.depth, x.first+shift, x.end+shift, moved(k, x.local), moved(k, x.last)})
+		append(inout body.regions, Region{x.number, x.depth, x.inner, x.first+shift, x.end+shift, moved(k, x.local), moved(k, x.last)})
 	}
 	return start
 }

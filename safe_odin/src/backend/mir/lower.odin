@@ -131,8 +131,8 @@ terminate :: proc(inout b: Builder, t: Terminator) {
 }
 
 @(private)
-jump :: proc(inout b: Builder, to: Block_Id) {
-	terminate(inout b, Terminator{kind = .Goto, targets = keep_targets(inout b.body, {to})})
+jump :: proc(inout b: Builder, to: Block_Id, span := Span{}) {
+	terminate(inout b, Terminator{kind = .Goto, span = span, targets = keep_targets(inout b.body, {to})})
 }
 
 @(private)
@@ -193,13 +193,13 @@ close_scopes :: proc(inout c: Checker, inout b: Builder, count: int, to: Block_I
 }
 
 // Emits the cleanup of every scope from the innermost down to `depth`, without closing them, and then goes to `to`
-// if that is not 0.
+// if that is not 0. `span` is that of a `return`.
 //
 // From the first `defer` on, the way to `to` is the same for all that pass there: the scopes below cannot
 // change any more while the ones above are open. So it is lowered once, and everybody else jumps into it, for as long
 // as `split_ways` finds nothing that speaks against it.
 @(private)
-leave :: proc(inout c: Checker, inout b: Builder, depth: int, from := max(int), to := Block_Id(0)) {
+leave :: proc(inout c: Checker, inout b: Builder, depth: int, from := max(int), to := Block_Id(0), span := Span{}) {
 	region := -1
 	for i := min(len(b.scopes), from) - 1; i >= depth; i -= 1 {
 		end := b.scopes[i].end
@@ -211,12 +211,12 @@ leave :: proc(inout c: Checker, inout b: Builder, depth: int, from := max(int), 
 				if to != 0 && !b.apart {
 					key := [2]int{item.number, int(to)}
 					end_region(inout b, region)
-					if known, ok := b.shared[key]; ok { jump(inout b, known); return }
+					if known, ok := b.shared[key]; ok { jump(inout b, known, span); return }
 					start := new_block(inout b)
 					b.shared[key] = start
 					region = len(b.body.regions)
 					append(inout b.body.regions, Region{number = item.number, depth = b.depth, first = start, local = Local_Id(len(b.body.locals))})
-					jump(inout b, start)
+					jump(inout b, start, span)
 					b.at = start
 				}
 				lower_deferred(inout c, inout b, i, j)
@@ -228,13 +228,14 @@ leave :: proc(inout c: Checker, inout b: Builder, depth: int, from := max(int), 
 		emit_cleanup(inout b, first, end)
 	}
 	end_region(inout b, region)
-	if to != 0 { jump(inout b, to) }
+	if to != 0 { jump(inout b, to, span) }
 }
 
 @(private)
 end_region :: proc(inout b: Builder, region: int) {
 	if region < 0 { return }
 	b.body.regions[region].end, b.body.regions[region].last = Block_Id(len(b.body.blocks)), Local_Id(len(b.body.locals))
+	b.body.regions[region].inner = len(b.body.regions) - region - 1
 }
 
 @(private)
@@ -1088,7 +1089,7 @@ finish_return :: proc(inout c: Checker, inout b: Builder, span: Span) {
 		return_results(inout c, inout b, span)
 		b.at = from
 	}
-	leave(inout c, inout b, 1, to = b.exit)
+	leave(inout c, inout b, 1, to = b.exit, span = span)
 }
 
 // When all that was deferred has run, the named results are what is returned. Only they and the parameters are left.

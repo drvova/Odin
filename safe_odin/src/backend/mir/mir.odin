@@ -171,7 +171,7 @@ build_module :: proc(inout c: Checker, pkg: Package_Id) -> Module {
 			d := error(inout found, "E0658", c.insts[inst].span, "too many ways out of scopes with a `defer`: not supported by Safe Odin", "deferred code would have to be repeated too often in here")
 			help(d, inout found, "move some of it into a procedure of its own")
 		} else if len(body.regions) > 0 && len(found.items) > 0 {
-			// It is wrong either way, but each way out by itself tells best where. Unless there are too many for that.
+			// It is wrong either way, but each way out by itself tells best where, unless there are too many for that.
 			alone := lower_proc(inout c, inst, true)
 			better: Sink
 			if analyze(c, inout better, inout alone) { body, found = sink alone, sink better }
