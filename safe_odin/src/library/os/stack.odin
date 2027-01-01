@@ -10,6 +10,7 @@ foreign stack_impl {
 // of the system allows, which is 8 MB on Linux and macOS and 1 or 2 MB on Windows. False if there is
 // no room for such a stack; nothing ran then.
 run_on_stack :: proc(size: int, start: proc()) -> bool {
+	assert(start != nil, "there is no procedure to run")
 	ran: i32
 	unsafe { ran = os_on_stack(i64(size), start) }
 	return ran != 0

@@ -101,9 +101,12 @@ both_halves :: proc(inout s: Sets, loans: []int) -> int {
 // The set without these loans, which are sorted.
 @(private)
 without :: proc(inout s: Sets, a: int, loans: []int) -> int {
+	some := false
+	for x in loans { if holds(s, a, x) { some = true; break } }
+	if !some { return a }
 	out: [dynamic]int
 	for x in s.all[a] { if !contains(loans, x%s.n) { append(inout out, x) } }
-	return intern(inout s, sink out) if len(out) < len(s.all[a]) else a
+	return intern(inout s, sink out)
 }
 
 // Where the first member that is not less than `x` is, or would be.

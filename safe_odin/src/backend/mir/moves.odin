@@ -151,7 +151,7 @@ check_moves :: proc(c: Checker, inout found: Sink, inout body: Body) {
 			if s.kind != .Drop { append(inout stmts, s) }
 		}
 		body.blocks[i].stmts = stmts
-		if body.blocks[i].term.kind == .Return { check_returned(c, inout found, inout m, inout body, state, Block_Id(i), count) }
+		if body.blocks[i].term.kind == .Return { check_returned(c, inout found, inout m, inout body, state, Block_Id(i), len(body.blocks[i].stmts)) }
 	}
 	insert_edge_drops(m, inout body, entry[:], exit[:])
 }

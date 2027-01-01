@@ -437,24 +437,38 @@ can_absorb :: proc(c: Checker, t: Type_Id) -> bool {
 	return has_borrow(c, c.types.all[lent].elem if kind_of(c, lent) == .Slice else lent)
 }
 
-// Adds loans to the value at `p` and to everything it exclusively borrows.
+// Adds loans to the value at `p` and to everything it exclusively borrows, also if `p` itself had them before:
+// what it borrows may have become known later.
 @(private)
 absorb_loans :: proc(c: Checker, b: Borrows, inout sets: Sets, body: Body, inout state: Held, p: Place, loans: int) {
+	seen: [dynamic]int
+	absorb_behind(c, b, inout sets, body, inout state, p, loans, inout seen)
+}
+
+@(private="file")
+among :: proc(list: []int, x: int) -> bool {
+	for y in list { if y == x { return true } }
+	return false
+}
+
+// `seen` has the loans that this was done for.
+@(private="file")
+absorb_behind :: proc(c: Checker, b: Borrows, inout sets: Sets, body: Body, inout state: Held, p: Place, loans: int, inout seen: [dynamic]int) {
 	slots := slots_of(c, b, body, p)
 	if slots.count == 0 || loans == 0 { return }
 	incoming := union_of(inout sets, half_of(inout sets, loans, NEAR_FAR), half_of(inout sets, loans, FAR))
 	if crossings(c, body, p) == 0 { incoming = union_of(inout sets, incoming, half_of(inout sets, loans, NEAR)) }
-	changed := false
 	for i in slots.first..<slots.first+slots.count {
 		old := held_by(state, i)
 		new := union_of(inout sets, old, incoming)
-		if new != old { hold_set(inout state, i, new); changed = true }
+		if new != old { hold_set(inout state, i, new) }
 	}
-	if !changed { return }
 	// Slices inside of a struct are shared: nothing can be stored through them.
 	if k := kind_of(c, body.locals[p.local].type); k != .Ref && k != .Slice { return }
 	for i := next_loan(sets, state, slots, 0); i >= 0; i = next_loan(sets, state, slots, i+1) {
-		if b.loans[i].mut { absorb_loans(c, b, inout sets, body, inout state, b.loans[i].place, loans) }
+		if !b.loans[i].mut || among(seen[:], i) { continue }
+		append(inout seen, i)
+		absorb_behind(c, b, inout sets, body, inout state, b.loans[i].place, loans, inout seen)
 	}
 }
 

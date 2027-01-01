@@ -564,7 +564,7 @@ parse_simple_stmt :: proc(inout p: Parser, for_head: bool, may_label := false) -
 	case .Colon:
 		advance(inout p)
 		if may_label && len(lhs) == 1 && begins_labelled(p) {
-			require_name(inout p, lhs[0], "label")
+			require_name(inout p, lhs[0], "a label")
 			n := parse_stmt(inout p)
 			if !failed(p) { set_label(inout p, n, lhs[0]) }
 			return n
@@ -645,14 +645,14 @@ require_name :: proc(inout p: Parser, n: Node_Id, of: string) {
 	case syntax.Basic_Lit: found = "a literal"
 	case: found = "something else"
 	}
-	append(inout p.problems, Problem{.Syntax, node.start, node.end, fmt.aprintf("the name of a %s must be an identifier, got %s", of, found)})
+	append(inout p.problems, Problem{.Syntax, node.start, node.end, fmt.aprintf("the name of %s must be an identifier, got %s", of, found)})
 }
 
 // The rest of `names: type = values`, after the first colon.
 @(private="file")
 parse_value_decl :: proc(inout p: Parser, attributes: List, names: []Node_Id) -> Node_Id {
 	if failed(p) || len(names) == 0 { return 0 }
-	for n in names { require_name(inout p, n, "declaration") }
+	for n in names { require_name(inout p, n, "a declaration") }
 	from := p.tree.nodes[names[0]].start
 	type := parse_optional_type(inout p)
 	is_mutable := true
@@ -1507,6 +1507,11 @@ parse_type_operand :: proc(inout p: Parser) -> Node_Id {
 		skip_newline_before(inout p, .Open_Brace)
 		expect(inout p, .Open_Brace)
 		fields := parse_elems(inout p)
+		for i in fields.first..<fields.first+fields.count {
+			id := p.tree.links[i]
+			if x, valued := p.tree.nodes[id].data.(syntax.Field_Value); valued { id = x.field }
+			require_name(inout p, id, "an enum value")
+		}
 		expect(inout p, .Close_Brace)
 		return add(inout p, from, end(p), syntax.Enum_Type{base, fields})
 	case .Bit_Set:
