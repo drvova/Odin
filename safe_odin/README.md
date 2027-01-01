@@ -187,6 +187,8 @@ src/                    commands; wires the three subtrees below
   those are left to `std:fs`, `std:os`, `std:strings`, `std:fmt`, `std:math` and `std:mem`.
 - **MIR** (`check --dump-mir`). Drops are explicit on every exit. Where paths disagree on whether a value was moved, the
   drop sits on the edge, so there are no run-time drop flags.
+- Deferred code is lowered once for all ways out of a scope that go to the same place. Ways that do not own the same when they get there are kept apart (`mir/share.odin`),
+  so nothing is ever destroyed before the deferred code that would have run first, and the checks find the same as with a copy for each way.
 - **C23.** One file per program, assembled from per-package fragments; locals are zeroed, signed arithmetic goes through unsigned, reinterpretation uses `memcpy`.
   Symbols are `odin__<tree path>__<name>`. Vendored C in a package is compiled along; if two packages vendor the same symbol, each keeps its own.
 - **Debug builds** use `ftlc -std=c23 -O0 -fsanitize=undefined -g` and panic at exit if an allocation is still live.
@@ -213,9 +215,9 @@ src/                    commands; wires the three subtrees below
 | 9 | `odin fmt`: idempotent on every fixture, same MIR and C23 afterwards, links, and the compiler's own source is formatted |
 | 10 | The registry, against `tools/registry.py` on this machine: publish, search, add, run; yanked versions; forged archives, index files, lockfiles and caches |
 | 11 | Upstream's `math`, `math/bits`, `hash`, `crypto/sha2`, `encoding/base64` and `encoding/json` as Safe Odin: the same output, to the byte, as the originals built with stock Odin; see `tests/upstream_compat` |
-| 12 | Limits: code nested 130, 400 and 1,000 levels deep, on a stack of 1 MB; 1,000 statements that own memory with a `return` or `or_return` in each, checked with less than 192 MB and run without a leak; written order against stock Odin |
+| 12 | Limits: code nested 130, 400 and 1,000 levels deep, on a stack of 1 MB; 1,000 statements that own memory with a `return`, `or_return` or `defer` in each, checked with less than 192 MB and run without a leak; written order against stock Odin |
 
-1292 checks in all, one of them for root only. `tools/check_native.sh` is for machines without FTLC: it bootstraps with `--backend=cc` and runs the fixtures of 3 and 4, the programs of 5, and 9 to 12.
+1315 checks in all, one of them for root only. `tools/check_native.sh` is for machines without FTLC: it bootstraps with `--backend=cc` and runs the fixtures of 3 and 4, the programs of 5, and 9 to 12.
 `tools/check_upstream.sh` runs the compiler over all of `base/`, `core/` and `vendor/`, where nothing may make it crash or hang, and counts what they use that Safe Odin
 does not have: `tests/upstream_compat/REPORT.md`.
 `tools/check_windows.sh` cross-compiles for Windows with MinGW and runs the results under Wine, the compiler included. `.github/workflows/safe-odin.yml` runs the first
@@ -234,6 +236,8 @@ not numbers. Structs cannot declare lifetimes; a struct that holds a slice is ch
 - `s: string = clone(x) if c else y` is E0597: the copy is gone at the end of the statement. Give the copy a name first.
 - Checking time grows faster than linearly with the number of simultaneous borrows: about 1 second and 170 MB for one procedure with 1,400 of them in a loop that is left in as many places.
   The C compiler takes longer: GCC up to 15 seconds and 2 GB for a debug build of a procedure with 1,000 calls that own memory, and more if each makes several such values.
+- Deferred code that has to be copied for different ways out may take up to 262,144 basic blocks in a procedure. With `defer` inside of `defer` every level can double it,
+  if `break` and `continue` both pass there, say: 14 levels of that are accepted. Beyond the limit it is an E0658.
 - Code nests at most 400 levels deep, where a call in an argument, an operator, a block and one name for another are a level each, and 1,000 before types are looked at. The compiler reserves a stack
   of its own for that, 256 MB of addresses, so what the system gives to a program does not matter.
 - One value takes at most 4 GiB, one in a map at most 16 MiB. Packages nest at most 256 deep, and one tree has at most 2,000, where one that is mounted twice counts twice.

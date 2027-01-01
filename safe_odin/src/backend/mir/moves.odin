@@ -95,8 +95,16 @@ apply_access :: proc(m: Moves, body: Body, a: Access, inout state: Bits) {
 	}
 }
 
+// The leaves that hold a value at the start and at the end of each block: those that do on every path there. On paths where
+// one does but others disagree, it is dropped on the way to the join, so no drop flags exist at run time.
 @(private)
-check_moves :: proc(c: Checker, inout found: Sink, inout body: Body) {
+Flow :: struct {
+	entry, exit: [dynamic]Bits,
+	source:      [dynamic]Block_Id, // for `split_ways`: the block that one is a copy of, or itself
+}
+
+@(private)
+find_leaves :: proc(c: Checker, body: Body) -> Moves {
 	m := Moves{of = make([dynamic][dynamic]int, len(body.locals)), reported = make([dynamic]bool, len(body.locals))}
 	for l, i in body.locals {
 		if kind_of(c, l.type) == .Ref {
@@ -106,37 +114,58 @@ check_moves :: proc(c: Checker, inout found: Sink, inout body: Body) {
 	m.reachable = reachable_blocks(body)
 	m.preds = predecessors(body, m.reachable[:])
 	m.order = forward_order(body)
-	n := len(body.blocks)
+	return m
+}
 
-	// A leaf holds a value at a point only if it does on every path there. On paths where it does but
-	// others disagree, it is dropped on the way to the join, so no drop flags exist at run time.
-	entry, exit: [dynamic]Bits
-	for i in 0..<n {
-		append(inout entry, make_bits(len(m.leaves), i != 0))
-		append(inout exit, make_bits(len(m.leaves), true))
-	}
-	for l, i in m.leaves { if body.locals[l.local].param { set(inout entry[0], i) } }
+// What holds a value after the statements of a block.
+@(private)
+flow_block :: proc(m: Moves, body: Body, block: Block_Id, inout state: Bits) {
 	acc: [dynamic]Access
+	for s in body.blocks[block].stmts {
+		if s.kind == .Leave {
+			for k in 0..<int(s.args.count) { end_local(m, cleanup_at(body, s.args, k).local, inout state) }
+			continue
+		}
+		accesses_of(body, s, inout acc)
+		for a in acc { apply_access(m, body, a, inout state) }
+	}
+}
+
+@(private)
+flow_moves :: proc(m: Moves, body: Body) -> Flow {
+	f: Flow
+	for i in 0..<len(body.blocks) {
+		append(inout f.entry, make_bits(len(m.leaves), i != 0))
+		append(inout f.exit, make_bits(len(m.leaves), true))
+	}
+	for l, i in m.leaves { if body.locals[l.local].param { set(inout f.entry[0], i) } }
 	for changed := true; changed; {
 		changed = false
 		for i in m.order {
-			for p in m.preds[i] { if intersect(inout entry[i], exit[p]) { changed = true } }
-			state := clone(entry[i])
-			for s in body.blocks[i].stmts {
-				if s.kind == .Leave {
-					for k in 0..<int(s.args.count) { end_local(m, cleanup_at(body, s.args, k).local, inout state) }
-					continue
-				}
-				accesses_of(body, s, inout acc)
-				for a in acc { apply_access(m, body, a, inout state) }
-			}
-			if intersect(inout exit[i], state) { changed = true }
+			for p in m.preds[i] { if intersect(inout f.entry[i], f.exit[p]) { changed = true } }
+			state := clone(f.entry[i])
+			flow_block(m, body, i, inout state)
+			if intersect(inout f.exit[i], state) { changed = true }
 		}
 	}
+	return f
+}
 
+// Returns false if deferred code would have to be repeated too often.
+@(private)
+check_moves :: proc(c: Checker, inout found: Sink, inout body: Body) -> bool {
+	m := find_leaves(c, body)
+	f := flow_moves(m, body)
+	if split_ways(inout m, inout body, inout f) {
+		if body.copies > MAX_COPIES { return false }
+		m = find_leaves(c, body)
+		f = flow_moves(m, body)
+	}
+	n := len(body.blocks)
+	acc: [dynamic]Access
 	for i in 0..<n {
 		if !m.reachable[i] { continue }
-		state := clone(entry[i])
+		state := clone(f.entry[i])
 		count := len(body.blocks[i].stmts)
 		stmts := make([dynamic]Stmt, 0, count)
 		for j in 0..<count {
@@ -153,7 +182,8 @@ check_moves :: proc(c: Checker, inout found: Sink, inout body: Body) {
 		body.blocks[i].stmts = stmts
 		if body.blocks[i].term.kind == .Return { check_returned(c, inout found, inout m, inout body, state, Block_Id(i), len(body.blocks[i].stmts)) }
 	}
-	insert_edge_drops(m, inout body, entry[:], exit[:])
+	insert_edge_drops(m, inout body, f.entry[:], f.exit[:])
+	return true
 }
 
 @(private)

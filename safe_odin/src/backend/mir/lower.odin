@@ -10,6 +10,8 @@ Scope_Item :: struct {
 	is_defer: bool,
 	deferred: List, // of `Checker.stmts`: what a `defer` runs
 	end:      Span,
+	number:   int,  // of a `defer`, in the order they were met
+	lowered:  bool, // whether what it runs was lowered before
 }
 
 @(private)
@@ -37,11 +39,22 @@ Builder :: struct {
 	locals:  map[sema.Local_Id]Local_Id,
 	held:    map[Expr_Id]Local_Id, // see `prepare`
 	lending: Span, // the `inout` argument whose place is being found
+
+	// Ways out of a scope that go to the same block run the same deferred code, so they share it. See `leave`.
+	apart:     bool, // not here, though
+	defers:    int,
+	shared:    map[[2]int]Block_Id, // where the `defer` with this number runs on the way to this block
+	exit:      Block_Id,            // where the results are returned, when all that was deferred has run; or 0
+	depth:     int,                 // of deferred code that runs deferred code
+	repeating: bool,
+	since:     int, // the number of blocks when that began
 }
 
+// `apart` gives each way out of a scope its own copy of what is deferred.
 @(private)
-lower_proc :: proc(inout c: Checker, inst: Inst_Id) -> Body {
+lower_proc :: proc(inout c: Checker, inst: Inst_Id, apart: bool) -> Body {
 	b: Builder
+	b.apart = apart
 	b.body.inst = inst
 	b.body.name = c.insts[inst].cname
 	params, results := c.insts[inst].params, c.insts[inst].results
@@ -64,9 +77,13 @@ lower_proc :: proc(inout c: Checker, inst: Inst_Id) -> Body {
 		assign(inout b, place_of(id), zero(inout c, l.type, l.span), l.span)
 		own(inout b, 0, id)
 	}
-	lower_block(inout c, inout b, code, end)
-	pop_scope(inout c, inout b)
-	terminate(inout b, Terminator{kind = .Return if kind_of(c, result) == .Void else .Missing_Return, span = end})
+	push_scope(inout b, end)
+	lower_list(inout c, inout b, code)
+	if kind_of(c, result) == .Void { finish_return(inout c, inout b, end) } else {
+		pop_scope(inout c, inout b)
+		pop_scope(inout c, inout b)
+		terminate(inout b, Terminator{kind = .Missing_Return, span = end})
+	}
 	return b.body
 }
 
@@ -168,9 +185,22 @@ pop_scope :: proc(inout c: Checker, inout b: Builder) {
 	pop(inout b.scopes)
 }
 
-// Emits the cleanup of every scope from the innermost down to `depth`, without closing them.
+// Closes the `count` innermost scopes and goes to `to`.
 @(private)
-leave :: proc(inout c: Checker, inout b: Builder, depth: int, from := max(int)) {
+close_scopes :: proc(inout c: Checker, inout b: Builder, count: int, to: Block_Id) {
+	leave(inout c, inout b, len(b.scopes)-count, to = to)
+	for _ in 0..<count { pop(inout b.scopes) }
+}
+
+// Emits the cleanup of every scope from the innermost down to `depth`, without closing them, and then goes to `to`
+// if that is not 0.
+//
+// From the first `defer` on, the way to `to` is the same for all that pass there: the scopes below cannot
+// change any more while the ones above are open. So it is lowered once, and everybody else jumps into it, for as long
+// as `split_ways` finds nothing that speaks against it.
+@(private)
+leave :: proc(inout c: Checker, inout b: Builder, depth: int, from := max(int), to := Block_Id(0)) {
+	region := -1
 	for i := min(len(b.scopes), from) - 1; i >= depth; i -= 1 {
 		end := b.scopes[i].end
 		first := len(b.body.cleanups)
@@ -178,7 +208,18 @@ leave :: proc(inout c: Checker, inout b: Builder, depth: int, from := max(int)) 
 			item := b.scopes[i].items[j]
 			if item.is_defer {
 				emit_cleanup(inout b, first, end)
-				lower_block(inout c, inout b, item.deferred, item.end)
+				if to != 0 && !b.apart {
+					key := [2]int{item.number, int(to)}
+					end_region(inout b, region)
+					if known, ok := b.shared[key]; ok { jump(inout b, known); return }
+					start := new_block(inout b)
+					b.shared[key] = start
+					region = len(b.body.regions)
+					append(inout b.body.regions, Region{number = item.number, depth = b.depth, first = start, local = Local_Id(len(b.body.locals))})
+					jump(inout b, start)
+					b.at = start
+				}
+				lower_deferred(inout c, inout b, i, j)
 				first = len(b.body.cleanups)
 				continue
 			}
@@ -186,6 +227,38 @@ leave :: proc(inout c: Checker, inout b: Builder, depth: int, from := max(int)) 
 		}
 		emit_cleanup(inout b, first, end)
 	}
+	end_region(inout b, region)
+	if to != 0 { jump(inout b, to) }
+}
+
+@(private)
+end_region :: proc(inout b: Builder, region: int) {
+	if region < 0 { return }
+	b.body.regions[region].end, b.body.regions[region].last = Block_Id(len(b.body.blocks)), Local_Id(len(b.body.locals))
+}
+
+@(private)
+lower_deferred :: proc(inout c: Checker, inout b: Builder, scope, index: int) {
+	if b.body.copies+(len(b.body.blocks)-b.since if b.repeating else 0) > MAX_COPIES { b.body.copies = MAX_COPIES + 1 }
+	if b.body.copies > MAX_COPIES { return }
+	item := b.scopes[scope].items[index]
+	b.scopes[scope].items[index].lowered = true
+	again := item.lowered && !b.repeating
+	if again { b.repeating, b.since = true, len(b.body.blocks) }
+	b.depth += 1
+	lower_block(inout c, inout b, item.deferred, item.end)
+	b.depth -= 1
+	if again {
+		b.body.copies += len(b.body.blocks) - b.since + 1
+		b.repeating = false
+	}
+}
+
+// Whether something is deferred in the scopes from `depth` on.
+@(private)
+has_deferred :: proc(b: Builder, depth: int) -> bool {
+	for i in depth..<len(b.scopes) { for item in b.scopes[i].items { if item.is_defer { return true } } }
+	return false
 }
 
 // For all that was added to the cleanups since there were `first`.
@@ -799,11 +872,12 @@ lower_list :: proc(inout c: Checker, inout b: Builder, list: List) {
 	for i in 0..<int(list.count) { lower_stmt(inout c, inout b, sema.stmt_at(c, list, i)) }
 }
 
+// Goes on to `to` if that is not 0, and closes as many scopes `around` the block as well.
 @(private)
-lower_block :: proc(inout c: Checker, inout b: Builder, list: List, end: Span) {
+lower_block :: proc(inout c: Checker, inout b: Builder, list: List, end: Span, to := Block_Id(0), around := 0) {
 	push_scope(inout b, end)
 	lower_list(inout c, inout b, list)
-	pop_scope(inout c, inout b)
+	close_scopes(inout c, inout b, 1+around, to)
 }
 
 @(private)
@@ -847,8 +921,7 @@ lower_stmt :: proc(inout c: Checker, inout b: Builder, s: sema.Stmt) {
 	case .Block:
 		done := new_block(inout b)
 		b.targets[s.node] = Target{break_to = done, depth = len(b.scopes)}
-		lower_block(inout c, inout b, s.body, s.end)
-		jump(inout b, done)
+		lower_block(inout c, inout b, s.body, s.end, done)
 		b.at = done
 	case .If:
 		push_scope(inout b, s.end)
@@ -857,11 +930,9 @@ lower_stmt :: proc(inout c: Checker, inout b: Builder, s: sema.Stmt) {
 		b.targets[s.node] = Target{break_to = done, depth = len(b.scopes)}
 		branch(inout b, condition(inout c, inout b, s.x), yes, no)
 		b.at = yes
-		lower_block(inout c, inout b, s.body, s.end)
-		jump(inout b, done)
+		lower_block(inout c, inout b, s.body, s.end, done)
 		b.at = no
-		lower_block(inout c, inout b, s.els, statement_end(s))
-		jump(inout b, done)
+		lower_block(inout c, inout b, s.els, statement_end(s), done)
 		b.at = done
 		pop_scope(inout c, inout b)
 	case .For:
@@ -873,8 +944,7 @@ lower_stmt :: proc(inout c: Checker, inout b: Builder, s: sema.Stmt) {
 		b.at = head
 		if s.x != 0 && !(c.exprs[s.x].kind == .Const_Bool && c.exprs[s.x].flag) { branch(inout b, condition(inout c, inout b, s.x), body, done) } else { jump(inout b, body) }
 		b.at = body
-		lower_block(inout c, inout b, s.body, s.end)
-		jump(inout b, next)
+		lower_block(inout c, inout b, s.body, s.end, next)
 		b.at = next
 		lower_list(inout c, inout b, s.post)
 		jump(inout b, head)
@@ -888,10 +958,11 @@ lower_stmt :: proc(inout c: Checker, inout b: Builder, s: sema.Stmt) {
 	case .Return:      lower_return(inout c, inout b, s)
 	case .Break, .Continue:
 		t := b.targets[s.target]
-		leave(inout c, inout b, t.depth)
-		jump(inout b, t.break_to if s.kind == .Break else t.continue_to)
+		leave(inout c, inout b, t.depth, to = t.break_to if s.kind == .Break else t.continue_to)
 		b.at = new_block(inout b)
-	case .Defer: append(inout b.scopes[len(b.scopes)-1].items, Scope_Item{is_defer = true, deferred = s.body, end = s.end})
+	case .Defer:
+		b.defers += 1
+		append(inout b.scopes[len(b.scopes)-1].items, Scope_Item{is_defer = true, deferred = s.body, end = s.end, number = b.defers})
 	}
 }
 
@@ -983,16 +1054,7 @@ lower_return :: proc(inout c: Checker, inout b: Builder, s: sema.Stmt) {
 			}
 		}
 		pop_scope(inout c, inout b)
-		leave(inout c, inout b, 1)
-		for i in 0..<count {
-			p := place_of(b.locals[variable_at(c, results, i)])
-			values[i] = move_of(c, b, p, s.span)
-		}
-		if count == 1 { assign(inout b, place_of(RETURN), values[0], s.span) } else {
-			assign_value(inout b, place_of(RETURN), Rvalue{kind = .Aggregate, type = result, ops = keep_operands(inout b.body, values[:])}, s.span)
-		}
-		leave(inout c, inout b, 0, 1)
-		terminate(inout b, Terminator{kind = .Return, span = s.span})
+		finish_return(inout c, inout b, s.span)
 		b.at = new_block(inout b)
 		return
 	}
@@ -1006,9 +1068,42 @@ lower_return :: proc(inout c: Checker, inout b: Builder, s: sema.Stmt) {
 		assign_value(inout b, place_of(RETURN), Rvalue{kind = .Aggregate, type = result, ops = keep_operands(inout b.body, ops[:])}, s.span)
 	}
 	pop_scope(inout c, inout b)
-	leave(inout c, inout b, 0)
-	terminate(inout b, Terminator{kind = .Return, span = s.span})
+	finish_return(inout c, inout b, s.span)
 	b.at = new_block(inout b)
+}
+
+// Leaves the procedure, with the results where they belong by now.
+@(private)
+finish_return :: proc(inout c: Checker, inout b: Builder, span: Span) {
+	if b.apart || !has_deferred(b, 1) {
+		leave(inout c, inout b, 1)
+		return_results(inout c, inout b, span)
+		return
+	}
+	if b.exit == 0 {
+		from := b.at
+		b.exit = new_block(inout b)
+		append(inout b.body.regions, Region{first = b.exit, end = b.exit+1})
+		b.at = b.exit
+		return_results(inout c, inout b, span)
+		b.at = from
+	}
+	leave(inout c, inout b, 1, to = b.exit)
+}
+
+// When all that was deferred has run, the named results are what is returned. Only they and the parameters are left.
+@(private)
+return_results :: proc(inout c: Checker, inout b: Builder, span: Span) {
+	results := c.insts[b.body.inst].results
+	if count := int(results.count); count > 0 {
+		values := make([dynamic]Operand, count)
+		for i in 0..<count { values[i] = move_of(c, b, place_of(b.locals[variable_at(c, results, i)]), span) }
+		if count == 1 { assign(inout b, place_of(RETURN), values[0], span) } else {
+			assign_value(inout b, place_of(RETURN), Rvalue{kind = .Aggregate, type = b.body.locals[RETURN].type, ops = keep_operands(inout b.body, values[:])}, span)
+		}
+	}
+	leave(inout c, inout b, 0, 1)
+	terminate(inout b, Terminator{kind = .Return, span = span})
 }
 
 // Loops.
@@ -1057,9 +1152,7 @@ lower_range :: proc(inout c: Checker, inout b: Builder, s: sema.Stmt) {
 	push_scope(inout b, s.end)
 	bind_loop_value(inout c, inout b, s.local, copy_of(c, b, place_of(counter), s.span))
 	if s.index != 0 { bind_loop_value(inout c, inout b, s.index, copy_of(c, b, place_of(index), s.span)) }
-	lower_block(inout c, inout b, s.body, s.end)
-	pop_scope(inout c, inout b)
-	jump(inout b, next)
+	lower_block(inout c, inout b, s.body, s.end, next, 1)
 	b.at = next
 	if s.inclusive {
 		// Stop before stepping past the last value: it may be the largest one its type can hold.
@@ -1113,9 +1206,7 @@ lower_each :: proc(inout c: Checker, inout b: Builder, s: sema.Stmt) {
 	elem := extend(inout b.body, seq, Proj{kind = .Index, local = index})
 	bind_part(inout c, inout b, s.local, elem, span)
 	if s.index != 0 { bind_loop_value(inout c, inout b, s.index, copy_of(c, b, place_of(index), s.span)) }
-	lower_block(inout c, inout b, s.body, s.end)
-	pop_scope(inout c, inout b)
-	jump(inout b, next)
+	lower_block(inout c, inout b, s.body, s.end, next, 1)
 	b.at = next
 	step(inout c, inout b, index, s.span)
 	jump(inout b, head)
@@ -1151,9 +1242,7 @@ lower_each_entry :: proc(inout c: Checker, inout b: Builder, s: sema.Stmt) {
 		value := extend(inout b.body, m, Proj{kind = .Value, local = at})
 		bind_part(inout c, inout b, s.index, value, span)
 	}
-	lower_block(inout c, inout b, s.body, s.end)
-	pop_scope(inout c, inout b)
-	jump(inout b, next)
+	lower_block(inout c, inout b, s.body, s.end, next, 1)
 	b.at = next
 	step(inout c, inout b, at, s.span)
 	jump(inout b, head)
@@ -1212,8 +1301,7 @@ lower_switch :: proc(inout c: Checker, inout b: Builder, s: sema.Stmt) {
 	if default >= 0 { jump(inout b, bodies[default]) } else if s.exhaustive { panic_with(inout c, inout b, "enum holds a value outside of its members", span) } else { jump(inout b, done) }
 	for i in 0..<count {
 		b.at = bodies[i]
-		lower_block(inout c, inout b, case_at(c, s, i).body, s.end)
-		jump(inout b, done)
+		lower_block(inout c, inout b, case_at(c, s, i).body, s.end, done)
 	}
 	b.at = done
 	pop_scope(inout c, inout b)
@@ -1264,9 +1352,7 @@ lower_type_switch :: proc(inout c: Checker, inout b: Builder, s: sema.Stmt) {
 			if k.variants.count == 1 && c.numbers[k.variants.first] >= 0 { p = extend(inout b.body, u, Proj{kind = .Payload, index = c.numbers[k.variants.first]}) }
 			bind_part(inout c, inout b, k.binding, p, span)
 		}
-		lower_block(inout c, inout b, k.body, s.end)
-		pop_scope(inout c, inout b)
-		jump(inout b, done)
+		lower_block(inout c, inout b, k.body, s.end, done, 1)
 	}
 	b.at = done
 	pop_scope(inout c, inout b)

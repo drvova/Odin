@@ -1,0 +1,38 @@
+way 0
+  thread 0 true
+  deferred
+way 1
+  deferred
+  thread 1 true
+way 2
+  end
+  deferred
+  thread 2 true
+pools
+  moved 0
+  thread 0 true
+  deferred
+  deferred
+  thread 1 true
+  deferred
+  thread 2 true
+way 0
+  eaten 3
+way 1
+  deferred 1 2 3
+way 2
+  end
+  deferred 1 2 3
+0 51 zero
+1 651 one!
+2 7351 !
+3 351 small!
+0 134 false
+1 132 false
+2 121 false
+3 101 false
+4 271 true
+ x d = 0 1 2 | 10 = 11 | d 20 d 21 = 22 |
+ 0 1 ; 10 11 ;
+ . 0 1 2 ; . 10 11 12 ; . 20 21 22 ;
+ . 0 . 1 2 ; . 10 . 11 12 ; . 20 . 21 22 ;

@@ -24,6 +24,13 @@ unite :: proc(inout a: Bits, b: Bits) -> bool {
 	}
 	return changed
 }
+
+@(private)
+is_same :: proc(a, b: Bits) -> bool {
+	for w, i in a { if w != b[i] { return false } }
+	return true
+}
+
 @(private)
 intersect :: proc(inout a: Bits, b: Bits) -> bool {
 	changed := false

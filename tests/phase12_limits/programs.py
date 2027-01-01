@@ -29,6 +29,8 @@ DEEP = {
     "blocks": lambda n: blocks("", n),
     "ifs": lambda n: blocks("if x > 0", n),
     "loops": lambda n: blocks("for _ in 0..<1", n),
+    # Two ways out of each loop, and what is deferred in it has the next loop in it.
+    "defers": lambda n: "package main\n\nmain :: proc() {\n\tx := 1\n" + "for _ in 0..<1 {\ndefer {\n" * n + "x += 1\n" + "}\nif x > 0 { continue }\n}\n" * n + "}\n",
     "aliases": lambda n: "package main\n\n" + "".join(f"A{i} :: A{i + 1}\n" for i in range(n)) + f"A{n} :: int\n\nmain :: proc() {{\n\tx: A0\n\t_ = x\n}}\n",
 }
 
@@ -46,6 +48,14 @@ LONG = {
     "return_kept": lambda k: f"\ts{k}, fine{k} := text({k}, at)\n\tif !fine{k} {{ return n, false }}\n\tn += len(s{k})\n",
     # It may have moved elsewhere, which is only known at run time.
     "or_return_moved": lambda k: f"\ts{k} := text({k}, at) or_return\n\tn += len(s{k})\n\tif at == {k}+1 {{ append(inout list, sink s{k}) }}\n",
+    # Every way out runs all that was deferred by then, and only the named result tells.
+    "defer": lambda k: f"\tif at == {k} {{ return 0, false }}\n\tdefer {{ if at != {k} {{ n += {len(str(k))} }} }}\n",
+    "defer_or_return": lambda k: f"\ts{k} := text({k}, at) or_return\n\tdefer {{ if at != {k} {{ n += len(s{k}) }} }}\n",
+    "defer_moved": lambda k: f"\ts{k} := text({k}, at) or_return\n\tdefer {{ if at != {k} {{ n += {len(str(k))} }} }}\n\tif at == {k}+1 {{ append(inout list, sink s{k}) }}\n",
+    # The first way out takes along what the others look at when they leave, so it cannot share with them.
+    "defer_lent": lambda k: ("\tx, y := [dynamic]int{5}, [dynamic]int{6}\n\tv: []int\n\tdefer { n += len(v) - 1 }\n\tif at == 0 { v = y[:]; ints = sink x; return 0, false }\n\tv = x[:]\n" if k == 0 else f"\tif at == {k} {{ return 0, false }}\n") + f"\tdefer {{ if at != {k} {{ n += {len(str(k))} }} }}\n",
+    # Every way out takes something else along, so none of them can.
+    "defer_taken": lambda k: f"\ts{k} := Row{{a = clone(\"{k}\"), n = {len(str(k))}}}\n" + ("\tdefer { n += len(list)*0 }\n" if k == 0 else "") + f"\tif at == {k} {{ append(inout list, sink s{k}.a); return n, false }}\n\tn += s{k}.n\n",
 }
 
 
@@ -54,10 +64,11 @@ def long(kind, n):
     return (
         'package main\n\nimport "std:fmt"\n\n'
         'text :: proc(k, at: int) -> (String, bool) { return fmt.aprintf("%d", k), k != at }\n'
+        "Row :: struct { a, b, c, d, e, f, g, h, i, j: String, n: int }\n"
         "same :: proc(a, b: string) -> int { return len(a) if a == b else -1 }\n\n"
-        "p :: proc(at: int) -> (n: int, ok: bool) {\n\tlist: [dynamic]String\n"
+        "p :: proc(at: int) -> (n: int, ok: bool) {\n\tlist: [dynamic]String\n\tints: [dynamic]int\n"
         + "".join(LONG[kind](k) for k in range(n))
-        + "\treturn n + len(list)*0, true\n}\n\nmain :: proc() {\n\tfor at in ([]int{"
+        + "\treturn n + (len(list)+len(ints))*0, true\n}\n\nmain :: proc() {\n\tfor at in ([]int{"
         + ", ".join(map(str, ways))
         + "}) {\n\t\tn, ok := p(at)\n\t\tfmt.println(at, n, ok)\n\t}\n}\n"
     )

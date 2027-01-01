@@ -366,7 +366,7 @@ passes_all() { [ "$(rc "$1")" = 0 ] && ! grep -qE 'runtime error|Sanitizer' "$WO
 
 # How deep and how long a program may be, and what that costs the compiler. The programs are made by tests/phase12_limits.
 phase12() {
-	local T="$WORK/phase12" python k n b m RUNS jobs=0 kinds="calls named_calls generic_calls owned_calls or_else or_return conversions sums blocks ifs loops aliases"
+	local T="$WORK/phase12" python k n b m RUNS jobs=0 kinds="calls named_calls generic_calls owned_calls or_else or_return conversions sums blocks ifs loops defers aliases"
 	mkdir "$T"
 	for python in python3 python; do "$python" -c 'import sys; sys.exit(sys.version_info < (3, 7))' 2>/dev/null && break; done
 	make() { mkdir -p "$T/$1"; "$python" tests/phase12_limits/programs.py "$2" "$3" >"$T/$1/main.odin"; }
@@ -388,7 +388,7 @@ phase12() {
 	# 1000 statements that own memory, and leave in between. The compiler is measured alone, without the C compiler.
 	printf '#!/bin/sh\nfor f; do :; done\n: >"$f"\n' >"$T/no_cc"; chmod +x "$T/no_cc"
 	"$python" tests/phase12_limits/programs.py expected 1000 >"$T/expected.txt"
-	for k in or_return return or_return_pairs return_pairs or_return_kept return_kept or_return_moved; do
+	for k in or_return return or_return_pairs return_pairs or_return_kept return_kept or_return_moved defer defer_or_return defer_moved defer_lent defer_taken; do
 		make "long_$k" $k 1000
 		"$python" tests/phase12_limits/peak.py "$T/$k.peak" "$ODIN" check --no-cache "$T/long_$k" >/dev/null 2>"$WORK/log"
 		[ -n "${EXE:-}" ] || FTLC="$T/no_cc" "$python" tests/phase12_limits/peak.py "$T/$k.peak" "$ODIN" build --no-cache --backend=ftlc "$T/long_$k" >/dev/null 2>>"$WORK/log"
@@ -396,8 +396,8 @@ phase12() {
 		want "1000 statements that own memory, $k: $(awk '{ printf "%s%d MB in %.1f s", (NR > 1 ? ", and to C23 " : "checked with "), $2, $3 }' "$T/$k.peak")" "$WORK/log" frugal "$T/$k.peak" 192
 	done
 	# C compilers need half a minute for the pairs, and GCC 7 GB, so these are for FTLC.
-	RUNS=; for k in or_return return or_return_kept; do for b in ${BACKEND:-ftlc clang gcc}; do RUNS="$RUNS $k.$b"; done; done
-	[ -n "${BACKEND:-}" ] || RUNS="$RUNS or_return_pairs.ftlc return_pairs.ftlc return_kept.ftlc or_return_moved.ftlc"
+	RUNS=; for k in or_return return or_return_kept defer; do for b in ${BACKEND:-ftlc clang gcc}; do RUNS="$RUNS $k.$b"; done; done
+	[ -n "${BACKEND:-}" ] || RUNS="$RUNS or_return_pairs.ftlc return_pairs.ftlc return_kept.ftlc or_return_moved.ftlc defer_or_return.ftlc defer_moved.ftlc defer_lent.ftlc defer_taken.ftlc"
 	for m in $RUNS; do k=${m%.*} b=${m#*.}
 		[ $((jobs%3)) != 0 ] || wait # GCC takes 2 GB, so never two of these
 		cp -R "$T/long_$k" "$T/$k.$b"

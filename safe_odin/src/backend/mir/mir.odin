@@ -145,7 +145,9 @@ Body :: struct {
 	cleanups: [dynamic]u32, // two times the local, and one more if it is to be dropped
 	values:   [dynamic]Wide,
 	targets:  [dynamic]Block_Id,
-	params:   int, // locals 1..=params
+	params:   int,             // locals 1..=params
+	regions:  [dynamic]Region, // see `split_ways`
+	copies:   int,             // blocks made to run deferred code once more. Beyond `MAX_COPIES` the body is incomplete
 }
 
 // All MIR of one package.
@@ -162,9 +164,18 @@ build_module :: proc(inout c: Checker, pkg: Package_Id) -> Module {
 	for i in 0..<len(c.infos[pkg].insts) {
 		inst := c.infos[pkg].insts[i]
 		if c.insts[inst].is_foreign { continue }
-		body := lower_proc(inout c, inst)
+		body := lower_proc(inout c, inst, false)
 		found: Sink
-		analyze(c, inout found, inout body)
+		if !analyze(c, inout found, inout body) {
+			found = Sink{}
+			d := error(inout found, "E0658", c.insts[inst].span, "too many ways out of scopes with a `defer`: not supported by Safe Odin", "deferred code would have to be repeated too often in here")
+			help(d, inout found, "move some of it into a procedure of its own")
+		} else if len(body.regions) > 0 && len(found.items) > 0 {
+			// It is wrong either way, but each way out by itself tells best where. Unless there are too many for that.
+			alone := lower_proc(inout c, inst, true)
+			better: Sink
+			if analyze(c, inout better, inout alone) { body, found = sink alone, sink better }
+		}
 		sema.absorb(inout c.sink, sink found)
 		append(inout m.bodies, sink body)
 	}

@@ -83,8 +83,10 @@ leads_away :: proc(c: Checker, body: Body, start: Type_Id, proj: List) -> bool {
 @(private)
 root_type :: proc(c: Checker, body: Body, p: Place) -> Type_Id { return body.locals[p.local].type if p.local != GLOBAL else c.entities[p.global].type }
 
+// Returns false, whatever was found, if deferred code would have to be repeated too often.
 @(private)
-analyze :: proc(c: Checker, inout found: Sink, inout body: Body) {
+analyze :: proc(c: Checker, inout found: Sink, inout body: Body) -> bool {
+	if body.copies > MAX_COPIES { return false }
 	reachable := reachable_blocks(body)
 	for i in 0..<len(body.blocks) {
 		if reachable[i] && body.blocks[i].term.kind == .Missing_Return {
@@ -92,10 +94,11 @@ analyze :: proc(c: Checker, inout found: Sink, inout body: Body) {
 			label(d, inout found, c.insts[body.inst].span, fmt.aprintf("must return `%s`", type_name(c, body.locals[RETURN].type)))
 		}
 	}
-	check_moves(c, inout found, inout body)
+	if !check_moves(c, inout found, inout body) { return false }
 	// Drops are placed by now, so the borrow checker sees every one of them. Without a valid
 	// placement its findings would only repeat the ownership errors.
 	if !has_news(c, found) { check_borrows(c, inout found, body) }
+	return true
 }
 
 // Whether `found` has an error that was not reported before, for another instance of the same
