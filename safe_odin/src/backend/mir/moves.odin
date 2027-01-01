@@ -19,6 +19,7 @@ Moves :: struct {
 	paths:     [dynamic]int,          // field numbers
 	of:        [dynamic][dynamic]int, // leaves of each local
 	reachable: [dynamic]bool,
+	order:     [dynamic]Block_Id,
 	preds:     [dynamic][dynamic]Block_Id,
 	reported:  [dynamic]bool,
 }
@@ -80,6 +81,10 @@ relate :: proc(m: Moves, body: Body, l: Leaf, p: Place) -> Relation {
 	return .Covers
 }
 
+// The end of a local, whatever it holds.
+@(private)
+end_local :: proc(m: Moves, id: Local_Id, inout state: Bits) { for i in m.of[id] { if !m.leaves[i].deref { unset(inout state, i) } } }
+
 // Applies one access to the set of leaves that hold a value.
 @(private)
 apply_access :: proc(m: Moves, body: Body, a: Access, inout state: Bits) {
@@ -100,6 +105,7 @@ check_moves :: proc(c: Checker, inout found: Sink, inout body: Body) {
 	}
 	m.reachable = reachable_blocks(body)
 	m.preds = predecessors(body, m.reachable[:])
+	m.order = forward_order(body)
 	n := len(body.blocks)
 
 	// A leaf holds a value at a point only if it does on every path there. On paths where it does but
@@ -113,11 +119,14 @@ check_moves :: proc(c: Checker, inout found: Sink, inout body: Body) {
 	acc: [dynamic]Access
 	for changed := true; changed; {
 		changed = false
-		for b, i in body.blocks {
-			if !m.reachable[i] { continue }
+		for i in m.order {
 			for p in m.preds[i] { if intersect(inout entry[i], exit[p]) { changed = true } }
 			state := clone(entry[i])
-			for s in b.stmts {
+			for s in body.blocks[i].stmts {
+				if s.kind == .Leave {
+					for k in 0..<int(s.args.count) { end_local(m, cleanup_at(body, s.args, k).local, inout state) }
+					continue
+				}
 				accesses_of(body, s, inout acc)
 				for a in acc { apply_access(m, body, a, inout state) }
 			}
@@ -132,6 +141,7 @@ check_moves :: proc(c: Checker, inout found: Sink, inout body: Body) {
 		stmts := make([dynamic]Stmt, 0, count)
 		for j in 0..<count {
 			s := body.blocks[i].stmts[j]
+			if s.kind == .Leave { elaborate_leave(m, inout body, s, inout state, inout stmts); continue }
 			accesses_of(body, s, inout acc)
 			for a in acc {
 				check_access(c, inout found, inout m, body, a, state, Block_Id(i), j)
@@ -166,6 +176,44 @@ elaborate_drop :: proc(m: Moves, inout body: Body, s: Stmt, state: Bits, inout o
 	}
 }
 
+// Of what is cleaned up, only what still holds a value is destroyed. If that is some of its fields, each gets a statement.
+@(private)
+elaborate_leave :: proc(m: Moves, inout body: Body, s: Stmt, inout state: Bits, inout out: [dynamic]Stmt) {
+	first := int(s.args.first)
+	end := first + int(s.args.count)
+	for k in first..<end {
+		x := cleanup_at(body, s.args, k-int(s.args.first))
+		id := x.local
+		if x.drop {
+			total, held := 0, 0
+			for i in m.of[id] {
+				if m.leaves[i].plain || m.leaves[i].deref { continue }
+				total += 1
+				if has(state, i) { held += 1 }
+			}
+			if held < total { body.cleanups[k] -= 1 }
+			if held > 0 && held < total {
+				if k > first { append(inout out, part_of(s, first, k)) }
+				first = k
+				for i in m.of[id] {
+					if m.leaves[i].plain || m.leaves[i].deref || !has(state, i) { continue }
+					append(inout out, Stmt{kind = .Drop, place = leaf_place(m, inout body, m.leaves[i]), span = s.span})
+				}
+			}
+		}
+		end_local(m, id, inout state)
+	}
+	append(inout out, part_of(s, first, end))
+}
+
+// A statement for some of the cleanups of `s`.
+@(private)
+part_of :: proc(s: Stmt, from, to: int) -> Stmt {
+	out := s
+	out.args = List{u32(from), u32(to-from)}
+	return out
+}
+
 @(private)
 leaf_place :: proc(m: Moves, inout body: Body, l: Leaf) -> Place {
 	first := u32(len(body.projs))
@@ -181,8 +229,11 @@ insert_edge_drops :: proc(m: Moves, inout body: Body, entry, exit: []Bits) {
 		if !m.reachable[i] { continue }
 		for p in m.preds[i] {
 			at := Block_Id(-1)
-			for l, k in m.leaves {
-				if l.plain || !has(exit[p], k) || has(entry[i], k) { continue }
+			lost := clone(exit[p])
+			for w, k in entry[i] { lost[k] &~= w }
+			for k := next_bit(lost, 0); k >= 0 && k < len(m.leaves); k = next_bit(lost, k+1) {
+				l := m.leaves[k]
+				if l.plain { continue }
 				if at < 0 { at = split_edge(inout body, p, Block_Id(i)) }
 				span := body.blocks[p].term.span
 				if span.file == "" { span = body.locals[l.local].span }

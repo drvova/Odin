@@ -363,3 +363,56 @@ tier3() {
 	want "json: is a package that can be published" "$WORK/publish.err" test "$(rc publish)" = 0
 }
 passes_all() { [ "$(rc "$1")" = 0 ] && ! grep -qE 'runtime error|Sanitizer' "$WORK/$1.err"; }
+
+# How deep and how long a program may be, and what that costs the compiler. The programs are made by tests/phase12_limits.
+phase12() {
+	local T="$WORK/phase12" python k n b m RUNS jobs=0 kinds="calls named_calls generic_calls owned_calls or_else or_return conversions sums blocks ifs loops aliases"
+	mkdir "$T"
+	for python in python3 python; do "$python" -c 'import sys; sys.exit(sys.version_info < (3, 7))' 2>/dev/null && break; done
+	make() { mkdir -p "$T/$1"; "$python" tests/phase12_limits/programs.py "$2" "$3" >"$T/$1/main.odin"; }
+
+	# The stack that a system gives to a program must not matter, so here it is the smallest one around: 1 MB.
+	small() { ( ulimit -s 1024 2>/dev/null; run "$@" ); }
+	for k in $kinds; do for n in 130 400 1000; do
+		make "$k$n" deep:$k $n
+		[ $((jobs%4)) != 0 ] || wait
+		small "$k$n" check --no-cache "$T/$k$n" & jobs=$((jobs+1))
+	done; done; wait; jobs=0
+	for k in $kinds; do
+		want "130 nested $k are accepted" "$WORK/${k}130.err" test "$(rc "${k}130")" = 0
+		for n in 400 1000; do want "$n nested $k are too deep, and nothing worse" "$WORK/$k$n.err" too_deep "$k$n"; done
+	done
+	make deep_run deep:calls 190; small deep_run build --no-cache ${BACKEND:+--backend=$BACKEND} "$T/deep_run"
+	want "190 nested calls can be built, too" "$WORK/deep_run.err" test "$(rc deep_run)" = 0
+
+	# 1000 statements that own memory, and leave in between. The compiler is measured alone, without the C compiler.
+	printf '#!/bin/sh\nfor f; do :; done\n: >"$f"\n' >"$T/no_cc"; chmod +x "$T/no_cc"
+	"$python" tests/phase12_limits/programs.py expected 1000 >"$T/expected.txt"
+	for k in or_return return or_return_pairs return_pairs or_return_kept return_kept or_return_moved; do
+		make "long_$k" $k 1000
+		"$python" tests/phase12_limits/peak.py "$T/$k.peak" "$ODIN" check --no-cache "$T/long_$k" >/dev/null 2>"$WORK/log"
+		[ -n "${EXE:-}" ] || FTLC="$T/no_cc" "$python" tests/phase12_limits/peak.py "$T/$k.peak" "$ODIN" build --no-cache --backend=ftlc "$T/long_$k" >/dev/null 2>>"$WORK/log"
+		cat "$T/$k.peak" >>"$WORK/log"
+		want "1000 statements that own memory, $k: $(awk '{ printf "%s%d MB in %.1f s", (NR > 1 ? ", and to C23 " : "checked with "), $2, $3 }' "$T/$k.peak")" "$WORK/log" frugal "$T/$k.peak" 192
+	done
+	# C compilers need half a minute for the pairs, and GCC 7 GB, so these are for FTLC.
+	RUNS=; for k in or_return return or_return_kept; do for b in ${BACKEND:-ftlc clang gcc}; do RUNS="$RUNS $k.$b"; done; done
+	[ -n "${BACKEND:-}" ] || RUNS="$RUNS or_return_pairs.ftlc return_pairs.ftlc return_kept.ftlc or_return_moved.ftlc"
+	for m in $RUNS; do k=${m%.*} b=${m#*.}
+		[ $((jobs%3)) != 0 ] || wait # GCC takes 2 GB, so never two of these
+		cp -R "$T/long_$k" "$T/$k.$b"
+		run "$k.$b" run --no-cache --backend=$b "$T/$k.$b" & jobs=$((jobs+1))
+	done; wait
+	for m in $RUNS; do k=${m%.*} b=${m#*.}
+		diff "$T/expected.txt" "$WORK/$k.$b.out" >>"$WORK/$k.$b.err"
+		want "$k: every way out drops what there is, built by $b" "$WORK/$k.$b.err" test "$(rc "$k.$b")" = 0 -a "$(grep -cE 'runtime error|Sanitizer|^panic|^[<>]' "$WORK/$k.$b.err")" = 0
+	done
+
+	# What a fixture says is written by hand; that stock Odin does the same is for stock Odin to say.
+	k=tests/phase5_codegen/runs/written_order
+	tests/upstream_compat/stock.sh "$HOST_ODIN" $k "$T/stock" >"$WORK/log" 2>&1 && "$T/stock/stock" >"$T/stock.out" 2>>"$WORK/log"
+	diff "$k/expected.txt" "$T/stock.out" >>"$WORK/log" 2>&1; want "stock Odin evaluates named arguments and fields in the same order" "$WORK/log" test $? = 0
+}
+too_deep() { [ "$(rc "$1")" = 1 ] && [ "$(grep '^error\[' "$WORK/$1.err" | sed -E 's/more than (400|1000) levels/more than N levels/; s/ yet$//' | sort -u)" = "error[E0658]: code nested more than N levels deep: not supported by Safe Odin" ]; }
+# frugal <file of peak.py> <MB>: everything in it succeeded within that.
+frugal() { awk -v most="$2" '$1 != 0 || $2 > most { bad = 1 } END { exit bad || NR == 0 }' "$1"; }

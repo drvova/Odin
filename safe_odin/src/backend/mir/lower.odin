@@ -173,16 +173,26 @@ pop_scope :: proc(inout c: Checker, inout b: Builder) {
 leave :: proc(inout c: Checker, inout b: Builder, depth: int, from := max(int)) {
 	for i := min(len(b.scopes), from) - 1; i >= depth; i -= 1 {
 		end := b.scopes[i].end
+		first := len(b.body.cleanups)
 		for j := len(b.scopes[i].items) - 1; j >= 0; j -= 1 {
 			item := b.scopes[i].items[j]
 			if item.is_defer {
+				emit_cleanup(inout b, first, end)
 				lower_block(inout c, inout b, item.deferred, item.end)
+				first = len(b.body.cleanups)
 				continue
 			}
-			if needs_drop(c, b.body.locals[item.local].type) { emit(inout b, Stmt{kind = .Drop, place = place_of(item.local), span = end}) }
-			emit(inout b, Stmt{kind = .Dead, place = place_of(item.local), span = end})
+			append(inout b.body.cleanups, u32(item.local)*2+(1 if needs_drop(c, b.body.locals[item.local].type) else 0))
 		}
+		emit_cleanup(inout b, first, end)
 	}
+}
+
+// For all that was added to the cleanups since there were `first`.
+@(private)
+emit_cleanup :: proc(inout b: Builder, first: int, span: Span) {
+	count := len(b.body.cleanups) - first
+	if count > 0 { emit(inout b, Stmt{kind = .Leave, args = List{u32(first), u32(count)}, span = span}) }
 }
 
 @(private)
@@ -634,11 +644,13 @@ lower_aggregate :: proc(inout c: Checker, inout b: Builder, dest: Place, e: Expr
 	}
 	ops := make([dynamic]Operand, count)
 	for i in 0..<count {
-		x := sema.link_at(c, e.list, i)
-		if x == 0 {
-			field := sema.field_of(c.types, e.type, i).type
-			ops[i] = zero(inout c, field, e.span)
-		} else { ops[i] = lower_operand(inout c, inout b, x) }
+		if sema.link_at(c, e.list, i) != 0 { continue }
+		field := sema.field_of(c.types, e.type, i).type
+		ops[i] = zero(inout c, field, e.span)
+	}
+	for k in 0..<(int(e.order.count) if e.order.count > 0 else count) {
+		i := turn(c, e.order, k)
+		if x := sema.link_at(c, e.list, i); x != 0 { ops[i] = lower_operand(inout c, inout b, x) }
 	}
 	assign_value(inout b, dest, Rvalue{kind = .Aggregate, type = e.type, ops = keep_operands(inout b.body, ops[:])}, e.span)
 }
@@ -656,15 +668,20 @@ keep_locals :: proc(inout body: Body, list: []Local_Id) -> List {
 	return List{first, u32(len(list))}
 }
 
-// Arguments are evaluated left to right, except that `inout` borrows start last. That keeps
-// `append(inout xs, len(xs))` valid without weakening any overlap check.
+// What is evaluated in the place `k` of an `Expr.order`.
 @(private)
-lower_args :: proc(inout c: Checker, inout b: Builder, args: List, callee: Type_Id) -> (list, kept: List) {
+turn :: proc(c: Checker, order: List, k: int) -> int { return k if order.count == 0 else c.numbers[int(order.first)+k] }
+
+// Arguments are evaluated left to right as they are written, except that `inout` borrows start last. That
+// keeps `append(inout xs, len(xs))` valid without weakening any overlap check.
+@(private)
+lower_args :: proc(inout c: Checker, inout b: Builder, args, order: List, callee: Type_Id) -> (list, kept: List) {
 	count := int(args.count)
 	ops := make([dynamic]Operand, count)
 	slices := make([dynamic]Rvalue, count)
 	keep: [dynamic]Local_Id
-	for i in 0..<count {
+	for k in 0..<count {
+		i := turn(c, order, k)
 		arg := sema.arg_at(c, args, i)
 		mode := sema.param_of(c.types, callee, i).mode
 		if mode != .Inout { ops[i] = lower_argument(inout c, inout b, arg, mode, inout keep) } else if cuts(c, arg.expr) {
@@ -672,7 +689,8 @@ lower_args :: proc(inout c: Checker, inout b: Builder, args: List, callee: Type_
 			slices[i] = prepare_slice(inout c, inout b, e)
 		} else { prepare(inout c, inout b, arg.expr) }
 	}
-	for i in 0..<count {
+	for k in 0..<count {
+		i := turn(c, order, k)
 		if sema.param_of(c.types, callee, i).mode != .Inout { continue }
 		arg := sema.arg_at(c, args, i)
 		p: Place
@@ -716,7 +734,7 @@ lower_argument :: proc(inout c: Checker, inout b: Builder, arg: sema.Arg, mode: 
 @(private)
 lower_call :: proc(inout c: Checker, inout b: Builder, dest: Place, has_dest: bool, e: Expr) {
 	callee := lower_operand(inout c, inout b, e.a)
-	args, keep := lower_args(inout c, inout b, e.args, c.exprs[e.a].type)
+	args, keep := lower_args(inout c, inout b, e.args, e.order, c.exprs[e.a].type)
 	emit(inout b, Stmt{kind = .Call, place = dest, has_place = has_dest && kind_of(c, e.type) != .Void, callee = callee, args = args, keep = keep, span = e.span})
 }
 

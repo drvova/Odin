@@ -37,6 +37,33 @@ extern char **environ;
 // In the order of `Error` in os.odin.
 enum { NONE, NOT_FOUND, PERMISSION_DENIED, UNSUPPORTED, OTHER, INVALID_ARGUMENT };
 
+// Runs `start` on a stack of `size` bytes, and waits for it. 0 if there is no room for one.
+struct on_stack { void (*start)(void); };
+#if defined(_WIN32)
+static DWORD WINAPI on_stack(LPVOID arg) { ((struct on_stack *)arg)->start(); return 0; }
+int32_t os_on_stack(int64_t size, void (*start)(void)) {
+	struct on_stack arg = {start};
+	HANDLE thread = size > 0 ? CreateThread(NULL, (SIZE_T)size, on_stack, &arg, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL) : NULL;
+	if (thread == NULL) return 0;
+	WaitForSingleObject(thread, INFINITE);
+	CloseHandle(thread);
+	return 1;
+}
+#else
+static void *on_stack(void *arg) { ((struct on_stack *)arg)->start(); return NULL; }
+int32_t os_on_stack(int64_t size, void (*start)(void)) {
+	struct on_stack arg = {start};
+	pthread_attr_t with;
+	pthread_t thread;
+	if (size <= 0 || pthread_attr_init(&with) != 0) return 0;
+	size_t page = (size_t)sysconf(_SC_PAGESIZE);
+	int failed = pthread_attr_setstacksize(&with, ((size_t)size + page - 1) / page * page);
+	if (!failed) failed = pthread_create(&thread, &with, on_stack, &arg);
+	pthread_attr_destroy(&with);
+	return !failed && pthread_join(thread, NULL) == 0;
+}
+#endif
+
 // Whatever a function here returns as `char *`, `os_release` frees.
 void os_release(char *text) { free(text); }
 

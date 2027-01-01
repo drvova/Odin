@@ -55,6 +55,7 @@ accesses_of :: proc(body: Body, s: Stmt, inout out: [dynamic]Access) {
 		append(inout out, Access{.Borrow_Mut if s.lending else .Read, s.place, s.span, true})
 	case .Drop: append(inout out, Access{.Drop, s.place, s.span, false})
 	case .Dead: append(inout out, Access{.Dead, s.place, s.span, false})
+	case .Leave: // nothing but the ends of locals, which whoever cares about them goes through one by one
 	}
 }
 

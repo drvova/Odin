@@ -8,7 +8,7 @@ external linker, and with the system's Clang or GCC everywhere else.
 ./build_odin.sh release                                    # host compiler, once
 tools/bootstrap.sh                                         # Safe Odin, into safe_odin/build/odin
 safe_odin/build/odin new hello && safe_odin/build/odin run hello
-tools/check.sh                                             # all eleven gates
+tools/check.sh                                             # all twelve gates
 ```
 
 `ftlc` must be on `PATH` or named by `$FTLC`; `--backend=cc|clang|gcc` does without it, also as an argument of `tools/bootstrap.sh`. `odin --help` lists the commands.
@@ -56,6 +56,14 @@ The end of `for i in a..<b` is evaluated before every step.
 `x := f() or_return` leaves the procedure when the last value of `f()` is `false`, or an error that is not `nil` (of an enum: not its zero), and returns that value as its
 own last result. With several results they need names, and the others are returned as they stand. What the statement had made up to there is dropped, and what
 it returns is checked like in any other `return`. A `defer` runs before the results are read, here and in a plain `return`, so it can still change them; stock Odin reads them first.
+
+**Empty and `nil`.** A slice, a dynamic array or a map equals `nil` exactly when it has no elements. Stock Odin looks at the pointer instead, so there these are empty but *not* `nil`:
+`xs[1:1]`, `make([dynamic]T, 0, 8)`, and a dynamic array or a map after `clear`. Here `== nil` is true for all of them. It matters where such a value is the last result of a
+call with `or_return`: an empty list of problems means success here however it was made, while stock Odin leaves the procedure if the list has a capacity. Code that is to do
+the same in both compares `len` with 0, or returns `nil` itself when there is nothing to report. Unions are no different: one is `nil` when it holds no variant, so one that holds an empty slice is not.
+
+**Order.** Arguments, and the values in a literal, are evaluated in the order they are written in, also where names put them in another order than the parameters or fields were declared in,
+as in stock Odin. Moves and borrows follow: `f(a = read(x), b = consume(sink x))` is fine, and `f(b = consume(sink x), a = read(x))` is E0382.
 
 Two rules are stricter than Odin's: names are ASCII, and two statements on one line need a `;` between them.
 
@@ -136,7 +144,7 @@ archive, each after its length in four bytes. Requests are made by `curl` (7.68 
 | `std:strings` | `Builder`, `split`, `join`, `replace_all`, `index`, `trim`, `parse_int`, `decode_rune`, ... |
 | `std:mem` | `copy`, `fill`, `compare`, `equal`, `hash` over slices |
 | `std:fs` | whole files, directories, `rename`, `remove_all`, `read_link`, `absolute`, path arithmetic |
-| `std:os` | `args`, `get_env`, `unset_env`, `executable_path`, `is_terminal`, `run`, `run_captured`, `run_split`, `read_line`, `exit` |
+| `std:os` | `args`, `get_env`, `unset_env`, `executable_path`, `is_terminal`, `run`, `run_captured`, `run_split`, `run_on_stack`, `read_line`, `exit` |
 | `std:hash` | SHA-256 |
 | `std:math` | the bits of a float and back, `sqrt`, fused multiply-add: what `math` proper can be written on; `tests/upstream_compat/tier2/math` is a port of it |
 
@@ -205,8 +213,9 @@ src/                    commands; wires the three subtrees below
 | 9 | `odin fmt`: idempotent on every fixture, same MIR and C23 afterwards, links, and the compiler's own source is formatted |
 | 10 | The registry, against `tools/registry.py` on this machine: publish, search, add, run; yanked versions; forged archives, index files, lockfiles and caches |
 | 11 | Upstream's `math`, `math/bits`, `hash`, `crypto/sha2`, `encoding/base64` and `encoding/json` as Safe Odin: the same output, to the byte, as the originals built with stock Odin; see `tests/upstream_compat` |
+| 12 | Limits: code nested 130, 400 and 1,000 levels deep, on a stack of 1 MB; 1,000 statements that own memory with a `return` or `or_return` in each, checked with less than 192 MB and run without a leak; written order against stock Odin |
 
-1194 checks in all, one of them for root only. `tools/check_native.sh` is for machines without FTLC: it bootstraps with `--backend=cc` and runs the fixtures of 3 and 4, the programs of 5, 9, 10 and 11.
+1289 checks in all, one of them for root only. `tools/check_native.sh` is for machines without FTLC: it bootstraps with `--backend=cc` and runs the fixtures of 3 and 4, the programs of 5, and 9 to 12.
 `tools/check_upstream.sh` runs the compiler over all of `base/`, `core/` and `vendor/`, where nothing may make it crash or hang, and counts what they use that Safe Odin
 does not have: `tests/upstream_compat/REPORT.md`.
 `tools/check_windows.sh` cross-compiles for Windows with MinGW and runs the results under Wine, the compiler included. `.github/workflows/safe-odin.yml` runs the first
@@ -223,7 +232,10 @@ not numbers. Structs cannot declare lifetimes; a struct that holds a slice is ch
   `k` that gets one value and is not set in a loop around them. Any other two indices count as the same: `f(inout a[i], inout a[j])` is E0499 even where `i != j`.
   A procedure that a struct is lent to may move what one field borrows to any other whose type fits, so after the call each of them borrows it.
 - `s: string = clone(x) if c else y` is E0597: the copy is gone at the end of the statement. Give the copy a name first.
-- Checking time grows faster than linearly with the number of simultaneous borrows: about 15 seconds for one procedure with 1,400 of them.
+- Checking time grows faster than linearly with the number of simultaneous borrows: about 1 second and 170 MB for one procedure with 1,400 of them in a loop that is left in as many places.
+  The C compiler takes longer: GCC up to 15 seconds and 2 GB for a debug build of a procedure with 1,000 calls that own memory, and more if each makes several such values.
+- Code nests at most 400 levels deep, where a call in an argument, an operator, a block and one name for another are a level each, and 1,000 before types are looked at. The compiler reserves a stack
+  of its own for that, 256 MB of addresses, so what the system gives to a program does not matter.
 - One value takes at most 4 GiB, one in a map at most 16 MiB. Packages nest at most 256 deep, and one tree has at most 2,000, where one that is mounted twice counts twice.
 - Of more than 1,000 errors only the first 1,000 are shown unless there is `--all-errors`, and of a line longer than 1,000 bytes only the part around the error.
 - Several builds of one program at the same time are safe on Linux. On macOS and Windows they may meet in the executable. `build/` must not be a link.

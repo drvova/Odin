@@ -52,6 +52,7 @@ type_name        :: mir.type_name
 proj_at          :: mir.proj_at
 operand_at       :: mir.operand_at
 target_at        :: mir.target_at
+cleanup_at       :: mir.cleanup_at
 Proc_Inst        :: mir.Proc_Inst
 RETURN           :: mir.RETURN
 GLOBAL           :: mir.GLOBAL

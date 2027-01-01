@@ -84,7 +84,7 @@ Defaulting :: struct {
 }
 
 // Limits on what one program may ask of the compiler's own stack and memory.
-MAX_DEPTH     :: 400       // nested expressions, types and blocks
+MAX_DEPTH     :: 400       // nested expressions, types and blocks; `main` has a stack for many times as many
 MAX_GENERIC   :: 100       // generic instantiations leading to one another
 MAX_DEFAULTS  :: 4096      // default arguments that one call leads to
 MAX_MAP_VALUE :: 1 << 24   // the program holds one zero value for lookups that find nothing
@@ -163,6 +163,16 @@ keep_stmts :: proc(inout c: Checker, list: []Stmt) -> List {
 	first := u32(len(c.stmts))
 	for x in list { append(inout c.stmts, x) }
 	return List{first, u32(len(list))}
+}
+// The order in which the parts of a call or literal are evaluated, unless it is the one they are listed in.
+@(private)
+keep_order :: proc(inout c: Checker, order: []int) -> List {
+	sorted := true
+	for x, i in order { if i > 0 && x < order[i-1] { sorted = false } }
+	if sorted { return List{} }
+	first := u32(len(c.numbers))
+	for x in order { append(inout c.numbers, x) }
+	return List{first, u32(len(order))}
 }
 @(private)
 keep_args :: proc(inout c: Checker, list: []Arg) -> List {
@@ -728,7 +738,13 @@ resolve_proc :: proc(inout c: Checker, id: Entity_Id) {
 @(private)
 resolve_const :: proc(inout c: Checker, id: Entity_Id) {
 	e := c.entities[id]
+	if !enter(inout c, e.expr) { // one name for another, and so on
+		value := keep(inout c, bad(c, e.expr))
+		c.entities[id].type, c.entities[id].value = T_INVALID, value
+		return
+	}
 	target := entity_of(inout c, e.expr, true)
+	leave(inout c)
 	#partial switch c.entities[target].kind {
 	case .None, .Const, .Global, .Local:
 	case .Import, .Bottom:

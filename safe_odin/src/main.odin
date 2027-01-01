@@ -57,8 +57,14 @@ Options :: struct {
 }
 
 main :: proc() {
-	args := os.args()
-	os.exit(run(args[1:]))
+	start :: proc() {
+		args := os.args()
+		os.exit(run(args[1:]))
+	}
+	// Source may be nested up to `MAX_DEPTH` levels deep, and each level takes up to 40 KB of stack. Systems give a program
+	// between 1 and 8 MB. This only reserves addresses; what is not used takes no memory.
+	for size := 256 << 20; size >= 64<<20; size /= 2 { if os.run_on_stack(size, start) { return } }
+	os.exit(fail("there is no room for a stack of 64 MB"))
 }
 
 fail :: proc(message: string) -> int {

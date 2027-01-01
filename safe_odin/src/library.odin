@@ -30,6 +30,7 @@ library_files :: proc(name: string) -> [dynamic]Library_File {
 	case "os":
 		append(inout files, Library_File{"os.c", #load("library/os/os.c", string)})
 		append(inout files, Library_File{"os.odin", #load("library/os/os.odin", string)})
+		append(inout files, Library_File{"stack.odin", #load("library/os/stack.odin", string)})
 	case "strings":
 		append(inout files, Library_File{"strings.odin", #load("library/strings/strings.odin", string)})
 	}

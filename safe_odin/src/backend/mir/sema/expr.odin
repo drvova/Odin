@@ -1041,6 +1041,7 @@ check_struct_literal :: proc(inout c: Checker, n: Node_Id, x: tree.Comp_Lit, id:
 	name := type_name(c, id)
 	count, fields := int(x.elems.count), int(c.types.all[id].fields.count)
 	list := make([dynamic]Expr_Id, fields)
+	order: [dynamic]int // as they are written
 	_, named := data(c, node(c, x.elems, 0)).(tree.Field_Value)
 	ok := true
 	for i in 0..<count {
@@ -1068,13 +1069,14 @@ check_struct_literal :: proc(inout c: Checker, n: Node_Id, x: tree.Comp_Lit, id:
 		}
 		v := check_as(inout c, value, field_of(c.types, id, index).type)
 		list[index] = keep(inout c, v)
+		append(inout order, index)
 		ok = ok && v.kind != .Invalid
 	}
 	if !named && count != fields {
 		err(inout c, n, "E0308", fmt.aprintf("struct `%s` has %d fields, but %d values were given", name, fields, count), "name the fields to leave some out")
 		ok = false
 	}
-	return Expr{kind = .Aggregate, type = id, span = span_of(c, n), list = keep_links(inout c, list[:])} if ok else bad(c, n)
+	return Expr{kind = .Aggregate, type = id, span = span_of(c, n), list = keep_links(inout c, list[:]), order = keep_order(inout c, order[:])} if ok else bad(c, n)
 }
 
 // `x.(T)` and `x.?`. The two-value form is always safe; the one-value form of `.(T)` would read one

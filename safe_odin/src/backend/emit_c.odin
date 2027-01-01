@@ -292,11 +292,12 @@ emit_proc :: proc(c: Checker, body: Body, inout e: Emitter, name: string) {
 		strings.write_string(inout b, "\n")
 	}
 	reachable := reachable_blocks(body)
+	tails := find_tails(c, body, inout e, reachable[:])
 	for block, i in body.blocks {
 		if !reachable[i] { continue }
 		fmt.sbprintf(inout b, "bb%d:;\n", i)
-		for s in block.stmts { emit_stmt(c, body, inout e, inout b, s) }
-		emit_terminator(c, body, inout e, inout b, block.term)
+		for s in block.stmts[:tails.blocks[i].from] { emit_stmt(c, body, inout e, inout b, s) }
+		emit_tail(c, body, inout e, inout b, tails, i)
 	}
 	strings.write_string(inout b, "}\n")
 	add(inout e, .Func, name, strings.finish(sink b))
@@ -461,6 +462,11 @@ check_pointers :: proc(c: Checker, body: Body, e: Emitter, inout b: strings.Buil
 }
 
 @(private)
+emit_drop :: proc(c: Checker, body: Body, inout e: Emitter, inout b: strings.Builder, l: Local_Id) {
+	fmt.sbprintf(inout b, "\t%s(&_%d);\n", drop_proc(c, inout e, body.locals[l].type), int(l))
+}
+
+@(private)
 emit_stmt :: proc(c: Checker, body: Body, inout e: Emitter, inout b: strings.Builder, s: Stmt) {
 	acc: [dynamic]Access
 	accesses_of(body, s, inout acc)
@@ -468,6 +474,7 @@ emit_stmt :: proc(c: Checker, body: Body, inout e: Emitter, inout b: strings.Bui
 	switch s.kind {
 	case .Assign: emit_assign(c, body, inout e, inout b, s)
 	case .Dead:
+	case .Leave: for i in 0..<int(s.args.count) { if x := cleanup_at(body, s.args, i); x.drop { emit_drop(c, body, inout e, inout b, x.local) } }
 	case .Drop:
 		t := place_type(c, body, s.place)
 		fmt.sbprintf(inout b, "\t%s(&%s);\n", drop_proc(c, inout e, t), place(c, body, s.place))

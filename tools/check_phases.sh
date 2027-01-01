@@ -309,7 +309,7 @@ phase4() {
 	for d in $T/pass/S*/; do
 		want_out=$(sed -n 's,^// prints: ,,p' $d/main.odin); [ -n "$want_out" ] || continue
 		n=$(basename $d)
-		want "$n drops each value once" "$WORK/mir_$n.out" test "$(awk '/^proc .*__run\(/{p=1} p{print} /^}/{p=0}' "$WORK/mir_$n.out" | grep -c 'drop(')" = "$(sed -n 's,^// drops in run: ,,p' $d/main.odin)"
+		want "$n drops each value once" "$WORK/mir_$n.out" test "$(awk '/^proc .*__run\(/{p=1} p{print} /^}/{p=0}' "$WORK/mir_$n.out" | grep -o 'drop(' | wc -l | tr -d ' ')" = "$(sed -n 's,^// drops in run: ,,p' $d/main.odin)"
 		cp -R $d "$WORK/run_$n"
 		for cc in ftlc clang gcc; do
 			[ $cc = ftlc ] || command -v $cc >/dev/null || continue
@@ -324,7 +324,7 @@ phase4() {
 	local no yes
 	yes=$(sed -n 's/.*goto \(bb[0-9]*\) else \(bb[0-9]*\)$/\1/p' "$WORK/s3") no=$(sed -n 's/.*goto \(bb[0-9]*\) else \(bb[0-9]*\)$/\2/p' "$WORK/s3")
 	want "S03 drops buf once, only where it was not moved" "$WORK/s3" test \
-		"$(grep -c 'drop(buf)' "$WORK/s3") $(mir_block "$no" "$WORK/s3" | grep -c 'drop(buf)') $(mir_block "$yes" "$WORK/s3" | grep -c 'move buf')" = "1 1 1"
+		"$(grep -o 'drop(buf)' "$WORK/s3" | wc -l | tr -d ' ') $(mir_block "$no" "$WORK/s3" | grep -o 'drop(buf)' | wc -l | tr -d ' ') $(mir_block "$yes" "$WORK/s3" | grep -c 'move buf')" = "1 1 1"
 }
 two_spans() { grep -q '| .*\^' "$1" && grep -Eq '\|  *-+( |$)' "$1"; }
 mir_block() { awk -v b="  $1:" 'index($0,"  bb")==1{p=index($0,b)==1} p{print}' "$2"; }

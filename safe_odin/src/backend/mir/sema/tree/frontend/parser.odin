@@ -8,7 +8,8 @@ package frontend
 import "std:fmt"
 import "syntax"
 
-// Deeper source is refused here, so that neither the parser nor a walk over a tree can exhaust the stack.
+// Deeper source is refused here, so that neither the parser nor a walk over a tree can exhaust the stack
+// that `main` reserves for the compiler.
 @(private) MAX_NESTING :: 1000
 
 @(private)
@@ -563,6 +564,7 @@ parse_simple_stmt :: proc(inout p: Parser, for_head: bool, may_label := false) -
 	case .Colon:
 		advance(inout p)
 		if may_label && len(lhs) == 1 && begins_labelled(p) {
+			require_name(inout p, lhs[0], "label")
 			n := parse_stmt(inout p)
 			if !failed(p) { set_label(inout p, n, lhs[0]) }
 			return n
@@ -627,10 +629,30 @@ set_label :: proc(inout p: Parser, n, label: Node_Id) {
 	p.tree.nodes[n].data = data
 }
 
+// Whatever a declaration or a label gives a name to, that name is a single word.
+@(private="file")
+require_name :: proc(inout p: Parser, n: Node_Id, of: string) {
+	if failed(p) { return }
+	node := p.tree.nodes[n]
+	found: string
+	#partial switch x in node.data {
+	case syntax.Ident:         return
+	case syntax.Call_Expr:     found = "a call"
+	case syntax.Selector_Expr: found = "a selector"
+	case syntax.Index_Expr, syntax.Slice_Expr: found = "an index expression"
+	case syntax.Paren_Expr: found = "an expression in parentheses"
+	case syntax.Unary_Expr, syntax.Binary_Expr: found = "an operation"
+	case syntax.Basic_Lit: found = "a literal"
+	case: found = "something else"
+	}
+	append(inout p.problems, Problem{.Syntax, node.start, node.end, fmt.aprintf("the name of a %s must be an identifier, got %s", of, found)})
+}
+
 // The rest of `names: type = values`, after the first colon.
 @(private="file")
 parse_value_decl :: proc(inout p: Parser, attributes: List, names: []Node_Id) -> Node_Id {
 	if failed(p) || len(names) == 0 { return 0 }
+	for n in names { require_name(inout p, n, "declaration") }
 	from := p.tree.nodes[names[0]].start
 	type := parse_optional_type(inout p)
 	is_mutable := true

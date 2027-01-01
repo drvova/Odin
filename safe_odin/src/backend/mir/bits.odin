@@ -10,6 +10,7 @@ make_bits :: proc(n: int, full := false) -> Bits {
 }
 @(private) has   :: proc(b: Bits, i: int) -> bool { return b[i>>6]&(1<<uint(i&63)) != 0 }
 @(private) set   :: proc(inout b: Bits, i: int) { b[i>>6] |= 1 << uint(i&63) }
+@(private) flip  :: proc(inout b: Bits, i: int) { b[i>>6] ~= 1 << uint(i&63) }
 @(private) unset :: proc(inout b: Bits, i: int) { b[i>>6] &~= 1 << uint(i&63) }
 
 // The combining operations report whether `a` changed.

@@ -51,6 +51,8 @@ echo "Registry"
 phase10
 echo "Upstream compatibility"
 phase11
+echo "Limits"
+phase12
 
 echo "Programs"
 cp -R tests/phase5_codegen "$WORK/programs"

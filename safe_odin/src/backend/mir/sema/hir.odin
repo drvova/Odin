@@ -66,6 +66,7 @@ Expr :: struct {
 	op:      Op,
 	index:   int,
 	keys:    List, // Aggregate of a map: of `Checker.links`; `list` has the values
+	order:   List, // Call, Aggregate: the numbers of `args` or `list` in the order to evaluate them; of `Checker.numbers`, none if as they stand
 	int_val: Wide,
 	flt_val: f64,
 	ratio:   Ratio_Id, // Const_Float without a type: its exact value; Const_Int: the same if it is a large one

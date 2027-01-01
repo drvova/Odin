@@ -1,0 +1,18 @@
+0  false
+0   [] no l
+0
+1  false
+1   [] no s
+5
+2  false
+2   [] no f
+10
+3  false
+3   [] no g
+15
+4  false
+4   [] no n
+20
+5 a-b-a-b-c true
+5 g f ["n"] nil
+20

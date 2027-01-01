@@ -88,6 +88,7 @@ Stmt_Kind :: enum {
 	Bounds_Check, // args[0] < len(place)
 	Drop,         // destroys the value in `place`
 	Dead,         // the storage of `place` ends
+	Leave,        // Drop and Dead for each of `args`, one after another
 }
 
 Stmt :: struct {
@@ -97,7 +98,7 @@ Stmt :: struct {
 	has_place:  bool, // Call, Builtin: whether there is a destination
 	value:      Rvalue,
 	callee:     Operand,
-	args:       List, // of `Body.operands`
+	args:       List, // of `Body.operands`; Leave: of `Body.cleanups`
 	keep:       List, // of `Body.kept`: borrows that must stay alive up to this statement
 	builtin:    Builtin,
 	expr:       Expr_Id, // Builtin: flags of the source expression
@@ -105,6 +106,12 @@ Stmt :: struct {
 	fixed:      bool,    // Bounds_Check: of an array, whose length is part of its type
 	overwrites: bool,    // Drop: of the old value in an assignment
 	edge:       bool,    // Drop: inserted because another path moved the value
+}
+
+// Every way out of a scope cleans up all that lives there, so there are far more of these than of anything else.
+Cleanup :: struct {
+	local: Local_Id,
+	drop:  bool, // whether there is something to destroy before the storage ends
 }
 
 Term_Kind :: enum { None, Goto, Branch, Switch, Return, Unreachable, Missing_Return }
@@ -135,6 +142,7 @@ Body :: struct {
 	projs:    [dynamic]Proj,
 	operands: [dynamic]Operand,
 	kept:     [dynamic]Local_Id,
+	cleanups: [dynamic]u32, // two times the local, and one more if it is to be dropped
 	values:   [dynamic]Wide,
 	targets:  [dynamic]Block_Id,
 	params:   int, // locals 1..=params
@@ -176,7 +184,11 @@ extend :: proc(inout body: Body, p: Place, proj: Proj) -> Place {
 
 proj_at    :: proc(body: Body, p: Place, i: int) -> Proj { return body.projs[int(p.proj.first)+i] }
 operand_at :: proc(body: Body, l: List, i: int) -> Operand { return body.operands[int(l.first)+i] }
-target_at  :: proc(body: Body, t: Terminator, i: int) -> Block_Id { return body.targets[int(t.targets.first)+i] }
+cleanup_at :: proc(body: Body, l: List, i: int) -> Cleanup {
+	x := body.cleanups[int(l.first)+i]
+	return Cleanup{Local_Id(x/2), x%2 == 1}
+}
+target_at :: proc(body: Body, t: Terminator, i: int) -> Block_Id { return body.targets[int(t.targets.first)+i] }
 
 keep_operands :: proc(inout body: Body, list: []Operand) -> List {
 	first := u32(len(body.operands))

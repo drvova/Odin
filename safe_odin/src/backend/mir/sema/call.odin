@@ -171,7 +171,25 @@ finish_call :: proc(inout c: Checker, n: Node_Id, callee: Expr, params: []Param,
 		ok &&= !is_bad(c, args[i])
 	}
 	if !ok { return bad(c, n) }
-	return Expr{kind = .Call, type = c.types.all[callee.type].result, span = span_of(c, n), a = keep(inout c, callee), args = keep_args(inout c, args[:])}
+	order := written_order(c, values)
+	return Expr{kind = .Call, type = c.types.all[callee.type].result, span = span_of(c, n), a = keep(inout c, callee), args = keep_args(inout c, args[:]), order = keep_order(inout c, order[:])}
+}
+
+// Named arguments may come in any order, and are evaluated in the one they are written in. Default values follow.
+@(private="file")
+written_order :: proc(c: Checker, values: []Node_Id) -> [dynamic]int {
+	order: [dynamic]int
+	for v, i in values {
+		if v == 0 { continue }
+		append(inout order, i)
+		start := span_of(c, v).start
+		for j := len(order) - 1; j > 0 && span_of(c, values[order[j-1]]).start > start; j -= 1 {
+			order[j] = order[j-1]
+			order[j-1] = i
+		}
+	}
+	for v, i in values { if v == 0 { append(inout order, i) } }
+	return order
 }
 
 // A default value belongs to the scope of the procedure `of` that declares it, and is computed in `user`.
