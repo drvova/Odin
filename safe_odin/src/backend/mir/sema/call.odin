@@ -1,6 +1,7 @@
 package sema
 
 import "std:fmt"
+import "std:math"
 import "std:strings"
 import "tree"
 
@@ -381,6 +382,12 @@ bound_in :: proc(env: []Binding, name: string) -> Type_Id {
 }
 
 @(private="file")
+given_here :: proc(order: []string, name: string) -> bool {
+	for s in order { if s == name { return true } }
+	return false
+}
+
+@(private="file")
 bind_type :: proc(inout env: [dynamic]Binding, name: string, t: Type_Id) {
 	for i in 0..<len(env) { if env[i].name == name { env[i].type = t; return } }
 	append(inout env, Binding{name, t})
@@ -412,7 +419,11 @@ instantiate_proc :: proc(inout c: Checker, n: Node_Id, e: Entity_Id, slots: []Sl
 		x := check_operand(inout c, referred(c, a.node) if a.is_ref && mode == .Inout else a.node, 0)
 		if x.kind == .Invalid { return 0 }
 		c.ctx = home
-		matched := infer(inout c, inout env, inout order, s.type, default_type(c, x.type), false)
+		// A number without a type takes the one that an earlier argument gave to this parameter.
+		parameter := ""
+		if poly, is_name := data(c, s.type).(tree.Poly_Type); is_name && poly.specialization == 0 { parameter = poly.name }
+		if name, is_name := data(c, s.type).(tree.Ident); is_name { parameter = name.name }
+		matched := is_untyped(x.type) && given_here(order[:], parameter) || infer(inout c, inout env, inout order, s.type, default_type(c, x.type), false)
 		pattern := span_of(c, s.type)
 		c.ctx = here
 		if !matched {
@@ -481,14 +492,23 @@ is_generic_type :: proc(c: Checker, n: Node_Id) -> bool {
 // argument check, which does it for the others afterwards, only sees the bound `T` then.
 @(private="file")
 infer :: proc(inout c: Checker, inout env: [dynamic]Binding, inout order: [dynamic]string, pattern: Node_Id, id: Type_Id, exact: bool) -> bool {
-	if exact && !is_generic_type(c, pattern) { return resolve_type(inout c, pattern) == id }
+	if exact && !is_generic_type(c, pattern) {
+		// What is bound so far is what this pattern means by `T`, whatever that is around the procedure.
+		before := c.ctx.env
+		c.ctx.env = keep_bindings(inout c, env[:])
+		t := resolve_type(inout c, pattern)
+		c.ctx.env = before
+		return t == id
+	}
 	t := c.types.all[id]
 	#partial switch p in data(c, pattern) {
 	case tree.Poly_Type:
 		if t.kind == .Invalid || t.kind == .Void || is_untyped(id) { return false }
-		if old := bound_in(env[:], p.name); old != 0 { return old == id }
-		bind_type(inout env, p.name, id)
-		append(inout order, p.name)
+		// A `T` of a procedure around this one is another.
+		if old := bound_in(env[:], p.name); old != 0 && given_here(order[:], p.name) { if old != id { return false } } else {
+			bind_type(inout env, p.name, id)
+			append(inout order, p.name)
+		}
 		return p.specialization == 0 || infer(inout c, inout env, inout order, p.specialization, id, true)
 	case tree.Array_Type:
 		if p.len == 0 { return t.kind == .Slice && infer(inout c, inout env, inout order, p.elem, t.elem, exact) }
@@ -821,17 +841,25 @@ check_builtin :: proc(inout c: Checker, n: Node_Id, given: List, e: Entity_Id, h
 			out.span = span
 			if x.kind == .Const_Int {
 				#partial switch b {
-				case .Min: out.int_val = w_min(x.int_val, y.int_val)
-				case .Max: out.int_val = w_max(x.int_val, y.int_val)
-				case .Abs: out.int_val = w_abs(x.int_val)
+				case .Min: if int_cmp(inout c, x, y) > 0 { out = y }
+				case .Max: if int_cmp(inout c, x, y) < 0 { out = y }
+				case .Abs:
+					out.int_val = w_abs(x.int_val)
+					if x.ratio != 0 && x.flt_val < 0 {
+						out = float_negate(inout c, x)
+						out.kind = .Const_Int
+						out = fit_large(c, out)
+					}
 				}
+				out.type, out.span = t, span
 				if is_untyped(t) || fits(c, out.int_val, t) { return out }
 			} else {
 				#partial switch b {
-				case .Min: out.flt_val = min(x.flt_val, y.flt_val)
-				case .Max: out.flt_val = max(x.flt_val, y.flt_val)
-				case .Abs: out.flt_val = abs(x.flt_val)
+				case .Min: if float_cmp(c, x, y) >= 0 { out = y } // also if one is not a number, as by stock Odin
+				case .Max: if float_cmp(c, x, y) <= 0 { out = y }
+				case .Abs: if x.ratio != 0 && is_inf(x.flt_val) { if x.flt_val < 0 { out = float_negate(inout c, x) } } else { out.flt_val, out.ratio = math.f64_from_bits(math.f64_bits(x.flt_val)&(1<<63-1)), 0 } // rounded here, as by stock Odin
 				}
+				out.type, out.span = t, span
 				return out
 			}
 		}
@@ -848,8 +876,12 @@ check_builtin :: proc(inout c: Checker, n: Node_Id, given: List, e: Entity_Id, h
 		if kind_of(c, t) == .Invalid { return bad(c, n) }
 		if x.kind == lo.kind && lo.kind == hi.kind && (x.kind == .Const_Int || x.kind == .Const_Float) {
 			out := x
+			if x.kind == .Const_Int {
+				if int_cmp(inout c, x, lo) < 0 { out = lo } else if int_cmp(inout c, x, hi) > 0 { out = hi }
+			} else {
+				if float_cmp(c, x, lo) < 0 { out = lo } else if float_cmp(c, x, hi) > 0 { out = hi }
+			}
 			out.type, out.span = t, span
-			out.int_val, out.flt_val = w_min(w_max(x.int_val, lo.int_val), hi.int_val), min(max(x.flt_val, lo.flt_val), hi.flt_val)
 			return out
 		}
 		t = default_type(c, t)

@@ -452,7 +452,7 @@ range_bounds :: proc(inout c: Checker, n: Node_Id, hint: Type_Id) -> (bounds: Ra
 	b, is_binary := data(c, unparen(c, n)).(tree.Binary_Expr)
 	if !is_binary || b.op != .Range_Half && b.op != .Range_Full { return Range{}, false }
 	lo := check_expr(inout c, b.left, hint)
-	hi := check_expr(inout c, b.right, hint)
+	hi := check_expr(inout c, b.right, lo.type if lo.kind != .Invalid && !is_untyped(lo.type) else hint)
 	t := unify_operands(inout c, n, inout lo, inout hi)
 	if is_untyped(t) {
 		t = hint if hint != 0 else default_type(c, t)

@@ -1,6 +1,7 @@
 package sema
 
 import "std:fmt"
+import "std:math"
 import "std:strings"
 import "tree"
 
@@ -12,18 +13,35 @@ check_literal :: proc(inout c: Checker, n: Node_Id, x: tree.Basic_Lit) -> Expr {
 	case .Integer:
 		v, ok := w_parse(text)
 		if !ok {
-			err(inout c, n, "E0308", "integer literal is too large", "does not fit any integer type")
-			return e
+			// It may still be the value of a float.
+			digits, _ := strings.replace_all(text, "_", "")
+			r, exactly := parse_ratio(digits)
+			if !exactly {
+				err(inout c, n, "E0308", "integer literal is too large", "does not fit any integer type")
+				return e
+			}
+			e = exact(inout c, e, sink r)
+			e.kind, e.type = .Const_Int, T_UNTYPED_INT
+			return fit_large(c, e)
 		}
 		e.kind, e.type, e.int_val = .Const_Int, T_UNTYPED_INT, v
 	case .Float:
 		digits, _ := strings.replace_all(text, "_", "")
 		v, ok := parse_float_literal(digits)
-		if !ok {
+		whole := strings.index_byte(digits, '.') < 0 && strings.index_byte(digits, '-') < 0 && !strings.has_prefix(digits, "0h")
+		r, exactly := parse_ratio(digits) // `1.0e309 / 10` is no infinity
+		if !ok || is_inf(v) && !exactly && !strings.has_prefix(digits, "0h") {
 			err(inout c, n, "E0308", "malformed float literal")
 			return e
 		}
 		e.kind, e.type, e.flt_val = .Const_Float, T_UNTYPED_FLOAT, v
+		if exactly {
+			e = exact(inout c, e, sink r)
+			if whole {
+				e.kind, e.type = .Const_Int, T_UNTYPED_INT
+				e = fit_large(c, e)
+			}
+		} else if whole && v == 0 { e.kind, e.type = .Const_Int, T_UNTYPED_INT }
 	case .Rune:
 		s, ok := text[1:len(text)-1], true
 		r, size := 0, 0
@@ -43,7 +61,10 @@ check_literal :: proc(inout c: Checker, n: Node_Id, x: tree.Basic_Lit) -> Expr {
 		e.kind, e.type, e.int_val = .Const_Int, T_UNTYPED_RUNE, wide(r)
 	case .String:
 		s, ok := text[1:len(text)-1], true
-		if text[0] == '"' { s, ok = unescape(s) }
+		if text[0] == '"' { s, ok = unescape(s) } else if strings.index_byte(s, '\r') >= 0 {
+			plain, _ := strings.replace_all(s, "\r", "") // the ends of lines are the same on every system
+			s = strings.leak(sink plain)
+		}
 		if !ok {
 			err(inout c, n, "E0308", "malformed string literal", "invalid escape sequence")
 			return e
@@ -60,35 +81,28 @@ parse_float_literal :: proc(text: string) -> (v: f64, ok: bool) {
 		bits, valid := parse_digits(text[2:], 16)
 		if !valid { return 0, false }
 		switch len(text) - 2 {
-		case 4:  return float_of_bits(bits, 5, 10), true
-		case 8:  return float_of_bits(bits, 8, 23), true
-		case 16: return float_of_bits(bits, 11, 52), true
+		case 4:  return widen(bits, 5, 10), true
+		case 8:  return widen(bits, 8, 23), true
+		case 16: return math.f64_from_bits(bits), true
 		}
 		return 0, false
 	}
 	value, valid := fmt.parse_float(text)
-	return value, valid && !is_inf(value)
+	return value, valid
 }
 
-// The number that an IEEE 754 format with so many bits of exponent and mantissa stores as `bits`.
+// The number that a smaller format of IEEE 754 stores as `bits`: its exponent and mantissa, in the places where an f64 has them.
+// A conversion by the machine would lose what makes a NaN a signalling one.
 @(private="file")
-float_of_bits :: proc(bits: u64, exponent_bits, mantissa_bits: int) -> f64 {
-	mantissa := bits & (u64(1)<<uint(mantissa_bits) - 1)
-	most := 1<<uint(exponent_bits) - 1
-	exponent := int(bits>>uint(mantissa_bits)) & most
-	v := f64(mantissa)
-	if exponent == most {
-		infinite := MAX_F64
-		infinite *= 2
-		v = infinite if mantissa == 0 else infinite-infinite
-	} else {
-		if exponent > 0 { v += f64(u64(1) << uint(mantissa_bits)) }
-		// Every step but the last ones into the subnormal numbers is exact, and these lose nothing either.
-		shift := max(exponent, 1) - most/2 - mantissa_bits
-		for _ in 0..<shift { v *= 2 }
-		for _ in shift..<0 { v /= 2 }
+widen :: proc(bits: u64, exponent_bits, mantissa_bits: uint) -> f64 {
+	most := u64(1)<<exponent_bits - 1
+	sign, exponent, mantissa := bits>>(exponent_bits+mantissa_bits), bits>>mantissa_bits&most, bits&(u64(1)<<mantissa_bits-1)
+	if exponent == 0 {
+		v := f64(mantissa)
+		for _ in 0..<most/2+u64(mantissa_bits)-1 { v /= 2 }
+		return -v if sign != 0 else v
 	}
-	return -v if bits>>uint(exponent_bits+mantissa_bits) != 0 else v
+	return math.f64_from_bits(sign<<63 | (2047 if exponent == most else exponent+1023-most/2)<<52 | mantissa<<(52-mantissa_bits))
 }
 
 @(private="file")

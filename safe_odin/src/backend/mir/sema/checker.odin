@@ -37,6 +37,7 @@ Entity :: struct {
 	is_private: bool,
 	file_only:  bool, // @(private="file")
 	read_only:  bool, // @(rodata) global
+	seen:       int,  // `Checker.published` when its resolution last began
 }
 
 Scope_Id :: distinct u32 // of `Checker.scopes`; zero is none
@@ -108,6 +109,8 @@ Checker :: struct {
 	types: Types,
 
 	exprs:       [dynamic]Expr,
+	ratios:      [dynamic]Ratio,
+	published:   int, // how many structs, unions and enums can be referred to
 	links:       [dynamic]Expr_Id,
 	args:        [dynamic]Arg,
 	stmts:       [dynamic]Stmt,
@@ -650,7 +653,35 @@ resolve :: proc(inout c: Checker, e: Entity_Id) {
 	switch c.entities[e].state {
 	case .Resolved: return
 	case .Resolving:
-		if c.entities[e].type == 0 {
+		alias := c.entities[e]
+		names := false // it only has another name: `List :: Items`
+		if alias.kind == .Const && alias.type_expr == 0 {
+			at := alias.expr
+			for {
+				p, in_parens := tree.data(c.tree.files[alias.ctx.file], at).(tree.Paren_Expr)
+				if !in_parens { break }
+				at = p.expr
+			}
+			#partial switch _ in tree.data(c.tree.files[alias.ctx.file], at) {
+			case tree.Ident, tree.Selector_Expr: names = true
+			}
+		}
+		if alias.type == 0 && (alias.kind == .Type || names) && c.published > alias.seen {
+			// `Array :: [dynamic]Value` while the declaration of `Value` that mentions `Array` is resolved for it: by
+			// now `Value` is known. Coming here once more without another such type is a cycle.
+			c.entities[e].seen = c.published
+			saved := c.ctx
+			c.ctx = alias.ctx
+			if names && !is_type(inout c, alias.expr) {
+				c.ctx = saved
+				resolve(inout c, e)
+				return
+			}
+			t := resolve_type(inout c, alias.expr)
+			c.ctx = saved
+			c.entities[e].type = t
+			if names { c.entities[e].kind = .Type }
+		} else if c.entities[e].type == 0 {
 			name, span := c.entities[e].name, c.entities[e].span
 			error(inout c.sink, "E0391", span, fmt.aprintf("`%s` is defined in terms of itself", name), "cycle")
 			value := keep(inout c, Expr{kind = .Invalid, type = T_INVALID, span = span})
@@ -659,7 +690,7 @@ resolve :: proc(inout c: Checker, e: Entity_Id) {
 		return
 	case .Unresolved:
 	}
-	c.entities[e].state = .Resolving
+	c.entities[e].state, c.entities[e].seen = .Resolving, c.published
 	saved := c.ctx
 	c.ctx = c.entities[e].ctx
 	switch c.entities[e].kind {
@@ -970,6 +1001,7 @@ resolve_type_name :: proc(inout c: Checker, n: Node_Id) -> Type_Id {
 	}
 	name, span := c.entities[e].name, c.entities[e].span
 	if c.entities[e].kind != .Type {
+		if c.entities[e].kind == .Const && c.entities[e].type == T_INVALID { return T_INVALID } // the declaration was reported
 		label(err(inout c, n, "E0412", fmt.aprintf("`%s` is not a type", name), "expected a type"), inout c.sink, span, "declared here")
 		return T_INVALID
 	}
@@ -986,9 +1018,15 @@ resolve_type_name :: proc(inout c: Checker, n: Node_Id) -> Type_Id {
 @(private)
 resolve_anonymous :: proc(inout c: Checker, n: Node_Id, name: string) -> Type_Id {
 	span := span_of(c, n)
-	e := add_entity(inout c, Entity{kind = .Type, name = "anonymous", pkg = c.ctx.pkg, ctx = c.ctx, span = span, state = .Resolving})
 	cname := strings.leak(fmt.aprintf("%s__%s__anon%d", c.infos[c.ctx.pkg].cname, component(c.tree.files[c.ctx.file].name), span.start))
-	if c.ctx.env.count > 0 && c.ctx.inst != 0 { cname = strings.leak(fmt.aprintf("%s__in__%s", cname, c.insts[c.ctx.inst].cname)) }
+	if c.ctx.env.count > 0 {
+		// Another one for every `T` of the generic struct or procedure that it is written in.
+		given: [dynamic]Type_Id
+		for i in 0..<int(c.ctx.env.count) { append(inout given, c.bindings[int(c.ctx.env.first)+i].type) }
+		cname = bracket(c, cname, given[:])
+	}
+	if old, known := c.types.by_cname[cname]; known { return old }
+	e := add_entity(inout c, Entity{kind = .Type, name = "anonymous", pkg = c.ctx.pkg, ctx = c.ctx, span = span, state = .Resolving})
 	resolve_named_type(inout c, e, n, name, cname, List{})
 	c.entities[e].state = .Resolved
 	return c.entities[e].type
@@ -1005,6 +1043,7 @@ resolve_named_type :: proc(inout c: Checker, e: Entity_Id, n: Node_Id, name, cna
 		// Publish the type first, so fields can refer back to it through a dynamic array.
 		t := intern(inout c, Type{kind = .Struct, name = name, cname = cname, entity = e, args = args})
 		c.entities[e].type = t
+		c.published += 1
 		c.types.all[t].pending = true
 		fields: [dynamic]Field
 		seen: map[string]Span
@@ -1025,6 +1064,7 @@ resolve_named_type :: proc(inout c: Checker, e: Entity_Id, n: Node_Id, name, cna
 	case tree.Union_Type:
 		t := intern(inout c, Type{kind = .Union, name = name, cname = cname, entity = e, no_nil = x.no_nil})
 		c.entities[e].type = t
+		c.published += 1
 		c.types.all[t].pending = true
 		variants: [dynamic]Type_Id
 		for i in 0..<int(x.variants.count) {

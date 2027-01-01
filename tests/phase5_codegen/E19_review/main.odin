@@ -58,7 +58,7 @@ main :: proc() {
 	fmt.printfln("[%08f] [%08f] [%08.1f] [%06.1f]", nan, 1/zero, -1/zero, -2.5)
 	single: f32 = -1e20
 	say(1234567.0, f64(1e15), 0.00001, 0.0001, 123456.5, single)
-	fmt.printfln("%.2v %.3v %.6v", 2.25, 99.995, 1e20)
+	fmt.printfln("%.2v %.3v %.6v", 2.25, 99.995, 1.0e20)
 	say([]string{"a\"b\n\\\x01é"})
 	e := Wide(18446744073709551615)
 	fmt.printfln("%d %v %v", e, e, Wide.A)

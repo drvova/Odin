@@ -708,8 +708,7 @@ damaged_inputs :: proc() {
 	damage := [10]u8{'=', '!', '-', '_', '+', '/', 'A', 'B', 0, 0x80}
 	for i in 0..<1500 {
 		data: [dynamic]u8
-		length := random(inout state[:]) % 60
-		for _ in 0..<length {
+		for _ in 0..<random(inout state[:])%60 { // a new end for every step
 			append(inout data, u8(random(inout state[:])))
 		}
 		url := random(inout state[:])&1 == 1

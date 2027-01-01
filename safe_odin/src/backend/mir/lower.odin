@@ -1002,13 +1002,13 @@ lower_range :: proc(inout c: Checker, inout b: Builder, s: sema.Stmt) {
 	t, x_span, y_span := c.exprs[s.x].type, c.exprs[s.x].span, c.exprs[s.y].span
 	counter, last := temp(inout b, t, x_span), temp(inout b, t, y_span)
 	lower_scoped_into(inout c, inout b, place_of(counter), s.x)
-	lower_scoped_into(inout c, inout b, place_of(last), s.y)
 	index := temp(inout b, sema.T_INT, s.span)
 	if s.index != 0 { assign(inout b, place_of(index), const_int(inout c, 0, sema.T_INT, s.span), s.span) }
 	head, body, next, done := new_block(inout b), new_block(inout b), new_block(inout b), new_block(inout b)
 	b.targets[s.node] = Target{done, next, len(b.scopes)}
 	jump(inout b, head)
 	b.at = head
+	lower_scoped_into(inout c, inout b, place_of(last), s.y) // before every step, for the body may change it
 	now, limit := copy_of(c, b, place_of(counter), x_span), copy_of(c, b, place_of(last), y_span)
 	cond := new_local(inout b, Local{type = sema.T_BOOL, span = s.span})
 	assign_value(inout b, place_of(cond), Rvalue{kind = .Binary, op = .Lt_Eq if s.inclusive else .Lt, type = sema.T_BOOL, a = now, b = limit}, s.span)

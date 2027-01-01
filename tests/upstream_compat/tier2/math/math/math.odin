@@ -255,8 +255,6 @@ log10_f32 :: proc(x: f32) -> f32 { return f32(log10_f64(f64(x))) }
 log10_f64 :: proc(x: f64) -> f64 {
 	LOG10_2_HI :: 0.30102999566383914
 	LOG10_2_LO :: 1.42050232272661e-13
-	// 1/LN10, rounded once as upstream does. Safe Odin rounds LN10 before it divides, which is one ulp less.
-	INV_LN10 :: 0h3fdb_cb7b_1526_e50e
 
 	frac, exp := frexp_f64(x)
 	if frac < SQRT_TWO/2 {
@@ -264,7 +262,7 @@ log10_f64 :: proc(x: f64) -> f64 {
 		exp -= 1
 	}
 	e := f64(exp)
-	r := e*LOG10_2_HI + (e*LOG10_2_LO + ln_f64(frac)*INV_LN10)
+	r := e*LOG10_2_HI + (e*LOG10_2_LO + ln_f64(frac)*(1/LN10))
 	n := round_f64(r)
 	if r != n && abs(r-n) <= 4*F64_EPSILON*abs(n) && pow10_f64(n) == x {
 		return n
@@ -954,7 +952,7 @@ nan_f32 :: proc() -> f32 {
 	return f32(nan_f64())
 }
 nan_f64 :: proc() -> f64 {
-	return math.f64_from_bits(0x7ff80000_00000001)
+	return 0h7ff80000_00000001
 }
 
 is_power_of_two :: proc(x: int) -> bool {
@@ -1035,7 +1033,7 @@ atan2_f64 :: proc(y, x: f64) -> f64 {
 	//   Stephen L. Moshier
 	//   moshier@na-net.ornl.gov
 
-	NAN := math.f64_from_bits(0x7fff_ffff_ffff_ffff)
+	NAN :: 0h7fff_ffff_ffff_ffff
 	INF :: 0h7FF0_0000_0000_0000
 	PI  :: 0h4009_21fb_5444_2d18
 
@@ -1647,12 +1645,11 @@ F64_BIAS  :: 0x3ff
 INF_F32     :: f32(0h7F80_0000)
 NEG_INF_F32 :: f32(0hFF80_0000)
 
-// Constants upstream. A NaN that is a constant comes out as an infinity in Safe Odin, so these are made from their bits.
-snan_f32 :: proc() -> f32 { return math.f32_from_bits(0x7F80_0001) }
-qnan_f32 :: proc() -> f32 { return math.f32_from_bits(0x7FC0_0001) }
+SNAN_F32 :: f32(0h7F80_0001)
+QNAN_F32 :: f32(0h7FC0_0001)
 
 INF_F64     :: f64(0h7FF0_0000_0000_0000)
 NEG_INF_F64 :: f64(0hFFF0_0000_0000_0000)
 
-snan_f64 :: proc() -> f64 { return math.f64_from_bits(0x7FF0_0000_0000_0001) }
-qnan_f64 :: proc() -> f64 { return math.f64_from_bits(0x7FF8_0000_0000_0001) }
+SNAN_F64 :: f64(0h7FF0_0000_0000_0001)
+QNAN_F64 :: f64(0h7FF8_0000_0000_0001)

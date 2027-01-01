@@ -607,8 +607,8 @@ test_classify_f32 :: proc() -> Tally {
 		{1, 0h0000_0001, .Subnormal},
 		{2, 0.0, .Zero},
 		{3, -0.0, .Neg_Zero},
-		{4, math.snan_f32(), .NaN},
-		{5, math.qnan_f32(), .NaN},
+		{4, math.SNAN_F32, .NaN},
+		{5, math.QNAN_F32, .NaN},
 		{6, math.INF_F32, .Inf},
 		{7, math.NEG_INF_F32, .Neg_Inf},
 	}
@@ -634,8 +634,8 @@ test_classify_f64 :: proc() -> Tally {
 		{1, 0h0000_0000_0000_0001, .Subnormal},
 		{2, 0.0, .Zero},
 		{3, -0.0, .Neg_Zero},
-		{4, math.snan_f64(), .NaN},
-		{5, math.qnan_f64(), .NaN},
+		{4, math.SNAN_F64, .NaN},
+		{5, math.QNAN_F64, .NaN},
 		{6, math.INF_F64, .Inf},
 		{7, math.NEG_INF_F64, .Neg_Inf},
 	}
@@ -699,11 +699,11 @@ test_trunc_f32 :: proc() -> Tally {
 		expect(inout t, r == d.e)
 	}
 
-	v = math.snan_f32()
+	v = math.SNAN_F32
 	r = math.trunc_f32(v)
 	expect(inout t, math.is_nan_f32(r))
 
-	v = math.qnan_f32()
+	v = math.QNAN_F32
 	r = math.trunc_f32(v)
 	expect(inout t, math.is_nan_f32(r))
 	return t
@@ -761,11 +761,11 @@ test_trunc_f64 :: proc() -> Tally {
 		expect(inout t, r == d.e)
 	}
 
-	v = math.snan_f64()
+	v = math.SNAN_F64
 	r = math.trunc_f64(v)
 	expect(inout t, math.is_nan_f64(r))
 
-	v = math.qnan_f64()
+	v = math.QNAN_F64
 	r = math.trunc_f64(v)
 	expect(inout t, math.is_nan_f64(r))
 	return t
@@ -823,11 +823,11 @@ test_round_f32 :: proc() -> Tally {
 		expect(inout t, r == d.e)
 	}
 
-	v = math.snan_f32()
+	v = math.SNAN_F32
 	r = math.round_f32(v)
 	expect(inout t, math.is_nan_f32(r))
 
-	v = math.qnan_f32()
+	v = math.QNAN_F32
 	r = math.round_f32(v)
 	expect(inout t, math.is_nan_f32(r))
 	return t
@@ -885,11 +885,11 @@ test_round_f64 :: proc() -> Tally {
 		expect(inout t, r == d.e)
 	}
 
-	v = math.snan_f64()
+	v = math.SNAN_F64
 	r = math.round_f64(v)
 	expect(inout t, math.is_nan_f64(r))
 
-	v = math.qnan_f64()
+	v = math.QNAN_F64
 	r = math.round_f64(v)
 	expect(inout t, math.is_nan_f64(r))
 	return t
@@ -897,14 +897,14 @@ test_round_f64 :: proc() -> Tally {
 
 test_nan32 :: proc() -> Tally {
 	t: Tally
-	float32 := f32(math.qnan_f64())
+	float32 := f32(math.QNAN_F64)
 	expect(inout t, !(float32 == float32))
 	return t
 }
 
 test_nan64 :: proc() -> Tally {
 	t: Tally
-	float64 := math.qnan_f64()
+	float64 := math.QNAN_F64
 	expect(inout t, !(float64 == float64))
 	return t
 }
@@ -912,16 +912,16 @@ test_nan64 :: proc() -> Tally {
 test_acos :: proc() -> Tally {
 	t: Tally
 	acos_sc := [4]f64{
-		math.qnan_f64(),
+		math.QNAN_F64,
 		0,
-		math.qnan_f64(),
-		math.qnan_f64(),
+		math.QNAN_F64,
+		math.QNAN_F64,
 	}
 	vfacos_sc := [4]f64{
 		-Pi,
 		1,
 		Pi,
-		math.qnan_f64(),
+		math.QNAN_F64,
 	}
 	for i in 0..<len(vf) {
 		a := vf[i] / 10
@@ -938,18 +938,18 @@ test_acos :: proc() -> Tally {
 test_acosh :: proc() -> Tally {
 	t: Tally
 	acosh_sc := [5]f64{
-		math.qnan_f64(),
-		math.qnan_f64(),
+		math.QNAN_F64,
+		math.QNAN_F64,
 		0,
 		math.INF_F64,
-		math.qnan_f64(),
+		math.QNAN_F64,
 	}
 	vfacosh_sc := [5]f64{
 		math.NEG_INF_F64,
 		0.5,
 		1,
 		math.INF_F64,
-		math.qnan_f64(),
+		math.QNAN_F64,
 	}
 	for i in 0..<len(vf) {
 		a := 1 + abs(vf[i])
@@ -966,18 +966,18 @@ test_acosh :: proc() -> Tally {
 test_asin :: proc() -> Tally {
 	t: Tally
 	asin_sc := [5]f64{
-		math.qnan_f64(),
+		math.QNAN_F64,
 		-0.0,
 		0,
-		math.qnan_f64(),
-		math.qnan_f64(),
+		math.QNAN_F64,
+		math.QNAN_F64,
 	}
 	vfasin_sc := [5]f64{
 		-Pi,
 		-0.0,
 		0,
 		Pi,
-		math.qnan_f64(),
+		math.QNAN_F64,
 	}
 	for i in 0..<len(vf) {
 		a := vf[i] / 10
@@ -998,14 +998,14 @@ test_asinh :: proc() -> Tally {
 		-0.0,
 		0,
 		math.INF_F64,
-		math.qnan_f64(),
+		math.QNAN_F64,
 	}
 	vfasinh_sc := [5]f64{
 		math.NEG_INF_F64,
 		-0.0,
 		0,
 		math.INF_F64,
-		math.qnan_f64(),
+		math.QNAN_F64,
 	}
 	for i in 0..<len(vf) {
 		f := math.asinh(vf[i])
@@ -1025,14 +1025,14 @@ test_atan :: proc() -> Tally {
 		-0.0,
 		0,
 		Pi/2,
-		math.qnan_f64(),
+		math.QNAN_F64,
 	}
 	vfatan_sc := [5]f64{
 		math.NEG_INF_F64,
 		-0.0,
 		0,
 		math.INF_F64,
-		math.qnan_f64(),
+		math.QNAN_F64,
 	}
 	for i in 0..<len(vf) {
 		f := math.atan(vf[i])
@@ -1048,15 +1048,15 @@ test_atan :: proc() -> Tally {
 test_atanh :: proc() -> Tally {
 	t: Tally
 	atanh_sc := [9]f64{
-		math.qnan_f64(),
-		math.qnan_f64(),
+		math.QNAN_F64,
+		math.QNAN_F64,
 		math.NEG_INF_F64,
 		-0.0,
 		0,
 		math.INF_F64,
-		math.qnan_f64(),
-		math.qnan_f64(),
-		math.qnan_f64(),
+		math.QNAN_F64,
+		math.QNAN_F64,
+		math.QNAN_F64,
 	}
 	vfatanh_sc := [9]f64{
 		math.NEG_INF_F64,
@@ -1067,7 +1067,7 @@ test_atanh :: proc() -> Tally {
 		1,
 		Pi,
 		math.INF_F64,
-		math.qnan_f64(),
+		math.QNAN_F64,
 	}
 	for i in 0..<len(vf) {
 		a := vf[i] / 10
@@ -1084,43 +1084,43 @@ test_atanh :: proc() -> Tally {
 test_atan2 :: proc() -> Tally {
 	t: Tally
 	atan2_sc := [37]f64{
-		-3*Pi/4,         // atan2(-Inf, -Inf)
-		-Pi/2,           // atan2(-Inf, -Pi)
-		-Pi/2,           // atan2(-Inf, +0)
-		-Pi/2,           // atan2(-Inf, Pi)
-		-Pi/4,           // atan2(-Inf, +Inf)
-		math.qnan_f64(), // atan2(-Inf, NaN)
-		-Pi,             // atan2(-Pi, -Inf)
-		-Pi/2,           // atan2(-Pi, +0)
-		-0.0,            // atan2(-Pi, Inf)
-		math.qnan_f64(), // atan2(-Pi, NaN)
-		-Pi,             // atan2(-0, -Inf)
-		-Pi,             // atan2(-0, -Pi)
-		-Pi,             // atan2(-0, -0)
-		-0.0,            // atan2(-0, +0)
-		-0.0,            // atan2(-0, Pi)
-		-0.0,            // atan2(-0, +Inf)
-		math.qnan_f64(), // atan2(-0, NaN)
-		Pi, // atan2(+0, -Inf)
-		Pi, // atan2(+0, -Pi)
-		Pi, // atan2(+0, -0)
-		0,  // atan2(+0, +0)
-		0,  // atan2(+0, Pi)
-		0,  // atan2(+0, +Inf)
-		math.qnan_f64(), // atan2(+0, NaN)
-		Pi,              // atan2(Pi, -Inf)
-		Pi/2,            // atan2(Pi, +0)
-		0,               // atan2(Pi, +Inf)
-		0,               // atan2(+1, +Inf)
-		-0.0,            // atan2(-1, +Inf)
-		math.qnan_f64(), // atan2(Pi, NaN)
-		3*Pi/4,          // atan2(+Inf, -Inf)
-		Pi/2,            // atan2(+Inf, -Pi)
-		Pi/2,            // atan2(+Inf, +0)
-		Pi/2,            // atan2(+Inf, Pi)
-		Pi/4,            // atan2(+Inf, +Inf)
-		math.qnan_f64(), // atan2(+Inf, NaN)
-		math.qnan_f64(), // atan2(NaN, NaN)
+		-3*Pi/4,       // atan2(-Inf, -Inf)
+		-Pi/2,         // atan2(-Inf, -Pi)
+		-Pi/2,         // atan2(-Inf, +0)
+		-Pi/2,         // atan2(-Inf, Pi)
+		-Pi/4,         // atan2(-Inf, +Inf)
+		math.QNAN_F64, // atan2(-Inf, NaN)
+		-Pi,           // atan2(-Pi, -Inf)
+		-Pi/2,         // atan2(-Pi, +0)
+		-0.0,          // atan2(-Pi, Inf)
+		math.QNAN_F64, // atan2(-Pi, NaN)
+		-Pi,           // atan2(-0, -Inf)
+		-Pi,           // atan2(-0, -Pi)
+		-Pi,           // atan2(-0, -0)
+		-0.0,          // atan2(-0, +0)
+		-0.0,          // atan2(-0, Pi)
+		-0.0,          // atan2(-0, +Inf)
+		math.QNAN_F64, // atan2(-0, NaN)
+		Pi,            // atan2(+0, -Inf)
+		Pi,            // atan2(+0, -Pi)
+		Pi,            // atan2(+0, -0)
+		0,             // atan2(+0, +0)
+		0,             // atan2(+0, Pi)
+		0,             // atan2(+0, +Inf)
+		math.QNAN_F64, // atan2(+0, NaN)
+		Pi,            // atan2(Pi, -Inf)
+		Pi/2,          // atan2(Pi, +0)
+		0,             // atan2(Pi, +Inf)
+		0,             // atan2(+1, +Inf)
+		-0.0,          // atan2(-1, +Inf)
+		math.QNAN_F64, // atan2(Pi, NaN)
+		3*Pi/4,        // atan2(+Inf, -Inf)
+		Pi/2,          // atan2(+Inf, -Pi)
+		Pi/2,          // atan2(+Inf, +0)
+		Pi/2,          // atan2(+Inf, Pi)
+		Pi/4,          // atan2(+Inf, +Inf)
+		math.QNAN_F64, // atan2(+Inf, NaN)
+		math.QNAN_F64, // atan2(NaN, NaN)
 	}
 	vfatan2_sc := [37][2]f64{
 		{math.NEG_INF_F64, math.NEG_INF_F64},
@@ -1128,38 +1128,38 @@ test_atan2 :: proc() -> Tally {
 		{math.NEG_INF_F64, 0},
 		{math.NEG_INF_F64, Pi},
 		{math.NEG_INF_F64, math.INF_F64},
-		{math.NEG_INF_F64, math.qnan_f64()},
+		{math.NEG_INF_F64, math.QNAN_F64},
 		{-Pi, math.NEG_INF_F64},
 		{-Pi, 0},
 		{-Pi, math.INF_F64},
-		{-Pi, math.qnan_f64()},
+		{-Pi, math.QNAN_F64},
 		{-0.0, math.NEG_INF_F64},
 		{-0.0, -Pi},
 		{-0.0, -0.0},
 		{-0.0, 0},
 		{-0.0, Pi},
 		{-0.0, math.INF_F64},
-		{-0.0, math.qnan_f64()},
+		{-0.0, math.QNAN_F64},
 		{0, math.NEG_INF_F64},
 		{0, -Pi},
 		{0, -0.0},
 		{0, 0},
 		{0, Pi},
 		{0, math.INF_F64},
-		{0, math.qnan_f64()},
+		{0, math.QNAN_F64},
 		{Pi, math.NEG_INF_F64},
 		{Pi, 0},
 		{Pi, math.INF_F64},
 		{1.0, math.INF_F64},
 		{-1.0, math.INF_F64},
-		{Pi, math.qnan_f64()},
+		{Pi, math.QNAN_F64},
 		{math.INF_F64, math.NEG_INF_F64},
 		{math.INF_F64, -Pi},
 		{math.INF_F64, 0},
 		{math.INF_F64, Pi},
 		{math.INF_F64, math.INF_F64},
-		{math.INF_F64, math.qnan_f64()},
-		{math.qnan_f64(), math.qnan_f64()},
+		{math.INF_F64, math.QNAN_F64},
+		{math.QNAN_F64, math.QNAN_F64},
 	}
 	for i in 0..<len(vf) {
 		f := math.atan2_f64(10, vf[i])
@@ -1175,14 +1175,14 @@ test_atan2 :: proc() -> Tally {
 test_cos :: proc() -> Tally {
 	t: Tally
 	cos_sc := [3]f64{
-		math.qnan_f64(),
-		math.qnan_f64(),
-		math.qnan_f64(),
+		math.QNAN_F64,
+		math.QNAN_F64,
+		math.QNAN_F64,
 	}
 	vfcos_sc := [3]f64{
 		math.NEG_INF_F64,
 		math.INF_F64,
-		math.qnan_f64(),
+		math.QNAN_F64,
 	}
 	for i in 0..<len(vf) {
 		f := math.cos_f64(vf[i])
@@ -1202,14 +1202,14 @@ test_cosh :: proc() -> Tally {
 		1,
 		1,
 		math.INF_F64,
-		math.qnan_f64(),
+		math.QNAN_F64,
 	}
 	vfcosh_sc := [5]f64{
 		math.NEG_INF_F64,
 		-0.0,
 		0,
 		math.INF_F64,
-		math.qnan_f64(),
+		math.QNAN_F64,
 	}
 	for i in 0..<len(vf) {
 		f := math.cosh(vf[i])
@@ -1225,18 +1225,18 @@ test_cosh :: proc() -> Tally {
 test_sin :: proc() -> Tally {
 	t: Tally
 	sin_sc := [5]f64{
-		math.qnan_f64(),
+		math.QNAN_F64,
 		-0.0,
 		0,
-		math.qnan_f64(),
-		math.qnan_f64(),
+		math.QNAN_F64,
+		math.QNAN_F64,
 	}
 	vfsin_sc := [5]f64{
 		math.NEG_INF_F64,
 		-0.0,
 		0,
 		math.INF_F64,
-		math.qnan_f64(),
+		math.QNAN_F64,
 	}
 	for i in 0..<len(vf) {
 		f := math.sin_f64(vf[i])
@@ -1256,14 +1256,14 @@ test_sinh :: proc() -> Tally {
 		-0.0,
 		0,
 		math.INF_F64,
-		math.qnan_f64(),
+		math.QNAN_F64,
 	}
 	vfsinh_sc := [5]f64{
 		math.NEG_INF_F64,
 		-0.0,
 		0,
 		math.INF_F64,
-		math.qnan_f64(),
+		math.QNAN_F64,
 	}
 	for i in 0..<len(vf) {
 		f := math.sinh(vf[i])
@@ -1289,18 +1289,18 @@ test_sqrt :: proc() -> Tally {
 test_tan :: proc() -> Tally {
 	t: Tally
 	sin_sc := [5]f64{
-		math.qnan_f64(),
+		math.QNAN_F64,
 		-0.0,
 		0,
-		math.qnan_f64(),
-		math.qnan_f64(),
+		math.QNAN_F64,
+		math.QNAN_F64,
 	}
 	vfsin_sc := [5]f64{
 		math.NEG_INF_F64,
 		-0.0,
 		0,
 		math.INF_F64,
-		math.qnan_f64(),
+		math.QNAN_F64,
 	}
 	for i in 0..<len(vf) {
 		f := math.tan_f64(vf[i])
@@ -1321,14 +1321,14 @@ test_tanh :: proc() -> Tally {
 		-0.0,
 		0,
 		1,
-		math.qnan_f64(),
+		math.QNAN_F64,
 	}
 	vftanh_sc := [5]f64{
 		math.NEG_INF_F64,
 		-0.0,
 		0,
 		math.INF_F64,
-		math.qnan_f64(),
+		math.QNAN_F64,
 	}
 	for i in 0..<len(vf) {
 		f := math.tanh(vf[i])
@@ -1504,7 +1504,7 @@ test_floor_ceil :: proc() -> Tally {
 		{1e300, 1e300, 1e300},
 		{math.INF_F64, math.INF_F64, math.INF_F64},
 		{math.NEG_INF_F64, math.NEG_INF_F64, math.NEG_INF_F64},
-		{math.qnan_f64(), math.qnan_f64(), math.qnan_f64()},
+		{math.QNAN_F64, math.QNAN_F64, math.QNAN_F64},
 	}
 	for c in cases {
 		f := math.floor_f64(c.x)
@@ -1527,7 +1527,7 @@ test_floor_ceil :: proc() -> Tally {
 		f32f, f32c := math.floor_f32(f32(c.x)), math.ceil_f32(f32(c.x))
 		expect(inout t, same_f32(f32f, f32(c.floor)) && same_f32(f32c, f32(c.ceil)))
 	}
-	expect(inout t, math.is_nan_f32(math.floor_f32(math.qnan_f32())) && math.is_nan_f32(math.ceil_f32(math.qnan_f32())))
+	expect(inout t, math.is_nan_f32(math.floor_f32(math.QNAN_F32)) && math.is_nan_f32(math.ceil_f32(math.QNAN_F32)))
 	return t
 }
 
@@ -1539,8 +1539,8 @@ test_copy_sign_sign_bit :: proc() -> Tally {
 	expect(inout t, same_f64(math.copy_sign_f64(f64(-0.0), 0), f64(0)))
 	expect(inout t, same_f64(math.copy_sign_f64(math.INF_F64, -0.0), math.NEG_INF_F64))
 	expect(inout t, same_f64(math.copy_sign_f64(f64(2), math.NEG_INF_F64), f64(-2)))
-	expect(inout t, same_f64(math.copy_sign_f64(f64(2), -math.qnan_f64()), f64(-2)))
-	neg_nan := math.copy_sign_f64(math.qnan_f64(), -1)
+	expect(inout t, same_f64(math.copy_sign_f64(f64(2), -math.QNAN_F64), f64(-2)))
+	neg_nan := math.copy_sign_f64(math.QNAN_F64, -1)
 	expect(inout t, math.is_nan_f64(neg_nan) && math.sign_bit_f64(neg_nan))
 	expect(inout t, same_f32(math.copy_sign_f32(f32(3), -1), f32(-3)))
 	expect(inout t, same_f32(math.copy_sign_f32(f32(-0.0), 1), f32(0)))
@@ -1558,13 +1558,13 @@ test_copy_sign_sign_bit :: proc() -> Tally {
 
 test_is_nan_is_inf :: proc() -> Tally {
 	t: Tally
-	expect(inout t, math.is_nan_f64(math.qnan_f64()))
-	expect(inout t, math.is_nan_f64(math.snan_f64()))
-	expect(inout t, math.is_nan_f64(math.copy_sign_f64(math.qnan_f64(), -1)))
+	expect(inout t, math.is_nan_f64(math.QNAN_F64))
+	expect(inout t, math.is_nan_f64(math.SNAN_F64))
+	expect(inout t, math.is_nan_f64(math.copy_sign_f64(math.QNAN_F64, -1)))
 	expect(inout t, !math.is_nan_f64(math.INF_F64))
 	expect(inout t, !math.is_nan_f64(f64(math.F64_MAX)))
 	expect(inout t, !math.is_nan_f64(f64(-0.0)))
-	expect(inout t, math.is_nan_f32(math.qnan_f32()))
+	expect(inout t, math.is_nan_f32(math.QNAN_F32))
 	expect(inout t, !math.is_nan_f32(math.INF_F32))
 
 	expect(inout t, math.is_inf_f64(math.INF_F64))
@@ -1573,13 +1573,13 @@ test_is_nan_is_inf :: proc() -> Tally {
 	expect(inout t, !math.is_inf_f64(math.INF_F64, -1))
 	expect(inout t, math.is_inf_f64(math.NEG_INF_F64, -1))
 	expect(inout t, !math.is_inf_f64(math.NEG_INF_F64, 1))
-	expect(inout t, !math.is_inf_f64(math.qnan_f64()))
+	expect(inout t, !math.is_inf_f64(math.QNAN_F64))
 	expect(inout t, !math.is_inf_f64(f64(math.F64_MAX)))
 	expect(inout t, !math.is_inf_f64(f64(0)))
 	expect(inout t, math.is_inf_f32(math.INF_F32, 1))
 	expect(inout t, !math.is_inf_f32(math.INF_F32, -1))
 	expect(inout t, math.is_inf_f32(math.NEG_INF_F32, -1))
-	expect(inout t, !math.is_inf_f32(math.qnan_f32()))
+	expect(inout t, !math.is_inf_f32(math.QNAN_F32))
 	return t
 }
 
@@ -1611,11 +1611,11 @@ test_ilogb_logb :: proc() -> Tally {
 	expect(inout t, math.ilogb_f64(f64(-0.0)) == int(min(i32)))
 	expect(inout t, math.ilogb_f64(math.INF_F64) == int(max(i32)))
 	expect(inout t, math.ilogb_f64(math.NEG_INF_F64) == int(max(i32)))
-	expect(inout t, math.ilogb_f64(math.qnan_f64()) == int(max(i32)))
+	expect(inout t, math.ilogb_f64(math.QNAN_F64) == int(max(i32)))
 	expect(inout t, same_f64(math.logb_f64(f64(0)), math.NEG_INF_F64))
 	expect(inout t, same_f64(math.logb_f64(f64(-0.0)), math.NEG_INF_F64))
 	expect(inout t, same_f64(math.logb_f64(math.NEG_INF_F64), math.INF_F64))
-	expect(inout t, math.is_nan_f64(math.logb_f64(math.qnan_f64())))
+	expect(inout t, math.is_nan_f64(math.logb_f64(math.QNAN_F64)))
 
 	expect(inout t, math.ilogb_f32(f32(0.75)) == -1)
 	expect(inout t, math.ilogb_f32(f32(3.4028234663852886e38)) == 127)
@@ -1661,7 +1661,7 @@ test_exp :: proc() -> Tally {
 		{-746, 0},
 		{math.INF_F64, math.INF_F64},
 		{math.NEG_INF_F64, 0},
-		{math.qnan_f64(), math.qnan_f64()},
+		{math.QNAN_F64, math.QNAN_F64},
 	}
 	for c in cases {
 		got := math.exp_f64(c.x)
@@ -1688,10 +1688,10 @@ test_ln :: proc() -> Tally {
 		{1e300, 690.77552789821368},
 		{0, math.NEG_INF_F64},
 		{-0.0, math.NEG_INF_F64},
-		{-1, math.qnan_f64()},
+		{-1, math.QNAN_F64},
 		{math.INF_F64, math.INF_F64},
-		{math.NEG_INF_F64, math.qnan_f64()},
-		{math.qnan_f64(), math.qnan_f64()},
+		{math.NEG_INF_F64, math.QNAN_F64},
+		{math.QNAN_F64, math.QNAN_F64},
 	}
 	for c in cases {
 		got := math.ln_f64(c.x)
@@ -1717,10 +1717,10 @@ test_log1p :: proc() -> Tally {
 		{1, math.LN2},
 		{1e300, 690.77552789821368},
 		{-1, math.NEG_INF_F64},
-		{-2, math.qnan_f64()},
+		{-2, math.QNAN_F64},
 		{math.INF_F64, math.INF_F64},
-		{math.NEG_INF_F64, math.qnan_f64()},
-		{math.qnan_f64(), math.qnan_f64()},
+		{math.NEG_INF_F64, math.QNAN_F64},
+		{math.QNAN_F64, math.QNAN_F64},
 	}
 	for c in cases {
 		got := math.log1p_f64(c.x)
@@ -1745,9 +1745,9 @@ test_pow :: proc() -> Tally {
 		{-2, -3, -0.125},
 		{2, -1074, 5e-324},
 		{0.5, -1074, math.INF_F64},
-		{math.qnan_f64(), 0, 1},
-		{math.qnan_f64(), -0.0, 1},
-		{1, math.qnan_f64(), 1},
+		{math.QNAN_F64, 0, 1},
+		{math.QNAN_F64, -0.0, 1},
+		{1, math.QNAN_F64, 1},
 		{1, math.INF_F64, 1},
 		{-1, math.INF_F64, 1},
 		{-1, math.NEG_INF_F64, 1},
@@ -1759,7 +1759,7 @@ test_pow :: proc() -> Tally {
 		{-0.0, 3, -0.0},
 		{-0.0, 2, 0},
 		{-0.0, 0.5, 0},
-		{-2, 0.5, math.qnan_f64()},
+		{-2, 0.5, math.QNAN_F64},
 		{0.5, math.NEG_INF_F64, math.INF_F64},
 		{2, math.NEG_INF_F64, 0},
 		{0.5, math.INF_F64, 0},
@@ -1770,8 +1770,8 @@ test_pow :: proc() -> Tally {
 		{math.NEG_INF_F64, 2, math.INF_F64},
 		{math.INF_F64, -1, 0},
 		{math.INF_F64, 0.5, math.INF_F64},
-		{math.qnan_f64(), 1, math.qnan_f64()},
-		{2, math.qnan_f64(), math.qnan_f64()},
+		{math.QNAN_F64, 1, math.QNAN_F64},
+		{2, math.QNAN_F64, math.QNAN_F64},
 	}
 	for c in cases {
 		got := math.pow_f64(c.x, c.y)
@@ -1797,7 +1797,7 @@ test_erf :: proc() -> Tally {
 		{6, 1},
 		{math.INF_F64, 1},
 		{math.NEG_INF_F64, -1},
-		{math.qnan_f64(), math.qnan_f64()},
+		{math.QNAN_F64, math.QNAN_F64},
 	}
 	for c in cases {
 		got := math.erf_f64(c.x)
@@ -1828,11 +1828,11 @@ test_gamma :: proc() -> Tally {
 		{172, math.INF_F64},
 		{0, math.INF_F64},
 		{-0.0, math.NEG_INF_F64},
-		{-1, math.qnan_f64()},
-		{-2, math.qnan_f64()},
+		{-1, math.QNAN_F64},
+		{-2, math.QNAN_F64},
 		{math.INF_F64, math.INF_F64},
-		{math.NEG_INF_F64, math.qnan_f64()},
-		{math.qnan_f64(), math.qnan_f64()},
+		{math.NEG_INF_F64, math.QNAN_F64},
+		{math.QNAN_F64, math.QNAN_F64},
 	}
 	for c in cases {
 		got := math.gamma_f64(c.x)
@@ -1858,7 +1858,7 @@ test_cbrt :: proc() -> Tally {
 		{-0.0, -0.0},
 		{math.INF_F64, math.INF_F64},
 		{math.NEG_INF_F64, math.NEG_INF_F64},
-		{math.qnan_f64(), math.qnan_f64()},
+		{math.QNAN_F64, math.QNAN_F64},
 	}
 	for c in cases {
 		got := math.cbrt_f64(c.x)
@@ -2090,7 +2090,7 @@ test_mod_exact :: proc() -> Tally {
 
 test_mod_specials :: proc() -> Tally {
 	t: Tally
-	inf, ninf, nan := math.INF_F64, math.NEG_INF_F64, math.qnan_f64()
+	inf, ninf, nan := math.INF_F64, math.NEG_INF_F64, math.QNAN_F64
 	cases := [?]Binary_Case{
 		{0, 3, 0},
 		{-0.0, 3, -0.0},
@@ -2156,7 +2156,7 @@ test_remainder_exact :: proc() -> Tally {
 
 test_remainder_specials :: proc() -> Tally {
 	t: Tally
-	inf, ninf, nan := math.INF_F64, math.NEG_INF_F64, math.qnan_f64()
+	inf, ninf, nan := math.INF_F64, math.NEG_INF_F64, math.QNAN_F64
 	cases := [?]Binary_Case{
 		{0, 3, 0},
 		{-0.0, 3, -0.0},
@@ -2293,7 +2293,7 @@ test_lgamma_specials :: proc() -> Tally {
 		got, sign := math.lgamma_f64(c.x)
 		expect(inout t, same_f64(got, c.want) && sign == c.sign)
 	}
-	got, _ := math.lgamma_f64(math.qnan_f64())
+	got, _ := math.lgamma_f64(math.QNAN_F64)
 	expect(inout t, math.is_nan_f64(got))
 	return t
 }
@@ -2403,9 +2403,9 @@ test_float_constants_exact :: proc() -> Tally {
 	expect(inout t, f64(math.F32_MAX) == 3.4028234663852886e38)
 	expect(inout t, f64(math.F32_MIN) == 1.1754943508222875e-38)
 	expect(inout t, f64(math.F32_EPSILON) == 1.1920928955078125e-7)
-	expect(inout t, math.is_nan_f32(math.qnan_f32()) && !math.sign_bit_f32(math.qnan_f32()))
-	expect(inout t, math.is_nan_f32(math.snan_f32()) && !math.sign_bit_f32(math.snan_f32()))
-	expect(inout t, math.is_nan_f64(math.qnan_f64()) && !math.sign_bit_f64(math.qnan_f64()))
+	expect(inout t, math.is_nan_f32(math.QNAN_F32) && !math.sign_bit_f32(math.QNAN_F32))
+	expect(inout t, math.is_nan_f32(math.SNAN_F32) && !math.sign_bit_f32(math.SNAN_F32))
+	expect(inout t, math.is_nan_f64(math.QNAN_F64) && !math.sign_bit_f64(math.QNAN_F64))
 	return t
 }
 
@@ -2458,8 +2458,8 @@ test_trig_large_arguments :: proc() -> Tally {
 
 test_sign_nan :: proc() -> Tally {
 	t: Tally
-	expect(inout t, math.is_nan_f32(math.sign_f32(math.qnan_f32())))
-	expect(inout t, math.is_nan_f64(math.sign_f64(math.qnan_f64())))
+	expect(inout t, math.is_nan_f32(math.sign_f32(math.QNAN_F32)))
+	expect(inout t, math.is_nan_f64(math.sign_f64(math.QNAN_F64)))
 	expect(inout t, same_f64(math.sign_f64(f64(-0.0)), f64(0)))
 	expect(inout t, same_f64(math.sign_f64(f64(-2.5)), f64(-1)))
 	expect(inout t, same_f64(math.sign_f64(math.INF_F64), f64(1)))
@@ -2502,26 +2502,26 @@ test_transcendental_edge_cases :: proc() -> Tally {
 	expect(inout t, same_f64(math.sin_f64(f64(-0.0)), f64(-0.0)))
 	expect(inout t, math.is_nan_f64(math.sin_f64(math.INF_F64)))
 	expect(inout t, math.is_nan_f64(math.sin_f64(math.NEG_INF_F64)))
-	expect(inout t, math.is_nan_f64(math.sin_f64(math.qnan_f64())))
+	expect(inout t, math.is_nan_f64(math.sin_f64(math.QNAN_F64)))
 
 	expect(inout t, same_f64(math.cos_f64(f64(0.0)), f64(1.0)))
 	expect(inout t, same_f64(math.cos_f64(f64(-0.0)), f64(1.0)))
 	expect(inout t, math.is_nan_f64(math.cos_f64(math.INF_F64)))
 	expect(inout t, math.is_nan_f64(math.cos_f64(math.NEG_INF_F64)))
-	expect(inout t, math.is_nan_f64(math.cos_f64(math.qnan_f64())))
+	expect(inout t, math.is_nan_f64(math.cos_f64(math.QNAN_F64)))
 
 	expect(inout t, same_f64(math.exp_f64(f64(0.0)), f64(1.0)))
 	expect(inout t, same_f64(math.exp_f64(math.INF_F64), math.INF_F64))
 	expect(inout t, same_f64(math.exp_f64(math.NEG_INF_F64), f64(0.0)))
-	expect(inout t, math.is_nan_f64(math.exp_f64(math.qnan_f64())))
+	expect(inout t, math.is_nan_f64(math.exp_f64(math.QNAN_F64)))
 	expect(inout t, within_ulps_f64(math.exp_f64(f64(-744.0)), f64(0h0000000000000002), 1))
 	expect(inout t, within_ulps_f64(math.exp_f64(f64(-708.9447968055058)), f64(0h00093f05a02b6a4d), 1))
 	expect(inout t, within_ulps_f64(math.exp_f64(f64(709.78271289338397)), f64(0h7fefffffffffff2a), 1))
 	expect(inout t, same_f64(math.exp_f64(f64(710.0)), math.INF_F64))
 	expect(inout t, same_f64(math.exp_f64(f64(-746.0)), f64(0.0)))
 
-	expect(inout t, same_f64(math.pow_f64(f64(1.0), math.qnan_f64()), f64(1.0)))
-	expect(inout t, same_f64(math.pow_f64(math.qnan_f64(), f64(0.0)), f64(1.0)))
+	expect(inout t, same_f64(math.pow_f64(f64(1.0), math.QNAN_F64), f64(1.0)))
+	expect(inout t, same_f64(math.pow_f64(math.QNAN_F64, f64(0.0)), f64(1.0)))
 	expect(inout t, same_f64(math.pow_f64(f64(-1.0), math.INF_F64), f64(1.0)))
 	expect(inout t, same_f64(math.pow_f64(f64(-1.0), math.NEG_INF_F64), f64(1.0)))
 	expect(inout t, same_f64(math.pow_f64(f64(-1.0), math.F64_MAX), f64(1.0)))

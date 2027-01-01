@@ -12,7 +12,7 @@ main :: proc() {
 	fmt.printfln("[%f] [%.0f] [%.1f] [%8.2f] [%-8.2f] [%08.2f]", 1.0, 2.5, 2.25, 3.14159, 3.14159, -3.14159)
 	fmt.printfln("[%6s] [%-6s] [%6s] [%2s] [%3c] [%6t] [%6v]", "ab", "ab", "é€", "long", 'x', true, 1.5)
 	fmt.printfln("[%12v] [%-8v] [%8v]", Point{1, 2}, Color.Green, Color.Red)
-	fmt.printfln("%.100f|%.3f", 0.1, 1e300 == 1e300 ? 1e15 : 0)
+	fmt.printfln("%.100f|%.3f", 0.1, 1e300 == 1e300 ? 1.0e15 : 0)
 	fmt.println(len(fmt.aprintf("%.100f", max_float())), len(fmt.aprintf("%1024d", 1)))
 
 	text := fmt.aprintf("%d-%s", 7, "x")

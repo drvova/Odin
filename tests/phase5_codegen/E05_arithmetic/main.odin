@@ -21,7 +21,7 @@ main :: proc() {
 	word *= word
 	fmt.println(small, tiny, word, u8(300 - int(small)), i32(big))
 	fmt.println(-7 / 2, big / -7, -7 % 3, -7 %% 3, 7 %% -3)
-	huge := 1e300
+	huge := 1.0e300
 	zero := 0.0
 	fmt.println(int(huge), i8(-huge), u8(-1.5), int(zero / zero), f32(0.1), 1.0 / 3.0, u64(1.8e19))
 	bits: u64

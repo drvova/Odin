@@ -447,11 +447,14 @@ convert_constant :: proc(inout c: Checker, e: Expr, t: Type_Id) -> Expr {
 	#partial switch kind_of(c, t) {
 	case .Int, .Rune:
 		if e.kind == .Const_Float {
-			if e.flt_val != truncate(e.flt_val) || abs(e.flt_val) > 1e30 { return mismatch(inout c, e, t) }
-			out.kind, out.int_val = .Const_Int, w_from_f64(e.flt_val)
+			whole, ok := Wide{}, false
+			if e.ratio != 0 { whole, ok = ratio_to_wide(c, e.ratio) } else if e.flt_val == truncate(e.flt_val) && abs(e.flt_val) <= 1e30 { whole, ok = w_from_f64(e.flt_val), true }
+			if !ok { return mismatch(inout c, e, t) }
+			out.kind, out.int_val, out.ratio = .Const_Int, whole, 0
 		}
 		if !fits(c, out.int_val, t) {
-			error(inout c.sink, "E0308", e.span, fmt.aprintf("constant %s does not fit in `%s`", w_text(out.int_val), type_name(c, t)), "out of range")
+			text := w_text(out.int_val) if e.ratio == 0 else fmt.aprintf("%v", e.flt_val)
+			error(inout c.sink, "E0308", e.span, fmt.aprintf("constant %s does not fit in `%s`", text, type_name(c, t)), "out of range")
 			return invalid(e.span)
 		}
 		return out
@@ -461,7 +464,7 @@ convert_constant :: proc(inout c: Checker, e: Expr, t: Type_Id) -> Expr {
 			error(inout c.sink, "E0308", e.span, fmt.aprintf("constant does not fit in `%s`", type_name(c, t)), "out of range")
 			return invalid(e.span)
 		}
-		out.kind, out.flt_val = .Const_Float, v
+		out.kind, out.flt_val, out.ratio = .Const_Float, v, 0
 		return out
 	}
 	return mismatch(inout c, e, t)
@@ -523,12 +526,16 @@ cast_constant :: proc(c: Checker, a: Expr, t: Type_Id) -> (Expr, bool) {
 	out.type = t
 	if want == .Float {
 		v, ok := float_constant(c, a, t)
-		out.kind, out.flt_val = .Const_Float, v
+		out.kind, out.flt_val, out.ratio = .Const_Float, v, 0
 		return out, ok
 	}
-	if a.kind == .Const_Float {
+	if a.kind == .Const_Float && a.ratio != 0 && want != .Enum {
+		whole, room := ratio_truncate(c, a.ratio)
+		if !room { return Expr{}, false }
+		out.kind, out.int_val, out.ratio = .Const_Int, whole, 0
+	} else if a.kind == .Const_Float {
 		if is_nan(a.flt_val) || abs(a.flt_val) > 1e30 || want == .Enum { return Expr{}, false }
-		out.kind, out.int_val = .Const_Int, w_from_f64(a.flt_val)
+		out.kind, out.int_val, out.ratio = .Const_Int, w_from_f64(a.flt_val), 0
 	}
 	return out, fits(c, out.int_val, t)
 }
@@ -538,8 +545,12 @@ cast_constant :: proc(c: Checker, a: Expr, t: Type_Id) -> (Expr, bool) {
 float_constant :: proc(c: Checker, e: Expr, t: Type_Id) -> (v: f64, ok: bool) {
 	single := c.types.all[t].bits == 32
 	if e.kind == .Const_Float {
-		rounded := f64(f32(e.flt_val)) if single else e.flt_val
-		return rounded, !is_inf(rounded) || is_inf(e.flt_val)
+		rounded := round_ratio(c, e.ratio, single) if e.ratio != 0 else f64(f32(e.flt_val)) if single && !is_nan(e.flt_val) else e.flt_val
+		return rounded, !is_inf(rounded) || e.ratio == 0 && is_inf(e.flt_val)
+	}
+	if e.ratio != 0 {
+		rounded := round_ratio(c, e.ratio, single)
+		return rounded, !is_inf(rounded)
 	}
 	return w_f32(e.int_val) if single else w_f64(e.int_val), true
 }
@@ -556,15 +567,17 @@ unify_operands :: proc(inout c: Checker, n: Node_Id, inout a: Expr, inout b: Exp
 	ux, uy := is_untyped(x), is_untyped(y)
 	if ux && uy && is_numeric(c, x) && is_numeric(c, y) {
 		rank :: proc(t: Type_Id) -> int { return 2 if t == T_UNTYPED_FLOAT else 1 if t == T_UNTYPED_RUNE else 0 }
-		promote :: proc(e: Expr, t: Type_Id) -> Expr {
+		promote :: proc(inout c: Checker, e: Expr, t: Type_Id, exactly: bool) -> Expr {
 			o := e
 			o.type = t
-			if t == T_UNTYPED_FLOAT && e.kind == .Const_Int { o.kind, o.flt_val = .Const_Float, w_f64(e.int_val) }
+			if t != T_UNTYPED_FLOAT || e.kind != .Const_Int { return o }
+			if exactly { return exact_int(inout c, o) }
+			o.kind, o.flt_val, o.ratio = .Const_Float, w_f64(e.int_val) if e.ratio == 0 else e.flt_val, 0
 			return o
 		}
 		t := x if rank(x) >= rank(y) else y
-		a = promote(a, t)
-		b = promote(b, t)
+		a = promote(inout c, a, t, b.ratio != 0)
+		b = promote(inout c, b, t, a.ratio != 0)
 		return t
 	}
 	if ux && !uy {
@@ -624,9 +637,19 @@ check_unary :: proc(inout c: Checker, n: Node_Id, x: tree.Unary_Expr, hint: Type
 	out := a
 	out.span = span
 	#partial switch a.kind {
-	case .Const_Bool:  out.flag = !a.flag; return out
-	case .Const_Float: out.flt_val = -a.flt_val; return out
+	case .Const_Bool: out.flag = !a.flag; return out
+	case .Const_Float:
+		out = float_negate(inout c, a)
+		out.span = span
+		return out
 	case .Const_Int:
+		if a.ratio != 0 {
+			out = float_negate(inout c, a)
+			out.kind, out.span = .Const_Int, span
+			if x.op == .Sub { return fit_large(c, out) }
+			err(inout c, n, "E0308", "constant expression overflows", "too large for any integer type")
+			return bad(c, n)
+		}
 		out.int_val = w_neg(a.int_val) if x.op == .Sub else w_not(a.int_val)
 		if is_untyped(a.type) || fits(c, out.int_val, a.type) { return out }
 	}
@@ -752,16 +775,16 @@ shift :: proc(inout c: Checker, n: Node_Id, op: Op, left, right: Expr, hint: Typ
 		out := a
 		out.span = span
 		by := w_int(b.int_val)
+		overflows := by > 63 && !w_is_zero(a.int_val) || w_exceeds(a.int_val, wide_u64(1<<63))
+		if b.ratio != 0 || a.ratio != 0 || op == .Shl && (overflows || w_exceeds(w_shl(a.int_val, min(by, 63)), Wide{1, 0})) {
+			if b.ratio == 0 && w_cmp(b.int_val, wide(MAX_SHIFT)) <= 0 {
+				if v, ok := large_shift(inout c, op, out, by); ok { return v }
+			}
+			err(inout c, n, "E0308", "constant shift overflows", "result is too large")
+			return bad(c, n)
+		}
 		if op == .Shr { out.int_val = w_shr(a.int_val, min(by, 126)) } else {
-			overflows := by > 63 && !w_is_zero(a.int_val) || w_exceeds(a.int_val, wide_u64(1<<63))
-			if !overflows {
-				out.int_val = w_shl(a.int_val, min(by, 63))
-				overflows = w_exceeds(out.int_val, Wide{1, 0})
-			}
-			if overflows {
-				err(inout c, n, "E0308", "constant shift overflows", "result is too large")
-				return bad(c, n)
-			}
+			out.int_val = w_shl(a.int_val, min(by, 63))
 		}
 		return out
 	}
@@ -805,6 +828,11 @@ fold :: proc(inout c: Checker, n: Node_Id, op: Op, a, b: Expr, t: Type_Id) -> (E
 		case .Not_Eq:  return boolean(a.flag != b.flag), true
 		}
 	case .Const_Float:
+		if a.ratio != 0 && b.ratio != 0 {
+			if v, ok := compare(op, float_cmp(c, a, b), 0); ok { return v, true }
+			v, ok := ratio_fold(inout c, op, a, b)
+			return v, ok // it may be too large for now: `1.0e308 * 10 / 100`
+		}
 		if v, ok := compare(op, a.flt_val, b.flt_val); ok { return v, true }
 		x := a.flt_val
 		#partial switch op {
@@ -814,23 +842,28 @@ fold :: proc(inout c: Checker, n: Node_Id, op: Op, a, b: Expr, t: Type_Id) -> (E
 		case .Quo: x /= b.flt_val
 		}
 		if c.types.all[t].bits == 32 { x = f64(f32(x)) }
-		return Expr{kind = .Const_Float, type = t, flt_val = x}, !is_nan(x) && !is_inf(x)
-	case .Const_Int: return fold_int(inout c, n, op, a.int_val, b.int_val, t)
+		finite := !is_nan(x) && !is_inf(x)
+		return Expr{kind = .Const_Float, type = t, flt_val = x}, finite || is_untyped(t) && !(op == .Quo && b.flt_val == 0)
+	case .Const_Int: return fold_int(inout c, n, op, a, b, t)
 	}
 	return Expr{}, false
 }
 
 @(private="file")
-fold_int :: proc(inout c: Checker, n: Node_Id, op: Op, x, y: Wide, t: Type_Id) -> (Expr, bool) {
-	if v, ok := compare(op, w_cmp(x, y), 0); ok { return v, true }
+fold_int :: proc(inout c: Checker, n: Node_Id, op: Op, a, b: Expr, t: Type_Id) -> (Expr, bool) {
+	if v, ok := compare(op, int_cmp(inout c, a, b), 0); ok { return v, true }
+	x, y := a.int_val, b.int_val
 	v := x
-	// Literals may be larger than anything computed from them. Past this, the sum itself might not fit.
-	too_large := is_untyped(t) && (op == .Add || op == .Sub) && (w_exceeds(x, Wide{1, 0}) || w_exceeds(y, Wide{1, 0}))
+	limit := wide_u64(1 << 63)
+	if is_untyped(t) && (a.ratio != 0 || b.ratio != 0 || (op == .Add || op == .Sub || op == .Mul) && (w_exceeds(x, limit) || w_exceeds(y, limit))) && !((op == .Quo || op == .Mod || op == .Mod_Mod) && w_is_zero(y)) {
+		if large, ok := large_fold(inout c, op, a, b); ok { return large, true }
+		err(inout c, n, "E0308", "constant expression overflows", "too large for any integer type")
+		return bad(c, n), true
+	}
 	#partial switch op {
 	case .Add: v = w_add(x, y)
 	case .Sub: v = w_sub(x, y)
 	case .Mul:
-		limit := wide_u64(1 << 63)
 		if w_exceeds(x, limit) || w_exceeds(y, limit) { return Expr{}, false }
 		v = w_mul(x, y)
 	case .Quo, .Mod, .Mod_Mod:
@@ -849,10 +882,7 @@ fold_int :: proc(inout c: Checker, n: Node_Id, op: Op, x, y: Wide, t: Type_Id) -
 	case .And_Not: v = w_and(x, w_not(y))
 	}
 	if !is_untyped(t) && !fits(c, v, t) { return Expr{}, false }
-	if too_large || is_untyped(t) && w_exceeds(v, Wide{1, 0}) {
-		err(inout c, n, "E0308", "constant expression overflows", "too large for any integer type")
-		return bad(c, n), true
-	}
+	if is_untyped(t) && w_exceeds(v, Wide{1, 0}) { return large_fold(inout c, op, a, b) }
 	return Expr{kind = .Const_Int, type = t, int_val = v}, true
 }
 

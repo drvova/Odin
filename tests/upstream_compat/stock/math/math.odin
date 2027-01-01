@@ -3,6 +3,10 @@ package stock_math
 
 import real "core:math"
 
+QNAN_F32              :: real.QNAN_F32
+QNAN_F64              :: real.QNAN_F64
+SNAN_F32              :: real.SNAN_F32
+SNAN_F64              :: real.SNAN_F64
 DEG_PER_RAD           :: real.DEG_PER_RAD
 E                     :: real.E
 F16_BIAS              :: real.F16_BIAS
@@ -211,12 +215,6 @@ f32_bits :: proc(x: f32) -> u32 { return transmute(u32)x }
 
 f64_from_bits :: proc(bits: u64) -> f64 { return transmute(f64)bits }
 f32_from_bits :: proc(bits: u32) -> f32 { return transmute(f32)bits }
-
-// Procedures in the port, since a constant NaN is not one there.
-snan_f32 :: proc() -> f32 { return real.SNAN_F32 }
-qnan_f32 :: proc() -> f32 { return real.QNAN_F32 }
-snan_f64 :: proc() -> f64 { return real.SNAN_F64 }
-qnan_f64 :: proc() -> f64 { return real.QNAN_F64 }
 
 // The port returns how many sums there are, not `dst` again.
 cumsum :: proc(dst, src: []$E) -> int { return len(real.cumsum(dst, src)) }

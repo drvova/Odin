@@ -377,6 +377,10 @@ phase5() {
 	want "odin test --release agrees" "$WORK/release_suite.out" test "$(rc release_suite) $(tail -1 "$WORK/release_suite.out")" = "1 test result: FAILED. 3 passed; 1 failed"
 	run hello_new new "$WORK/scaffolded"; run hello run --no-cache "$WORK/scaffolded"
 	want "a new package runs" "$WORK/hello.err" test "$(rc hello) $(cat "$WORK/hello.out")" = "0 Hello, Safe Odin!"
+	mkdir -p "$WORK/crlf"
+	printf 'package main\r\n\r\nimport "core:fmt"\r\n\r\nmain :: proc() {\r\n\tfmt.print(len(`a\r\nb`), len("a\\r\\nb"))\r\n}\r\n' >"$WORK/crlf/main.odin"
+	run crlf run --no-cache "$WORK/crlf"
+	want "a raw string is the same whatever ends the lines of its file" "$WORK/crlf.err" test "$(rc crlf) $(cat "$WORK/crlf.out")" = "0 3 4"
 	for d in "$T"/runs/*/; do for mode in debug release; do
 		run "$(basename "$d")_$mode" run --no-cache $([ $mode = release ] && echo --release) -o "$d/$mode.bin" "$d" &
 	done; done; wait

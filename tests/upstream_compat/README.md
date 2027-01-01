@@ -14,6 +14,15 @@
 The ports have no `unsafe` block, and nothing in the compiler was relaxed for them. They keep upstream's names, constants and order. Where Safe Odin lacks something, the
 code is written out: a generic body with `when T == X` becomes one procedure for each type, a procedure group its members, a result by pointer an `inout` parameter.
 
+What the ports brought to light in the compiler is fixed, each with a fixture of its own in `tests/phase3_types/fail` or `tests/phase5_codegen/runs`: constant NaNs,
+constants that were rounded more than once, ranges whose end changes, recursive aliases, numbers without a type next to a `$T`,
+generics inside generics, structs without a name inside generic types. What is different and stays so:
+
+- Stock Odin loses the value of an untyped `min` or `max` of an integer and a float constant: `7690 / min(-1, 1.0)` is 0 there.
+- It accepts some constants that are too large for an `f32` as an infinity, and refuses others. Safe Odin refuses them all.
+- In `_, ok := f(g())`, what the unused result may borrow from the temporary `g()` still counts as borrowed while `ok` is read (E0597). Put `g()` into a variable.
+- In `f(1, f32(2))` for `f :: proc(a, b: $T)`, the first argument decides what `T` is, so that this is refused. Write `f(f32(1), 2)`.
+
 To add a package: make `tier2/<name>/` with an `odin.toml`, the harness and the port, and `stock/<port>/` with a package name of its own. The harness has to print
 `vectors that failed: 0`, once or for each group, for the vectors it carries over from `tests/core/`, and nothing that IEEE 754 or the platform leaves open: a NaN is printed as `nan`.
 A line `// stock: <flags>` in the harness configures the stock build.

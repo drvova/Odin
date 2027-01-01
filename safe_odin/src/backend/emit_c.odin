@@ -1,6 +1,7 @@
 package backend
 
 import "std:fmt"
+import "std:math"
 import "std:strings"
 
 // The fragment being written. What is translated is passed along beside it: the checker with its
@@ -382,7 +383,8 @@ operand :: proc(c: Checker, body: Body, inout e: Emitter, o: Operand) -> String 
 		case .Const_Int:  return fmt.aprintf("(%s)%s", ctype(c, o.type), integer(v.int_val))
 		case .Const_Bool: return String("true" if v.flag else "false")
 		case .Const_Float:
-			if v.flt_val-v.flt_val != 0 { return fmt.aprintf("(%s)(%s1e999)", ctype(c, o.type), "-" if v.flt_val < 0 else "") } // infinite, or NaN
+			if v.flt_val != v.flt_val { return not_a_number(v.flt_val, ctype(c, o.type) == "float") }
+			if v.flt_val-v.flt_val != 0 { return fmt.aprintf("(%s)(%s1e999)", ctype(c, o.type), "-" if v.flt_val < 0 else "") }
 			return fmt.aprintf("(%s)%s", ctype(c, o.type), scientific(v.flt_val))
 		case .Const_String:
 			if kind_of(c, o.type) == .Cstring { return fmt.aprintf("\"%s\"", quoted(v.str_val)) }
@@ -769,10 +771,23 @@ emit_print :: proc(c: Checker, body: Body, inout e: Emitter, inout b: strings.Bu
 }
 
 // The smaller or larger of two numbers; a number rather than NaN.
+// C has no literal for it. The bits below the one that makes it quiet are kept.
+@(private="file")
+not_a_number :: proc(v: f64, single: bool) -> String {
+	bits, quiet, payload, name := math.f64_bits(v), u64(1)<<51, u64(1)<<51-1, "__builtin_nan"
+	negative := bits>>63 != 0
+	if single { bits, quiet, payload = bits>>29, 1<<22, 1<<22-1 } // not by a conversion, which would make it a quiet one
+	rest := bits & payload
+	if bits&quiet == 0 { name, rest = "__builtin_nans", max(rest, 1) } // all zero would be an infinity
+	text: [dynamic]u8
+	fmt.append_uint(inout text, rest, 16)
+	return fmt.aprintf("(%s%s%s(\"0x%s\"))", "-" if negative else "", name, "f" if single else "", String(sink text))
+}
+
 @(private)
 pick :: proc(c: Checker, t: Type_Id, x, y: string, smaller: bool) -> String {
 	number := fmt.aprintf(" || %s != %s", y, y) if kind_of(c, t) == .Float else String{}
-	return fmt.aprintf("%s %s %s%s ? %s : %s", x, "<" if smaller else ">", y, number, x, y)
+	return fmt.aprintf("%s %s %s%s ? %s : %s", x, "<=" if smaller else ">=", y, number, x, y)
 }
 
 @(private)

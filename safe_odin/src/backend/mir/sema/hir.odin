@@ -67,6 +67,7 @@ Expr :: struct {
 	keys:    List, // Aggregate of a map: of `Checker.links`; `list` has the values
 	int_val: Wide,
 	flt_val: f64,
+	ratio:   Ratio_Id, // Const_Float without a type: its exact value; Const_Int: the same if it is a large one
 	str_val: string,
 	flag:    bool, // Const_Bool: value; Print: stderr; Slice: exclusive
 	spaced:  bool, // Print: separate the arguments with spaces

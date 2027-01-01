@@ -48,6 +48,9 @@ and exit code 101. Signed arithmetic wraps; `INT_MIN / -1` panics; shifts by the
 a `string` is expected lends it at no cost. `clone(s)` and `String(s)` copy; a literal is copied where a `String` is expected, and nothing else is copied unasked.
 `String(sink bytes)` and `strings.finish(sink b)` turn a buffer into text without copying. `append` adds to a `String`; its bytes cannot be changed in place.
 
+Constants follow stock Odin: they are computed exactly, and rounded once, when they get a type, so `0.1 + 0.2` is `0.3`. `1e3` is an integer, `1.0e3` is not.
+The end of `for i in a..<b` is evaluated before every step.
+
 `#load("file", string)` is a constant with the text of a file, which has to lie inside the package's directory (E0101). It has no other form yet.
 
 Two rules are stricter than Odin's: names are ASCII, and two statements on one line need a `;` between them.

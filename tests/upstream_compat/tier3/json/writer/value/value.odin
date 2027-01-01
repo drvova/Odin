@@ -15,8 +15,8 @@ Value :: union {
 	Float,
 	Boolean,
 	String,
-	[dynamic]Value,
-	map[String]Value,
+	Array,
+	Object,
 }
 
 clone_value :: proc(value: Value) -> Value {
